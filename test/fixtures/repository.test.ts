@@ -605,7 +605,7 @@ test("no git may come from a worktree whose .git is a link to itself: what is be
   writeFileSync(join(linked, "git"), "#!/bin/sh\n", { mode: 0o755 });
   const env = { ...envOf(repo), PATH: `${linked}:${repo.env.PATH}` };
   expect(passOverRepository(env, placesOf(findRepository(repo.dir, env)))).toBe(
-    `the git at "${linked}/git" is passed over: it is reached through the worktree ${linked}`,
+    `the git at "${linked}/git" on the PATH is passed over: it is reached through the worktree ${linked}`,
   );
 });
 

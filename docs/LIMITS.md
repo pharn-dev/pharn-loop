@@ -1845,7 +1845,7 @@
   `clean` and `status` still work on a run whose git cannot be used any more, with the git of the
   `PATH` they are started with, looked up as `run` does: `clean` when `resume` would refuse the run's
   git, and it refuses a git of the `PATH` older than 2.36.0; `status` when the run's git is not a program
-  you can run or is in a run's worktree. `clean` counts a run that
+  you can run, or is in a run's worktree or in your repository (below). `clean` counts a run that
   has not stopped whose git `resume` would refuse as one no resume can go on with: it names it, and
   `pharn-loop clean <id>` removes it. It squashes a green run that is not squashed with the git the
   run's state names; when `resume` would refuse that git, it leaves the run's iterations unsquashed,
@@ -1868,8 +1868,10 @@
     `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it, is passed over too,
     and the next one, which may be older, judges the run: to use another, install it outside the
     repository and put it on the `PATH`. So is a git of a repository around the project, such as Homebrew's
-    own when you work in a tap under `/opt/homebrew`: `/usr/bin/git` then judges the run. A run whose state already names a git in the repository, started by
-    an earlier pharn-loop, goes on with it. A worktree record in the git directory that names a directory
+    own when you work in a tap under `/opt/homebrew`: `/usr/bin/git` then judges the run. A run whose state
+    names a git in one of these places, but for a linked worktree, does not run it: `resume` and `answer`
+    refuse the run, and `status` and `clean` use the next git of the `PATH`. `run` records none there, so the
+    git itself most likely wrote it. `clean` then keeps the iterations of a green run unsquashed. A worktree record in the git directory that names a directory
     above your git, which a turn can write, has your git passed over too: the line names that directory.
   - Since `init` reads no configuration, it writes its files at the root the files of the repository give, in two
     rare layouts at another place than git's: with `core.worktree` set, beside `.git` and not in the directory

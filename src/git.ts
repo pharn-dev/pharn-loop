@@ -239,7 +239,7 @@ function lookupOf(path: string, places?: RepositoryPlaces): Lookup {
     const git = `${entry}/git`;
     const inside = places === undefined || !isProgram(git) ? null : placeOnWay(git, places);
     if (inside === null) return true;
-    passedOver ??= `the git at ${JSON.stringify(git)} is passed over: it is reached through ${inside.label} ${inside.dir}`;
+    passedOver ??= `the git at ${JSON.stringify(git)} on the PATH is passed over: it is reached through ${inside.label} ${inside.dir}`;
     return false;
   });
   // Not `join`, which drops a `..` and the name before it: the system follows that name first when it is a link.
@@ -257,6 +257,19 @@ function lookupOf(path: string, places?: RepositoryPlaces): Lookup {
  */
 export function passOverRepository(env: NodeJS.ProcessEnv, places: RepositoryPlaces): string | null {
   return env.PATH === undefined ? null : lookupOf(env.PATH, places).passedOver;
+}
+
+/**
+ * What says that `git`, the git a run's state names, is in the repository at `places`, or reached through a symbolic link
+ * there, where an agent turn can write; null when it is not, or names none. `run` records no such git (CORE-1536).
+ */
+export function recordedGitInRepository(git: string | null, places: RepositoryPlaces): string | null {
+  const inside = git === null ? null : placeOnWay(git, places);
+  if (inside === null) return null;
+  return (
+    `the git its state names, ${JSON.stringify(git)}, is reached through ${inside.label} ${inside.dir}, ` +
+    "where an agent turn can write"
+  );
 }
 
 /** The directory of `places` that `program`, or a symbolic link on the way to it, is in, or null when none is. */

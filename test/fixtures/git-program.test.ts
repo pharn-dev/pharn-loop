@@ -12,8 +12,9 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { EXIT_STOPPED } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { newRunId } from "../../src/driver/run-id.js";
+import type { RunState } from "../../src/driver/state.js";
 import { makeGitDir } from "../../src/gate/git-dir.js";
 import {
   createGit,
@@ -29,7 +30,7 @@ import {
 import { findRepository, placesOf } from "../../src/repository.js";
 import { runCli, writeRunState } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
-import { sampleState } from "../support/sample-state.js";
+import { sampleState, sampleStep } from "../support/sample-state.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 
 /** The directory access() answers for as on a file system mounted noexec, which a test cannot mount without root. */
@@ -414,10 +415,10 @@ test.each([
 // npx puts first (CORE-1536).
 describe("a git in the repository", () => {
   /**
-   * Leaves the run ID in `repo`, stopped, whose own git is gone. Called before a git is planted: `pnpm exec` puts a
+   * Leaves the run ID in `repo`, stopped, whose own git is `git`. Called before a git is planted: `pnpm exec` puts a
    * relative node_modules/.bin on the PATH the fixture's own git is found on.
    */
-  function runWithNoGit(repo: FixtureRepo): void {
+  function runWith(repo: FixtureRepo, git: string, overrides: Partial<RunState> = {}): void {
     mkdirSync(join(repo.dir, ".git/pharn-loop/runs", ID), { recursive: true });
     writeRunState(
       repo,
@@ -425,13 +426,22 @@ describe("a git in the repository", () => {
         id: ID,
         base: repo.git("rev-parse", "HEAD").trim(),
         root: join(repo.stateHome, ID),
-        git: join(repo.stateHome, "gone/git"),
+        git,
         driverPid: 2 ** 30, // no process has this id
         phase: "stopped",
         stop: { stop: "cap", cause: "iteration-cap", step: "check (iteration 1)" },
+        ...overrides,
       }),
     );
   }
+  /** The same, whose own git is gone. */
+  const runWithNoGit = (repo: FixtureRepo): void => runWith(repo, join(repo.stateHome, "gone/git"));
+  /** The same, which waits for an answer. */
+  const ASKED: Partial<RunState> = {
+    gateSandbox: null,
+    steps: [sampleStep({ kind: "build", iteration: 1, questions: ["Which?"] })],
+    stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+  };
   const RUN = ["run", "a task", "--agent-command", "true", "--gate", "false"];
   /** What each command that reaches a git, or once did, says when the planted one is passed over. */
   const COMMANDS: [string, string[], { said: string | RegExp; names: boolean }][] = [
@@ -453,7 +463,7 @@ describe("a git in the repository", () => {
     expect(ran()).toEqual([]);
     expect(result.stdout, result.stderr).toMatch(said);
     const line =
-      `pharn-loop: the git at "${planted}" is passed over: it is reached through this checkout ${repo.dir}, ` +
+      `pharn-loop: the git at "${planted}" on the PATH is passed over: it is reached through this checkout ${repo.dir}, ` +
       "where an agent turn can write\n";
     expect(result.stderr.startsWith("pharn-loop: the git at ")).toBe(names);
     if (names) expect(result.stderr).toContain(line);
@@ -530,7 +540,7 @@ describe("a git in the repository", () => {
     // The fixture holds: this git is the first one of the PATH.
     expect(gitProgram(env)).toBe(`${entry}/git`);
     expect(passOverRepository(env, placesOf(findRepository(cwd, env)))).toBe(
-      `the git at "${entry}/git" is passed over: it is reached through ${through}`,
+      `the git at "${entry}/git" on the PATH is passed over: it is reached through ${through}`,
     );
     expect(gitProgram(env)).toBe(next);
     expect(judgingGit(env)).toBe(next);
@@ -591,7 +601,7 @@ describe("a git in the repository", () => {
         { ...repo.env, PATH: `${dirname(planted)}:${repo.env.PATH}` },
       );
       const stderr =
-        `pharn-loop: the git at "${planted}" is passed over: it is reached through the worktree ${repo.dir}, ` +
+        `pharn-loop: the git at "${planted}" on the PATH is passed over: it is reached through the worktree ${repo.dir}, ` +
         "where an agent turn can write\npharn-loop: no run in this repository\n";
       expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr });
       expect(ran()).toEqual([]);
@@ -612,7 +622,7 @@ describe("a git in the repository", () => {
     }
     // The control: with the account's home elsewhere, it is a repository around the project like any other.
     expect((await runCli(["status"], { ...repo, home: "/" }, env)).stderr).toBe(
-      `pharn-loop: the git at "${top}/.local/bin/git" is passed over: it is reached through the worktree ${top}, ` +
+      `pharn-loop: the git at "${top}/.local/bin/git" on the PATH is passed over: it is reached through the worktree ${top}, ` +
         `where an agent turn can write\n${none}`,
     );
   });
@@ -659,6 +669,42 @@ describe("a git in the repository", () => {
     expect(ran()).toEqual([]);
   });
 
+  // `run` records no such git, so a state that names one was most likely written by that git itself.
+  test.each([
+    ["resume refuses", ["resume", ID], { code: EXIT_STOPPED, stdout: "" }],
+    ["answer refuses", ["answer", ID, "yes"], { code: EXIT_STOPPED, stdout: "" }],
+    ["status goes on", ["status", ID], { code: EXIT_OK, stdout: expect.stringContaining(`run ${ID}\n`) }],
+    [
+      "clean goes on",
+      ["clean", ID],
+      { code: EXIT_OK, stdout: expect.stringContaining(`removed the state of run ${ID}`) },
+    ],
+  ])("one a run's state names is not started: %s", async (_name, argv, said) => {
+    const { repo, gitIn, ran } = changed();
+    const planted = join(repo.dir, "node_modules/.bin/git");
+    runWith(repo, planted, ASKED);
+    gitIn(dirname(planted));
+    const result = await runCli(argv, repo, { ...repo.env, PATH: `${dirname(planted)}:${repo.env.PATH}` });
+    const where = `is reached through this checkout ${repo.dir}, where an agent turn can write`;
+    const passedOver = `pharn-loop: the git at "${planted}" on the PATH is passed over: it ${where}\n`;
+    const refusal =
+      `pharn-loop: cannot ${argv[0]} run ${ID}: the git its state names, "${planted}", ${where}: ` +
+      `pharn-loop clean ${ID} removes it\n`;
+    expect(result).toEqual({ ...said, stderr: said.code === EXIT_STOPPED ? `${passedOver}${refusal}` : passedOver });
+    expect(ran()).toEqual([]);
+  });
+
+  test("a worktree record that names the directory of a run's own git, as a turn can write one, does not stop the run", async () => {
+    const { repo, gitIn, ran } = changed();
+    const own = gitIn(join(repo.stateHome, "own"));
+    runWith(repo, own, ASKED);
+    mkdirSync(join(repo.dir, ".git/worktrees/x"), { recursive: true });
+    writeFileSync(join(repo.dir, ".git/worktrees/x/gitdir"), `${dirname(own)}/.git\n`);
+    expect(await runCli(["resume", ID], repo)).toMatchObject({ stdout: expect.stringContaining("Which?"), stderr: "" });
+    expect(await runCli(["clean", ID], repo)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(ran()).toEqual([own]);
+  });
+
   const NONE_OUTSIDE =
     "cannot find git outside this repository: put the directory of a git an agent turn cannot write on the PATH\n";
   test.each([
@@ -671,7 +717,7 @@ describe("a git in the repository", () => {
     const result = await runCli(argv, repo, { ...repo.env, PATH: dirname(planted) });
     expect(result).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
     const [first, second, ...rest] = result.stderr.split(/(?<=\n)/);
-    expect(first).toContain(`the git at "${planted}" is passed over: `);
+    expect(first).toContain(`the git at "${planted}" on the PATH is passed over: `);
     expect(second?.endsWith(says), second).toBe(true);
     expect(rest).toEqual([]);
     expect(ran()).toEqual([]);
