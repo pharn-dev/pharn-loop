@@ -1,7 +1,7 @@
 // What `run` reads of the base before it makes the worktree, against real repositories: the files the setup command
 // reaches (setupBaseOf and setupReach) and the reader below them (`filesOf`). In a partial clone the contents it lacks
 // are fetched, together, and a fetch that fails or does not end is an error, never a file that is absent.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { setupBaseOf, setupReach } from "../../src/gate/watch.js";
@@ -140,6 +140,24 @@ describe("what an install as the setup command reaches", () => {
     const limited = { ...git, filesOf: (cwd: string, treeish: string) => git.filesOf(cwd, treeish, 1_500) };
     const base = setupBaseOf(limited, repo.dir, "HEAD");
     expect(() => setupReach("sh vendor/lib/packages/p0/tools/build.sh", null, base)).toThrow(/killed at its limit/);
+  });
+
+  test("a submodule that is hidden, as one that is not checked out, is named and not followed, and unread names it", () => {
+    const repo = newRepo({ "package.json": "{}\n" });
+    for (const name of ["one", "two"]) {
+      const lib = newRepo({ "setup.sh": `sh ${name}/other.sh\n`, "other.sh": ":\n" });
+      repo.git("clone", "--quiet", lib.dir, name);
+      repo.git("-c", "advice.addEmbeddedRepo=false", "add", name);
+    }
+    repo.git("commit", "--quiet", "--message", "submodules");
+    const read = (...hidden: string[]) => {
+      const base = setupBaseOf(createGit(repo.env), repo.dir, "HEAD", undefined, hidden);
+      return { files: setupReach("sh one/setup.sh && sh two/setup.sh", null, base).files, unread: base.unread() };
+    };
+    expect(read().unread).toEqual([]);
+    expect(read("one")).toEqual({ files: ["one/setup.sh", "two/other.sh", "two/setup.sh"], unread: ["one"] });
+    rmSync(join(repo.dir, "one"), { recursive: true });
+    expect(read()).toEqual(read("one"));
   });
 });
 

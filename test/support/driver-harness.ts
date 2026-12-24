@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
 import { createAgentPort, readsReplies } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
 import { type Context, changedFiles, type Io, main, nonTestFiles } from "../../src/cli.js";
@@ -118,6 +121,37 @@ export async function runCli(
   const hasCoverage = argv.some((arg) => arg === "--coverage" || arg.startsWith("--coverage="));
   const args = argv[0] === "run" && !hasCoverage ? [...argv, "--coverage", TEST_COVERAGE] : argv;
   const code = await main(args, io, context);
+  return { code, stdout, stderr };
+}
+
+/** The built binary. */
+export const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
+
+/**
+ * Runs the built binary in the fixture repository, in a process group of its own, for a run whose first gits leave a
+ * process running: in the test process that one is in a group all test files share, where a `run` of another file could
+ * not tell it from its own and would refuse. A shell starts it, once it has run `first` in the same group, or starts
+ * `under`, a program and its arguments, with the binary's command line after them.
+ */
+export async function runBinary(
+  argv: readonly string[],
+  repo: FixtureRepo,
+  env: NodeJS.ProcessEnv = repo.env,
+  first = ":",
+  under: readonly string[] = [],
+): Promise<CliResult> {
+  if (!existsSync(BIN)) throw new Error(`${BIN} is missing: run \`pnpm build\` (\`pnpm test\` does it first)`);
+  const args = argv.includes("--coverage") ? argv : [...argv, "--coverage", TEST_COVERAGE];
+  const stdio: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
+  const child = spawn("/bin/sh", ["-c", `${first}\n"$@"`, "sh", ...under, process.execPath, BIN, ...args], {
+    cwd: repo.dir,
+    env,
+    detached: true,
+    stdio,
+  });
+  const exited = new Promise<number | null>((resolve, reject) => child.on("error", reject).on("exit", resolve));
+  const [stdout, stderr, code] = await Promise.all([text(child.stdout), text(child.stderr), exited]);
+  if (code === null) throw new Error(`the binary was killed: ${stderr}`);
   return { code, stdout, stderr };
 }
 

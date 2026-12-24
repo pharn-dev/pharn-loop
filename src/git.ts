@@ -60,6 +60,7 @@ import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
+import type { GitMark } from "./left-running.js";
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
@@ -482,6 +483,8 @@ export interface Git {
   holdsCommit: (cwd: string, commit: string) => boolean;
   /** The commit HEAD points to. */
   head: (cwd: string) => string;
+  /** The full name of the branch a commit in the work tree at `cwd` would move, or null when HEAD names none. */
+  headRef: (cwd: string) => string | null;
   /**
    * The id of the tree of `commit` in the repository at `cwd`, read as git finds it there: git hashes a commit whose tree
    * it is asked for, and not the trees and files below it. Throws when git cannot read it.
@@ -773,7 +776,17 @@ export interface Git {
    * for a green run that is not squashed and will not be. `repo` is any directory of the repository.
    */
   keepIterations: (repo: string, ref: string, tip: string) => void;
-  /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
+  /**
+   * What of the repository at `root` also leads to the branch `branch`, in words, but for HEAD of the worktree at `path`:
+   * a ref that is another name for it, or a link to its file, and HEAD of another worktree. A commit to that branch moves
+   * each of them, and each names no commit once it is deleted. No symbolic ref of another worktree's own is read, such as
+   * one under its `refs/bisect/`.
+   */
+  leadTo: (root: string, branch: string, path?: string) => string[];
+  /**
+   * Deletes branch `branch` when it is still at `at` and nothing else leads to it (leadTo). A branch that moved, is gone or
+   * has another name makes it throw.
+   */
   deleteBranch: (root: string, branch: string, at: string) => void;
   /**
    * Removes the run's worktree at `path`, whose name must be a run id, and its record in the repository at `root`. Only
@@ -876,13 +889,19 @@ interface GitCall {
 function spawnGit(cwd: string, args: readonly string[], call: GitCall & { bytes: true }): SpawnSyncReturns<Buffer>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string | Buffer> {
-  const [program, ...given] = argvOf(cwd, args, call.env);
+  const mark = (call.env as MarkedEnv)[MARK];
+  const [program, ...given] = [...(mark?.prefix ?? []), ...argvOf(cwd, args, call.env)] as [string, ...string[]];
   const result = spawnSync(program, given, {
     cwd,
     env: { ...call.env, ...NO_OPTIONAL_LOCKS },
     encoding: call.bytes === true ? "buffer" : "utf8",
     input: call.input,
-    stdio: [call.input === undefined ? "ignore" : "pipe", call.stdout ?? "pipe", "pipe"],
+    stdio: [
+      call.input === undefined ? "ignore" : "pipe",
+      call.stdout ?? "pipe",
+      "pipe",
+      ...(mark === undefined ? [] : [mark.file]),
+    ],
     maxBuffer: GIT_BUFFER,
     timeout: call.timeout,
     // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
@@ -894,6 +913,12 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
   if ((error as NodeJS.ErrnoException).code === "EPIPE" && (result.status ?? 0) !== 0) return failed;
   return { ...result, status: null };
 }
+
+/** Under this key an environment tells spawnGit the mark of its gits. It is no variable's name: no process gets it. */
+const MARK = Symbol("mark");
+type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: GitMark | undefined };
+
+const marking = (mark: GitMark | undefined): MarkedEnv => (mark === undefined ? {} : { [MARK]: mark });
 
 /** The program and the arguments of a git call: gitProgram, DRIVER_CONFIG, NAMES_APART where `cwd` needs it, `args`. */
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
@@ -1380,6 +1405,7 @@ export function ownGitEnv(judged: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: devNull,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_ATTR_NOSYSTEM: "1",
+    ...marking((judged as MarkedEnv)[MARK]),
   });
 }
 
@@ -1937,6 +1963,13 @@ interface ReadBack extends Otherwise {
   files: Record<string, ConvertedFile>;
 }
 
+interface CreateGit {
+  fetches?: boolean;
+  copyLimitMs?: number;
+  /** What each git here starts with, so that what it leaves running can be told (left-running.ts). */
+  mark?: GitMark;
+}
+
 /**
  * The git of a run, in the environment `inherited`. It fetches nothing: an object the repository lacks is an error, or is
  * named as missing. A fetch would start the transport the repository's configuration names, a program an agent turn can
@@ -1950,7 +1983,7 @@ interface ReadBack extends Otherwise {
  */
 export function createGit(
   inherited: NodeJS.ProcessEnv,
-  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS }: { fetches?: boolean; copyLimitMs?: number } = {},
+  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS, mark }: CreateGit = {},
 ): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
@@ -1958,6 +1991,7 @@ export function createGit(
   const env = fetches ? judged : withoutFetch(judged);
   // GIT_CONFIG makes `git config`, and no other command, read only the file it names: hooksOff would miss the hooks.
   delete env.GIT_CONFIG;
+  Object.assign(env, marking(mark));
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
   /**
    * The gits that stage every change in the work tree at `cwd` into the index that `env` names, untracked files included,
@@ -2553,8 +2587,26 @@ export function createGit(
     const result = spawnGit(cwd, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], { env });
     return result.status === 0 ? result.stdout.trim() : null;
   };
-  /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
+  /** What of the repository at `root` also leads to `branch`, but for HEAD of the worktree at `path` (Git.leadTo). */
+  const leadTo = (root: string, branch: string, path?: string): string[] => {
+    const ref = `refs/heads/${branch}`;
+    // As far as each goes: git gives the last ref of a chain of names.
+    const refs = git(root, "for-each-ref", "--format=%(refname) %(symref)")
+      .split("\n")
+      .flatMap((line) => (line.endsWith(` ${ref}`) ? [line.slice(0, line.indexOf(" "))] : []));
+    const own = path === undefined ? undefined : placeOf(path);
+    const heads = worktreeRecords(root).flatMap(([first = "", ...rest]) => {
+      const at = first.slice("worktree ".length);
+      return rest.includes(`branch ${ref}`) && placeOf(at) !== own ? [`HEAD of the worktree ${at}`] : [];
+    });
+    return [...refs, ...linksTo(pathFrom(root, git(root, "rev-parse", "--git-common-dir")), ref), ...heads];
+  };
+  /** Deletes a branch from `at` alone, and only when nothing else leads to it (Git.deleteBranch). */
   const deleteBranch = (root: string, branch: string, at: string): void => {
+    const others = leadTo(root, branch);
+    if (others.length > 0) {
+      throw new Error(`these lead to it, and could name no commit without it: ${others.join(", ")}`);
+    }
     // Deleted only from `at`, so a branch that someone moved meanwhile is kept.
     write(
       root,
@@ -2562,6 +2614,8 @@ export function createGit(
       "update-ref",
       "-m",
       "pharn-loop: the run did not start",
+      // Itself: a program git started can have made it a name for another branch, a person's.
+      "--no-deref",
       "-d",
       `refs/heads/${branch}`,
       at,
@@ -2592,16 +2646,21 @@ export function createGit(
     const named = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\n*$/s)?.[1];
     const real = named === undefined ? undefined : realpathIfPresent(resolve(path, named));
     const commonDir = pathFrom(root, git(root, "rev-parse", "--git-common-dir"));
-    // Its record must name this very path: ownGitDirs also takes one that only shares the run id's name, which a turn
-    // could make elsewhere with `git worktree add` and name in the `.git` here.
+    // Its record must name this very path: a turn could make one elsewhere with `git worktree add` and name it in the
+    // `.git` here. No other record is read: one of another worktree that this user cannot read stops nothing.
     const target = placeOf(path);
     const pointsHere = (dir: string): boolean => {
       const recorded = readIfThere(join(dir, "gitdir"))?.trim() ?? "";
       return recorded !== "" && placeOf(dirname(resolve(dir, recorded))) === target;
     };
-    const own = ownGitDirs(commonDir, path).find(
-      (dir) => real !== undefined && realpathIfPresent(dir) === real && pointsHere(dir),
-    );
+    const isNamed = (dir: string): boolean => {
+      try {
+        return realpathSync(dir) === real;
+      } catch {
+        return false;
+      }
+    };
+    const own = recordDirs(commonDir).find((dir) => isNamed(dir) && pointsHere(dir));
     if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
     // A round writes and removes files there: a link could lead to another directory (CORE-1375).
     if (lstatIfPresent(own)?.isDirectory() !== true) {
@@ -3575,6 +3634,10 @@ export function createGit(
     holdsCommit: (cwd, commit) =>
       spawnGit(cwd, ["cat-file", "-e", commit], { env: withoutFetch(env), stdout: "ignore" }).status === 0,
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
+    headRef: (cwd) => {
+      const result = spawnGit(cwd, ["symbolic-ref", "--quiet", "HEAD"], { env });
+      return result.status === 0 ? result.stdout.trimEnd() : null;
+    },
     treeId: (cwd, commit) => git(cwd, "rev-parse", "--verify", `${commit}^{tree}`),
     isClean: (cwd) => {
       let clean = true;
@@ -3962,6 +4025,7 @@ export function createGit(
     keepIterations: (root, ref, tip) => {
       write(root, hooksOff(root, env), "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
     },
+    leadTo,
     deleteBranch,
     removeWorktree: (root, path) => {
       // Only a worktree of this repository named by a run id is removed: a path from a state file that names anything
@@ -4140,29 +4204,56 @@ function readIfThere(path: string): string | null {
  * read: it may be the worktree's.
  */
 function ownGitDirs(common: string, worktree: string): string[] {
-  const dir = join(common, "worktrees");
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch (error) {
-    if (isMissing(error)) return [];
-    throw error;
-  }
   // Compared as removeWorktree finds the run's record: a symbolic link above the worktree is followed, even when its
   // target is gone, and one at the worktree's own path is not.
   const target = placeOf(worktree);
   const name = basename(resolve(worktree));
-  return names
-    .map((entry) => join(dir, entry))
-    .filter((own) => {
-      const recorded = readIfThere(join(own, "gitdir"))?.trim() ?? "";
-      if (recorded === "") return false;
-      const at = dirname(resolve(own, recorded));
-      // A run's worktree is named by its run id, which no other worktree has. The name alone still matches when a
-      // directory above the worktree moved, or a symbolic link above it now names another directory, so the two paths
-      // no longer compare.
-      return placeOf(at) === target || basename(at) === name;
+  return recordDirs(common).filter((own) => {
+    const recorded = readIfThere(join(own, "gitdir"))?.trim() ?? "";
+    if (recorded === "") return false;
+    const at = dirname(resolve(own, recorded));
+    // A run's worktree is named by its run id, which no other worktree has. The name alone still matches when a
+    // directory above the worktree moved, or a symbolic link above it now names another directory, so the two paths
+    // no longer compare.
+    return placeOf(at) === target || basename(at) === name;
+  });
+}
+
+/**
+ * The symbolic links of the file system under `refs/` of the git directory `common` that lead to the file of `ref`, to a
+ * directory above it, or from it to another: git reads what such a link leads to as a ref of its own, and names no other.
+ */
+function linksTo(common: string, ref: string): string[] {
+  const file = realpathIfPresent(join(common, ref));
+  if (file === undefined) return [];
+  const below = (dir: string): string[] => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      // git removes a directory whose refs it packed meanwhile.
+      if (isMissing(error)) return [];
+      throw error;
+    }
+    return entries.flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return below(path);
+      const leads = entry.isSymbolicLink() ? realpathIfPresent(path) : undefined;
+      return leads !== undefined && isWithin(leads, file) ? [`the link ${relative(common, path)}`] : [];
     });
+  };
+  return below(join(common, "refs"));
+}
+
+/** The directories of git's records of the worktrees whose repository has the git directory `common`. */
+function recordDirs(common: string): string[] {
+  const dir = join(common, "worktrees");
+  try {
+    return readdirSync(dir).map((entry) => join(dir, entry));
+  } catch (error) {
+    if (isMissing(error)) return [];
+    throw error;
+  }
 }
 
 /**

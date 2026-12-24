@@ -222,8 +222,13 @@ export function asidesOf(root: string): string[] {
   return numbers
     .filter((n) => Number.isInteger(n))
     .sort((a, b) => a - b)
-    .map((n) => `${root}.left-${n}`);
+    .map((n) => `${root}.left-${n}`)
+    .filter((path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true);
 }
+
+/** `path`, latin1 text of its bytes, as a file system that ignores letter case and Unicode's normal forms compares it. */
+const foldedName = (path: string): string =>
+  Buffer.from(path, "latin1").toString("utf8").normalize("NFC").toLowerCase();
 
 /** The directories above each of `paths`, relative paths, as they are. */
 function directoriesOf(paths: Iterable<string>): Set<string> {
@@ -257,11 +262,24 @@ export function emptyWorkTree(
   const entered = directoriesOf([...kept, ...held]);
   const top = Buffer.from(root);
   let aside: string | null = null;
+  // The names of the commit by how a file system that takes two names for one reads them, made when one is not found.
+  let folded: Map<string, string[]> | undefined;
+  /** The name the commit holds what is at `path` under: its own, or one the file system takes for it (CORE-1372). */
+  const nameOf = (path: string, from: Buffer): string => {
+    if (committed === null || held.has(path) || entered.has(path)) return path;
+    folded ??= Map.groupBy([...held, ...entered], foldedName);
+    const { dev, ino } = lstatSync(from);
+    const isHere = (name: string): boolean => {
+      const other = lstatSync(at(top, Buffer.from(name, "latin1")), { throwIfNoEntry: false });
+      return other?.ino === ino && other.dev === dev;
+    };
+    return folded.get(foldedName(path))?.find(isHere) ?? path;
+  };
   const empty = (dir: Buffer, prefix: string): void => {
     for (const entry of entriesOf(dir, top)) {
-      const path = `${prefix}${entry.name.toString("latin1")}`;
-      if (kept.has(path)) continue;
       const from = at(dir, entry.name);
+      const path = nameOf(`${prefix}${entry.name.toString("latin1")}`, from);
+      if (kept.has(path)) continue;
       if (entry.isDirectory() && entered.has(path)) {
         empty(from, `${path}/`);
       } else if (committed === null || (entry.isDirectory() ? readdirSync(from).length === 0 : held.has(path))) {

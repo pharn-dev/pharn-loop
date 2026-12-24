@@ -11,7 +11,7 @@ import { stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.
 
 const PACKAGES = 30;
 
-function newClone(files: Record<string, string> = {}): PartialClone {
+function newClone(files: Record<string, string> = {}, how?: readonly string[]): PartialClone {
   const all: Record<string, string> = { "package.json": '{"name":"root","private":true}\n', ...files };
   for (let at = 0; at < PACKAGES; at++) {
     const dir = `packages/p${at}`;
@@ -20,7 +20,7 @@ function newClone(files: Record<string, string> = {}): PartialClone {
   }
   const origin = driverRepo(all);
   onTestFinished(origin.cleanup);
-  return partialClone(origin);
+  return partialClone(origin, how);
 }
 
 /** Runs a task in `clone`. `npm ci` never runs, after `true ||`: naming it makes the setup command an install. */
@@ -41,6 +41,18 @@ test("a run whose setup command installs fetches the files it reaches together, 
   expect(clone.fetches()).toBe(3);
   expect(clone.lacks()).toEqual([]);
 });
+
+test.each(["--filter=blob:none", "--filter=tree:0", "--filter=tree:0 --sparse"])(
+  "a run starts from the base alone in a clone made with %s, and ends green",
+  async (how) => {
+    const clone = newClone({}, how.split(" "));
+    const ran = await start(clone);
+    // Nothing was killed, and nothing was beside the base (CORE-1530).
+    expect(ran.stderr).toBe("");
+    expect(ran.code).toBe(EXIT_OK);
+    expect(clone.lacks()).toEqual([]);
+  },
+);
 
 test.each([
   ["the package.json files", {}],
