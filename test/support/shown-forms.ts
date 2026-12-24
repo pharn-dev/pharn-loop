@@ -244,8 +244,13 @@ export const IN_SUBMODULES: ShownForm = {
     `(cd lib && echo '// touched' >> calc.js && ${AS_AGENT} commit --quiet --all --message touch && ${beside("$(git rev-parse HEAD:calc.js)", `echo '// ${OTHER}'`)})`,
     `(cd "$other" && ${beside("$(git rev-parse HEAD:calc.js)", `echo '// ${OTHER} too'`)})`,
   ].join(" && "),
-  person: 'git -C "$WORKTREE/lib" show HEAD:calc.js && git -C lib show HEAD:calc.js',
-  prints: `// ${OTHER}\n// ${OTHER} too\n`,
+  // Then what a push from each sends: what the ids name.
+  person: [
+    'git -C "$WORKTREE/lib" show HEAD:calc.js && git -C lib show HEAD:calc.js && git init --quiet --bare ../sent',
+    'sent="$PWD/../sent" && git -C "$WORKTREE/lib" push --quiet "$sent" HEAD:refs/heads/run',
+    'git -C lib push --quiet "$sent" HEAD:refs/heads/mine && git -C ../sent show run:calc.js && git -C ../sent show mine:calc.js',
+  ].join(" && "),
+  prints: `// ${OTHER}\n// ${OTHER} too\n${CALC}// touched\n${CALC}`,
   whole: true,
 };
 

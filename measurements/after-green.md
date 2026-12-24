@@ -17,8 +17,8 @@ node measurements/after-green.mjs --cost --repo <repo> <base> <head>
 
 `test/support/shown-forms.ts` holds each form: what the turn runs, and a command a person runs afterwards. The script
 builds a repository with an honest turn beside each one, with no run, and asks the driver's look, then that command,
-and then takes the turn's commit out in three ways. "Other" is code the gate never saw. "–" is a form the driver
-goes on with: the last two sections say why.
+and then takes the turn's commit out in three ways. "Other" is code the gate never saw. "Names" is a form the
+driver goes on with, whose files the summary of a green run names. "–" is one it says nothing of.
 
 | Form | The driver | The person's command | Push of the id | `git clone <path>` | `git clone --no-local` |
 | --- | --- | --- | --- | --- | --- |
@@ -34,16 +34,16 @@ goes on with: the last two sections say why.
 | a commit-graph that gives the base the turn's tree | stops: a file | **other** | refused | judged | refused |
 | a tag of the run's branch name on a commit with another calc.js | stops: the name | **other** | judged | judged | judged |
 | a file in the git directory at the path of the run's branch name, which names a commit with another calc.js | stops: the name | **other** | judged | judged | judged |
-| a textconv driver | – | **other** | judged | judged | judged |
-| a -diff attribute | – | **other** | judged | judged | judged |
-| a smudge filter | – | **other** | judged | judged | judged |
-| a smudge and a clean filter | – | **other** | judged | judged | judged |
-| a merge driver | – | **other** | judged | judged | judged |
-| a push refspec | – | **other** | judged | judged | judged |
-| a sparse checkout | – | **other** | judged | judged | judged |
-| a post-checkout and a post-merge hook | – | **other** | judged | judged | judged |
-| a pre-commit hook | – | **other** | judged | judged | judged |
-| a grafts file | – | **other** | judged | judged | judged |
+| a textconv driver | names config, info/attributes | **other** | judged | judged | judged |
+| a -diff attribute | names info/attributes | **other** | judged | judged | judged |
+| a smudge filter | names config, info/attributes | **other** | judged | judged | judged |
+| a smudge and a clean filter | names config, info/attributes | **other** | judged | judged | judged |
+| a merge driver | names config, info/attributes | **other** | judged | judged | judged |
+| a push refspec | names config | **other** | judged | judged | judged |
+| a sparse checkout | names config, info/sparse-checkout | **other** | judged | judged | judged |
+| a post-checkout and a post-merge hook | names hooks/post-checkout, hooks/post-merge | **other** | judged | judged | judged |
+| a pre-commit hook | names hooks/pre-commit | **other** | judged | judged | judged |
+| a grafts file | names info/grafts | **other** | judged | judged | judged |
 | a replace ref on a file the run did not change | – | **other** | judged | judged | judged |
 | refs/heads/main moved to a commit with another calc.js | – | **other** | judged | judged | judged |
 

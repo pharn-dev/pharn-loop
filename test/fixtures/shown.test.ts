@@ -14,6 +14,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
 import type { Shown } from "../../src/driver/ports.js";
-import { readAsShown } from "../../src/gate/shown.js";
+import { readAsShown, writtenSince } from "../../src/gate/shown.js";
 import { createGit } from "../../src/git.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -491,4 +492,37 @@ describe("a read that cannot be done", () => {
     appendFileSync(join(run.repo.dir, ".git", "config"), "[broken\n");
     await expect(shownIn(run)).rejects.toThrow("git for-each-ref: ");
   });
+});
+
+test("the settings, attributes and hooks written since a time are named, whatever time their content has", async () => {
+  const repo = fixture();
+  const git = join(repo.dir, ".git");
+  const write = (name: string): void => {
+    mkdirSync(dirname(join(git, name)), { recursive: true });
+    writeFileSync(join(git, name), "# written\n");
+  };
+  rmSync(join(git, "hooks"), { recursive: true, force: true });
+  const before = Date.now() - 1;
+  expect(writtenSince(git, Date.now() + 60_000)).toEqual([]);
+  // Longer than the clock of a file system's times steps, on the slowest.
+  const pause = (): Promise<void> => new Promise((next) => setTimeout(next, 50));
+  await pause();
+  const since = Date.now();
+  await pause();
+  expect(writtenSince(git, since)).toEqual([]);
+  expect(writtenSince(git, before)).not.toContain("hooks/post-merge");
+  const names = [
+    "config.worktree",
+    "info/attributes",
+    "info/grafts",
+    "info/sparse-checkout",
+    "objects/info/alternates",
+    "hooks/post-merge",
+    "hooks/pre-commit",
+  ];
+  for (const name of [...names, "info/exclude", "description"]) write(name);
+  utimesSync(join(git, "hooks", "pre-commit"), 0, 0);
+  expect(writtenSince(git, since)).toEqual(names);
+  repo.git("config", "user.name", "another");
+  expect(writtenSince(git, since)).toEqual(["config", ...names]);
 });

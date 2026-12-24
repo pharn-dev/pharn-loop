@@ -670,9 +670,9 @@
   - **Git in your repository that shows you other code than the gate judged, by something you could have
     written yourself or for something the run does not deliver.** The turn makes an honest change and the
     gate judges it, and beside it the turn writes to the repository's git directory. Four known gaps do it:
-    settings, attributes and hooks; a replace ref on a file the run did not change; `main` moved to another
-    commit; and another file stored in a submodule's repository. Take a green run by the id of its squash
-    (below) ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)).
+    settings, attributes and hooks, which the summary names; a replace ref on a file the run did not change;
+    `main` moved to another commit; and another file stored in a submodule's repository. Take a green run by
+    the id of its squash (below) ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
@@ -1937,13 +1937,19 @@
     `terminal (git-error)`.
   - One honest run stops there: one that changes a file you put a replace ref on yourself. Your own replace refs
     on other files, grafts, attributes, textconv drivers and external diffs stop none.
-  - Not seen: a hook, a filter, a merge or textconv driver, a push refspec, a sparse checkout or another
-    setting or attribute in the git directory, which can be your own; a replace ref on a file the run did not
-    change; `main`, or another branch or tag, that a turn moved; an object stored under another's id in the
-    repository of a submodule, the run's copy or your checkout's, where a push still sends the judged content; an object of the
-    history before the base; git's global configuration and your shell's; what a process a turn left running
-    writes ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and everything written after the look.
-    Older settings of an earlier run are not told apart from yours either.
+  - Settings, attributes and hooks in the git directory do not stop a run, since husky, `git lfs install` and you
+    write them too. A hook, a filter, a merge or textconv driver, a push refspec or a sparse checkout there can
+    have git show, check out, merge, commit or push other code. The summary of a green run, in `run`, `resume` and
+    `status`, names those written since the run's first agent turn, in a line that starts `git directory:`:
+    `config`, `config.worktree`, `info/attributes`, `info/grafts`, `info/sparse-checkout`,
+    `objects/info/alternates` and the files of `hooks/`. Read them before you run git there. The line goes by the time
+    the file was last changed, so it names one you or `git branch -D` wrote since then too, but not a file that a
+    setting there names or includes, and not one that a turn of an earlier run left.
+  - Not seen: a replace ref on a file the run did not change; `main`, or another branch or tag, that a turn
+    moved; an object stored under another's id in the repository of a submodule, the run's copy or your
+    checkout's, from which a push still sends what the ids name; an object of the history before the base;
+    git's global configuration and your shell's; what a process a turn left running writes
+    ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and everything written after the look.
 - **The git that judges a run is found once, and never in the run's worktree.** A relative entry of
   the `PATH`, such as `bin` or the `./node_modules/.bin` that `pnpm exec` puts first, and an empty
   one (`::`, or a `:` at either end), which stands for the working directory, are looked up from the

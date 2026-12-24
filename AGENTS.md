@@ -95,7 +95,8 @@ and reads `status`.
   when it passes; `git-dir.ts` makes the git directory pharn-guard and both of these read the run
   through, so nothing an agent turn wrote to the repository's shapes what they read; `git-read.ts` is
   how the two read git; `shown.ts` says, once the last check passed, whether git in the person's repository shows
-  the run's change as its commits record it, and writes nothing there.
+  the run's change as its commits record it, names the settings, attributes and hooks written there since the first
+  agent turn, and writes nothing there.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
   budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no

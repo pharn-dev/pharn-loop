@@ -6,6 +6,7 @@ import {
   createReadStream,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -493,4 +494,28 @@ async function otherContents(
     child.kill("SIGKILL");
     reading.running = null;
   }
+}
+
+/**
+ * The files of the git directory `gitDir` that shape what git there shows, checks out, merges, commits or pushes and that
+ * a person's own tools write too, each by its path in it: the settings, the attributes, the grafts, the sparse checkout,
+ * the alternates and the hooks.
+ */
+function shapingFiles(gitDir: string): string[] {
+  const inInfo = ["attributes", "grafts", "sparse-checkout"].map((name) => join("info", name));
+  const hooks = join(gitDir, "hooks");
+  const names = existsSync(hooks) ? readdirSync(hooks).sort() : [];
+  const alternates = join("objects", "info", "alternates");
+  return ["config", "config.worktree", ...inInfo, alternates, ...names.map((name) => join("hooks", name))];
+}
+
+/**
+ * Those of `shapingFiles` whose inode changed at `since` or later, a time in milliseconds: written, moved there or made
+ * executable. By that time and not the content's, which a turn can set back.
+ */
+export function writtenSince(gitDir: string, since: number): string[] {
+  return shapingFiles(gitDir).filter((name) => {
+    const stat = lstatSync(join(gitDir, name), { throwIfNoEntry: false });
+    return stat !== undefined && stat.ctimeMs >= since;
+  });
 }

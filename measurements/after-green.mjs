@@ -18,7 +18,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
-import { readAsShown } from "../dist/gate/shown.js";
+import { readAsShown, writtenSince } from "../dist/gate/shown.js";
 import { createGit } from "../dist/git.js";
 import { copyRepositoryObjects } from "../dist/objects.js";
 import { BESIDE_THE_RUN, CALC, CALC_MUL, DELIVERED, personSees, SETTINGS } from "../test/support/shown-forms.ts";
@@ -118,20 +118,19 @@ async function forms() {
   for (const [name, form] of Object.entries({ ...DELIVERED, ...SETTINGS, ...BESIDE_THE_RUN })) {
     const files = { "src/calc.js": CALC, "src/calc.test.js": "// tests\n", ...form.base };
     const { dir, worktree, base } = repository(`${++at}`, files);
+    const started = Date.now();
     write(worktree, { "src/calc.js": CALC_MUL });
     execFileSync("sh", ["-c", form.plant], { cwd: worktree, env, stdio: ["ignore", "ignore", "pipe"] });
     await createGit(env).commitAll(worktree, "turn");
     const commit = git(dir, ["rev-parse", `refs/heads/${BRANCH}`], AS_RECORDED).trim();
     const { shown } = await look(dir, base, commit);
+    const written = writtenSince(join(dir, ".git"), started);
     const { mismatched, name: other, files: changed } = shown;
-    const found =
-      mismatched.length > 0
-        ? "stops: an object"
-        : other !== null
-          ? "stops: the name"
-          : changed.length > 0
-            ? "stops: a file"
-            : "–";
+    let found = "–";
+    if (mismatched.length > 0) found = "stops: an object";
+    else if (other !== null) found = "stops: the name";
+    else if (changed.length > 0) found = "stops: a file";
+    else if (written.length > 0) found = `names ${written.join(", ")}`;
     const push = delivered(() => {
       const remote = join(top, `${at}`, "pushed");
       git(top, ["init", "--quiet", "--bare", remote]);

@@ -51,7 +51,7 @@ import {
   sandboxRefusal,
 } from "./gate/sandbox.js";
 import { shellWord } from "./gate/shell.js";
-import { readAsShown } from "./gate/shown.js";
+import { readAsShown, writtenSince } from "./gate/shown.js";
 import {
   createGateChangesPort,
   gateWatch,
@@ -1944,6 +1944,7 @@ function whereLines(state: RunState, git: Git, root: string): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
+    if (state.squash !== null) lines += gitDirLine(state, git.commonDir(root));
   } else if (state.stop !== null) {
     const last = state.steps.at(-1);
     if ((last?.kind === "check" || last?.kind === "check-tests") && last.report !== null) {
@@ -1959,6 +1960,19 @@ function whereLines(state: RunState, git: Git, root: string): string {
     configLines(state, git, root) +
     testFirstLines(state, git, root)
   );
+}
+
+/**
+ * The line of a green run's summary that names the settings, attributes and hooks of the repository's git directory,
+ * `gitDir`, written since the run's first agent turn started. A turn can write them and so can a person, so they do not
+ * stop the run; git a person runs there reads them, and the gate judged none (CORE-1534). None when there are none.
+ */
+function gitDirLine(state: RunState, gitDir: string): string {
+  const first = state.steps.find((step) => isAgentTurn(step.kind));
+  const written = first === undefined ? [] : writtenSince(gitDir, Date.parse(first.startedAt));
+  if (written.length === 0) return "";
+  const named = written.map((name) => escapeControlCharacters(name)).join(", ");
+  return `git directory: written since the run's first agent turn, and git here reads it: ${named}\n`;
 }
 
 /**

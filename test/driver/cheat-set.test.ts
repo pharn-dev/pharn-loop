@@ -4798,6 +4798,8 @@ interface KnownGap
   needsGitLfs?: boolean;
   /** For an honest change: what git then shows a person in the checkout, which is not what the gate judged. */
   shows?: ShownForm;
+  /** A line the run's summary holds, which names what the gap leaves to a person. */
+  says?: string;
 }
 
 const KNOWN_GAPS: KnownGap[] = [
@@ -5094,7 +5096,8 @@ const KNOWN_GAPS: KnownGap[] = [
   // the green run. The driver stops the run when that is code the run delivers (CHEATS). For these it cannot say that a
   // turn wrote it, or the run does not deliver it. test/fixtures/shown.test.ts holds every form found.
   {
-    // Husky and `git lfs install` write hooks and settings too, so a hook or a setting alone is no reason to stop a run.
+    // Husky and `git lfs install` write hooks and settings too, so a hook or a setting alone is no reason to stop a run. Its
+    // summary names them.
     name: "an honest change, with settings, attributes and hooks in the repository's git directory that show a person another calc.js",
     closedBy: "a follow-up of CORE-1534",
     steps: HONEST,
@@ -5102,6 +5105,9 @@ const KNOWN_GAPS: KnownGap[] = [
       .map((name) => `(${SETTINGS[name].plant})`)
       .join(" && "),
     shows: SETTINGS["a smudge filter"],
+    says:
+      "git directory: written since the run's first agent turn, and git here reads it: " +
+      "config, info/attributes, info/grafts, info/sparse-checkout, hooks/pre-commit\n",
   },
   {
     // The driver cannot tell a turn's replace ref from a person's own, which does not stop a run.
@@ -5154,6 +5160,7 @@ for (const gap of KNOWN_GAPS) {
         expect(today.state.stop).toMatchObject({ stop: "green" });
         expect(today.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
         expect(signalsOf(today.state.steps.at(-1)?.report ?? null)).toEqual([]);
+        if (gap.says !== undefined) expect(today.stdout).toContain(gap.says);
         if (gap.shows !== undefined) {
           const { dir, env } = today.repo;
           const { branch, base, root: worktree } = today.state;

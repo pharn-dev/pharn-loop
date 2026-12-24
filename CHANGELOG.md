@@ -139,6 +139,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/after-green.md)). One honest run stops too:
   one that changes a file you put a replace ref on yourself. Take a green run by the id of its squash:
   `git push <remote> <squash id>:refs/heads/<name>` ([limits](./docs/LIMITS.md#the-driver-today)).
+- The summary of a green run, in `run`, `resume` and `status`, now names the settings, attributes and hooks of the
+  repository's git directory that were written since the run's first agent turn, in a line that starts
+  `git directory:` ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)). An agent turn can write a filter or a hook
+  there that has git show you other code. Husky, `git lfs install` and you write them too, so they stop no run.
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
