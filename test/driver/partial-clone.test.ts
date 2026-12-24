@@ -42,10 +42,10 @@ test("a run whose setup command installs fetches the files it reaches together, 
   expect(clone.lacks()).toEqual([]);
 });
 
-test.each([["--filter=blob:none"], ["--filter=tree:0"], ["--filter=tree:0", "--sparse"]])(
-  "a run starts from the base alone in a clone made with %s %s, and ends green",
-  async (...how) => {
-    const clone = newClone({}, how);
+test.each(["--filter=blob:none", "--filter=tree:0", "--filter=tree:0 --sparse"])(
+  "a run starts from the base alone in a clone made with %s, and ends green",
+  async (how) => {
+    const clone = newClone({}, how.split(" "));
     const ran = await start(clone);
     // Nothing was killed, and nothing was beside the base (CORE-1530).
     expect(ran.stderr).toBe("");
