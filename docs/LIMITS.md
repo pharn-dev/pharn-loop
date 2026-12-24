@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-one, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-three, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -611,17 +611,35 @@
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there. `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
+  - **A script that the setup command's own script runs, when the setup command names its script in another
+    letter case**, on macOS. `sh Setup.sh` runs the base's `setup.sh` there, but the run looks the name up by
+    its exact letters, so it does not compare what `setup.sh` runs with the base. A turn that edits such a
+    script can put a `node` that runs no test in `node_modules/.bin`. The base has to name the file that way
+    already. Until it is closed, write the names in the setup command and its scripts as git lists them
+    ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
+  - **Untested lines in a file that the code loads by its name in another letter case**, on macOS. The turn adds
+    lines no test runs to `impl.js` and loads it as `./Impl.js`. The coverage report then names `Impl.js`, which
+    the commit does not hold, and pharn-guard 0.16.0 leaves those lines out of the diff coverage, so the
+    threshold does not count them ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)).
   - **Code that works only where the file system does not tell letter case apart**, as macOS's does not by
     default. The turn commits `Lib/calc.js`, which loads `./impl.js`, and `lib/impl.js`: on macOS the two
-    directories are one and the gate passes, and on Linux the module is not found. Every file on disk is as
-    the commit holds it, and it needs no such pair: `require("./Impl.js")` with `impl.js` in the commit ends
-    green the same way. So does an honest turn that renames a file on disk in letter case alone and loads the
-    new name: with `core.ignoreCase=true`, which git sets on macOS, git keeps the old name, and the squash
-    holds that one ([measured](../measurements/letter-case.md)). Run the gate on Linux when the code must run there, or
-    put the run's worktree on a case-sensitive volume, by `XDG_STATE_HOME`: the first two are red there, and
-    the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
-    letter for one. Whether a check should stop part of this is open:
-    [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
+    directories are one and the gate passes, and on Linux the module is not found. `require("./Impl.js")` with
+    `impl.js` in the commit needs no such pair and ends green the same way. This is a limit, which a check of
+    the loop could only narrow: every file on disk holds what the commit holds, and what differs is how the
+    file system looks a name up. A rule against two such names that a turn adds, which lets the base's own
+    stand, would stop the first form alone. A rule on a file that the coverage report names only in another
+    letter case than the commit would stop both, and is planned
+    ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). It would still pass code that finds
+    out where it runs, from the file system or `process.platform`. Refusing to run on such a file system
+    would refuse every Mac with the default one ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
+    [measured](../measurements/letter-case.md)). An honest turn that renames a file on disk in letter case
+    alone and loads the new name ends green too: with `core.ignoreCase=true`, which git sets on macOS, git
+    keeps the old name, and the squash holds that one
+    ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). A file renamed with `git mv` keeps the new
+    one. Run the gate on Linux when the code must run there. Or put the run's worktree on a case-sensitive
+    volume, by `XDG_STATE_HOME`: the pair and the import are red there, and the squash of the rename holds
+    the new name. Code that asks for the platform still passes there, and so does a name in another Unicode
+    form, since such a volume of macOS takes the forms of a letter for one.
   - **Code that a setup script in a submodule writes the same way, when the commit the base records for the submodule
     is gone from your checkout's repository of it.** An earlier run can remove it. `run` then names the setup
     script and does not follow it, as for a clone that has not fetched that commit yet (below), and the setup
