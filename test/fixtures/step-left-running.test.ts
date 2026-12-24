@@ -318,6 +318,109 @@ test.each<[string, readonly string[]]>([
   },
 );
 
+/** Starts a leftover that has `mark` and does `also` first, and gives a time before that: its id is in ./left. */
+function leftBefore(dir: string, mark: number, also = ""): Date {
+  const takes = LINUX ? `ulimit -w ${mark} 2> /dev/null || ulimit -x ${mark}` : `renice ${mark} -p $$ > /dev/null`;
+  const [program, ...args] = leaves(`setsid; ${also}`, takes);
+  const since = new Date();
+  spawnSync(program, args, { cwd: dir, env: isolatedGitEnv() });
+  return since;
+}
+
+/** Starts a driver whose own limit on file locks, or nice value, is `value`. */
+const startedAt = (value: number): string[] =>
+  LINUX
+    ? ["/bin/sh", "-c", `ulimit -w ${value} 2> /dev/null || ulimit -x ${value}; exec "$@"`, "sh"]
+    : ["/usr/bin/nice", "-n", String(value - getPriority())];
+
+/** What `leftSince` gives for the process whose id is in ./left. */
+const named = (left: () => number[]) => ({
+  why: expect.stringContaining("it cannot tell whether its step left these running, which started meanwhile: "),
+  processes: expect.arrayContaining([{ pid: left()[0], start: expect.any(String), command: "sleep 60" }]),
+});
+
+// The mark the driver that is gone gave, the value of what its step left, and that of the driver that looks now.
+const AT = lowestValue(getPriority());
+test.each<[string, number, number, number]>(
+  LINUX
+    ? [
+        ["below the leftover's", 2 ** 47, 2 ** 47 + 1, 2 ** 41],
+        ["the leftover's own", 2 ** 47, 2 ** 41, 2 ** 41],
+      ]
+    : [
+        ["above the leftover's", AT, AT, AT + 2],
+        ["the leftover's own", AT, AT + 1, AT + 1],
+      ],
+)(
+  "a later driver finds what a step of one that is gone left, whatever its own limit or nice value is: one that is %s",
+  (_, mark, value, own) => {
+    const dir = scratch();
+    const left = idsIn(dir);
+    const since = leftBefore(dir, value).toISOString();
+    const body = `LET_END.ms = 500; print(await leftSince({ since: "${since}", step: "its step", mark: ${mark} }));`;
+    expect(inADriver(dir, body, startedAt(own))).toEqual(named(left));
+  },
+);
+
+test("a leftover that starts what reads as another driver's marked process is found by a driver whose own value is the leftover's", () => {
+  const dir = scratch();
+  const left = idsIn(dir);
+  const [mark, value, lower] = LINUX ? [2 ** 47, 2 ** 42, 2 ** 41] : [AT, AT + 1, 20];
+  // The child is in the leftover's process group, with a mark below, and says that a driver gives the leftover's.
+  const takes = LINUX ? `ulimit -w ${lower} 2> /dev/null || ulimit -x ${lower}` : `renice ${lower} -p $$ > /dev/null`;
+  const shows = `exec > /dev/null 2>&1; ${takes}; exec /bin/sh -c "sleep 60; :" pharn-loop-mark ${value}`;
+  const since = leftBefore(dir, value, `unless (fork) { exec "/bin/sh", "-c", q(${shows}); }`).toISOString();
+  const [leader = 0] = left();
+  onTestFinished(() => {
+    if (leader > 0) spawnSync("kill", ["-9", "--", `-${leader}`]);
+  });
+  const body = `await new Promise((resolve) => setTimeout(resolve, 500));
+    LET_END.ms = 500; print(await leftSince({ since: "${since}", step: "its step", mark: ${mark} }));`;
+  expect(inADriver(dir, body, startedAt(value))).toEqual(named(left));
+});
+
+/** Kills the process that shows the mark of a driver of `inADriver`, and waits until it is gone. */
+const KILLS_ITS_MARKER = `const listed = execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).split("\\n");
+  const [shows] = listed.map((line) => line.trim().split(/\\s+/))
+    .filter((words) => words[1] === String(process.pid) && words.at(-2) === "pharn-loop-mark");
+  process.kill(Number(shows[0]), "SIGKILL");
+  await new Promise((resolve) => setTimeout(resolve, 300));`;
+
+/** Why a look that cannot be read holds a resume. */
+const UNREAD = expect.stringMatching(
+  /^it cannot tell whether its step left something running: the processes that run can no longer be read, or the one that shows /,
+);
+
+test("a later driver that can no longer look, once it saw what a step left, does not take that for gone", () => {
+  const dir = scratch();
+  const left = idsIn(dir);
+  const mark = LINUX ? 2 ** 40 + 5 : AT;
+  const since = leftBefore(dir, mark).toISOString();
+  const got = inADriver(
+    dir,
+    `LET_END.ms = 20_000;
+    const asked = leftSince({ since: "${since}", step: "its step", mark: ${mark} });
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    ${KILLS_ITS_MARKER}
+    print(await asked);`,
+  );
+  expect(got).toEqual({ why: UNREAD, processes: named(left).processes });
+}, 60_000);
+
+test("a driver whose marked process is ended before its first look takes nothing for looked at", () => {
+  const got = inADriver(
+    scratch(),
+    `const mark = await stepMark();
+    ${KILLS_ITS_MARKER}
+    print([await leftSince({ since: new Date().toISOString(), step: "its step", mark }), await step(":")]);`,
+  );
+  const unread = expect.stringContaining("the processes that run can no longer be read, or the one that shows");
+  expect(got).toEqual([
+    { why: UNREAD, processes: [] },
+    { spawnError: unread, timedOut: false, transcript: null },
+  ]);
+});
+
 test.runIf(!LINUX)("a driver as nice as a process can be says that nothing would tell its steps' processes", () => {
   const asks = 'print([await markProblem(), await step(":")]);';
   const at = (nice: number) => inADriver(scratch(), asks, ["/usr/bin/nice", "-n", String(nice - getPriority())]);
