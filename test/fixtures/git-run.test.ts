@@ -27,6 +27,7 @@ import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { runStep } from "../../src/process.js";
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
@@ -1302,6 +1303,32 @@ describe("commitAll", () => {
       expect(failed?.message).toContain("clean filter 'x' failed");
       expect(failed?.left?.processes).toContainEqual(expect.objectContaining({ pid: pid(), command: "sleep 600" }));
       expect(inPath("rev-parse", "HEAD").trim()).toBe(base);
+    });
+
+    test("that a recorded filter leaves in the last git, with HEAD at the turn's commit already, keeps the next step from counting", async () => {
+      letEndSoon();
+      const { repo, git, path, inPath } = withFilter(UPPER);
+      const file = join(repo.stateHome, "pid");
+      const holder =
+        'use POSIX; exit if fork; setsid; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "600"';
+      const starts = `perl -e ${shellQuote(holder)} ${shellQuote(file)} < /dev/null > /dev/null 2>&1`;
+      const clean = `ps -o command= -p $PPID | grep -q " commit " && ${starts}; ${UPPER}`;
+      const pid = (): number => (existsSync(file) ? Number(readFileSync(file, "utf8")) : 0);
+      onTestFinished(() => {
+        if (pid() > 0 && isAlive(pid())) process.kill(pid(), "SIGKILL");
+      });
+      writeFileSync(join(path, "base.key"), "secret\n");
+      // git reads a file of a later time than the index again whenever it writes the index.
+      const later = Date.now() / 1000 + 3600;
+      utimesSync(join(path, "base.key"), later, later);
+
+      await git.commitAll(path, "turn", { filters: { "filter.x.clean": clean }, files: {}, keys: {} });
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
+      await waitFor(() => pid() > 0, "the last git's filter to leave it");
+
+      const spec = { argv: ["sh", "-c", ":"] as const, cwd: path, env: repo.env, stdin: "ignore" as const };
+      const next = await runStep({ ...spec, who: "the gate", say: () => {}, output: () => {}, onStart: () => {} });
+      expect(next.left?.processes).toContainEqual(expect.objectContaining({ pid: pid(), command: "sleep 600" }));
     });
 
     test.each<[string, Record<string, string>, (inPath: (...args: string[]) => string) => void]>([

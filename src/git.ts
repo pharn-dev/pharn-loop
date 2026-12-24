@@ -3936,7 +3936,8 @@ export function createGit(
         if (left !== null) throw new LeftRunningError(left);
         // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
         // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
-        // that was put back once more, to compare it.
+        // that was put back once more, to compare it. A process that one leaves is not among those the last look saw, so the
+        // look at the end of the next step finds it, and that step does not count.
         const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
         await run({ args: commit }, withSettings(quiet, filterSettings(last, filters)));
       } finally {
