@@ -796,7 +796,7 @@ describe("pharn-loop resume, in process", () => {
     const status = await runCli(["status", id], repo);
     const where = whereLines(readRunState(repo, id));
     expect(status.stdout).toBe(
-      `run ${id}\nphase: gate\niteration: 1 of 3\ngate: pharn-guard 0.16.0\n${where}driver not running: pharn-loop resume ${id}\n`,
+      `run ${id}\nphase: gate\niteration: 1 of 3\ngate: pharn-guard 0.17.0\n${where}driver not running: pharn-loop resume ${id}\n`,
     );
     const resumed = await runCli(["resume", id], repo);
     expect(resumed).toEqual({
@@ -912,7 +912,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
 
     const where = whereLines(readRunState(repo, id));
     expect(pharnLoop(repo, "status", id).stdout).toBe(
-      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-guard 0.16.0\n${where}driver not running: pharn-loop resume ${id}\n`,
+      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-guard 0.17.0\n${where}driver not running: pharn-loop resume ${id}\n`,
     );
     const resumed = pharnLoop(repo, "resume", id);
     expect(resumed.status).toBe(EXIT_STOPPED);
@@ -952,7 +952,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const where = whereLines(readRunState(repo, id));
     const running = `the process of its step build (iteration 1) is still running: process ${stepPid}`;
     expect(pharnLoop(repo, "status", id).stdout).toBe(
-      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-guard 0.16.0\n${where}driver not running; ${running}\n`,
+      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-guard 0.17.0\n${where}driver not running; ${running}\n`,
     );
     const waiting = pharnLoop(repo, "resume", id);
     expect(waiting.status).toBe(EXIT_STOPPED);
