@@ -1520,7 +1520,11 @@ function checkRed(base: string): StopReason {
 }
 
 /** The stop of a run whose one build turn the driver could not commit. */
-const notCommitted = (): StopReason => ({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+const notCommitted = (): StopReason => ({
+  stop: "terminal",
+  cause: "git-error",
+  step: "build (iteration 1): not committed: src/key.txt: clean filter 's' failed",
+});
 
 /** BASE, whose src/key.txt a clean filter converts. The filter, tools/clean.sh, is not `required`, and works. */
 const CLEANS_KEY = {

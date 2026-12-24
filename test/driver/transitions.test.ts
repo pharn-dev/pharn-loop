@@ -588,20 +588,27 @@ describe("a tree git cannot read after a step", () => {
 });
 
 describe("an agent turn the driver cannot commit", () => {
-  test("stops the run terminal (git-error), names the turn, and says why on the output", async () => {
+  test.each([
+    ["git's fatal line", "git add --all failed: error: x\nfatal: unable to write new index file"],
+    ["the one line git said", "git commit --message a\n\nb\n failed: fatal: unable to write new index file"],
+    ["what git said without that word", "git commit --message a\n\nb\n failed: unable to write new index file\nmore"],
+    ["the first line of another error", "unable to write new index file\nmore"],
+  ])("stops the run terminal (git-error), names the turn and says why, also on the output: %s", async (_, why) => {
     const repo = driverRepo();
     onTestFinished(repo.cleanup);
     const ports = fixturePorts(repo, {
       commit: () => {
-        throw new Error("fatal: unable to write new index file");
+        throw new Error(why);
       },
     });
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
-    expect(ports.collected()).toBe(
-      "pharn-loop: cannot commit build (iteration 1): fatal: unable to write new index file\n",
-    );
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: "build (iteration 1): not committed: unable to write new index file",
+    });
+    expect(ports.collected()).toBe(`pharn-loop: cannot commit build (iteration 1): ${why}\n`);
     // The work tree was still read: the record holds HEAD, the base, and its tree.
     expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: run.base });
   });

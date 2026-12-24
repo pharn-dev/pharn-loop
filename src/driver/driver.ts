@@ -657,7 +657,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // A test turn that answered that the task has no behaviour to test, and changed nothing, is not committed either.
     const untestable =
       step.kind === "test" && exitCode === 0 && !timedOut && result.untestable === true && leftAsWas(ports, state);
-    const committed = promptPath === null || asked || untestable || commitTurn(ports, state, step);
+    const notCommitted = promptPath === null || asked || untestable ? null : commitTurn(ports, state, step);
+    const committed = notCommitted === null;
     const workTree = readWorkTreeAfter(ports, state, step);
     // What the step left is compared with the base, but for a check, which reads only, a command that did not start,
     // which changed nothing, and an agent turn that asked or was not committed: what it changed of the gate's definition
@@ -783,7 +784,11 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       submodules === "unreadable" ||
       writtenFiles === "unreadable" ||
       offHistory === "unreadable"
-        ? stopRun(state, "git-error", notCopied ?? stepName(step))
+        ? stopRun(
+            state,
+            "git-error",
+            notCopied ?? (committed ? stepName(step) : `${stepName(step)}: not committed: ${notCommitted}`),
+          )
         : next(state, {
             exitCode,
             timedOut,
@@ -1260,8 +1265,12 @@ function readOffHistory(ports: Ports, step: Step, from: string, commit: string):
   }
 }
 
-/** Commits the work tree after an agent turn. False when the commit failed; why is written to the output. */
-function commitTurn(ports: Ports, state: RunState, step: Step): boolean {
+/**
+ * Commits the work tree after an agent turn. Gives null, or, when the commit failed, the line of the error a stop shows:
+ * the one git starts with `fatal: `, which names the file a filter failed on, else the first of what git said, else the
+ * first of the error. All of it goes to the output.
+ */
+function commitTurn(ports: Ports, state: RunState, step: Step): string | null {
   try {
     ports.commit(
       state.root,
@@ -1269,10 +1278,13 @@ function commitTurn(ports: Ports, state: RunState, step: Step): boolean {
       state.conversions,
       state.steps.at(-1)?.commit ?? state.base,
     );
-    return true;
+    return null;
   } catch (error) {
-    ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${message(error)}\n`);
-    return false;
+    const why = message(error);
+    ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${why}\n`);
+    // The error of a git that failed starts with its arguments, and the message of the commit among them has more lines.
+    const said = /(?:^| failed: )fatal: (.+)$/m.exec(why) ?? / failed: (.+)$/m.exec(why);
+    return said?.[1] ?? why.split("\n", 1)[0] ?? "";
   }
 }
 

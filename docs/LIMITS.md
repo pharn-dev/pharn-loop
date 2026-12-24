@@ -1688,8 +1688,9 @@
     not a red round: the next turn would build on the commit off the history.
   - The stop names the turn and the commit: `stop: terminal (git-error): fix (iteration 2): moved
     HEAD off the run's history: its commit does not descend from <commit>, the commit the step
-    before it left`. A `terminal (git-error)` for git that cannot commit or read names the step
-    alone, and the run's output holds git's message; so does one where git cannot say whether the
+    before it left`. A `terminal (git-error)` for git that cannot read names the step
+    alone, one for git that cannot commit adds the line git failed with, and the run's output holds all of
+    git's message; so does one where git cannot say whether the
     turn's commit descends (`pharn-loop: cannot tell whether the commit of <step> descends from
     <commit>: …`).
   - An honest turn that amends, resets or rebases a commit an earlier turn made, or the driver made
