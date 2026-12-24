@@ -185,7 +185,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   yours gets no signal: when it still runs after a minute the run stops `terminal (agent-failed)`, `(gate-error)`,
   `(check-error)` or `(git-error)`, or `blocked-at-entry (setup-failed)`, and the output and `status` name each process and
   what to do. So does a run one of whose steps ends the process by which the driver shows its mark, `pharn-loop-mark` in a list of
-  processes, changes it, or has another process take its id: `terminal (git-error)` after an agent turn. A process of the
+  processes, changes it, or has another process take its id: `terminal (git-error)` after an agent turn. `resume` finds what
+  is left whatever its own nice value or limit is, and refuses when it can no longer look. The stop names what a turn left
+  and what the commit of that turn left, also when git itself failed. A process of the
   user `nobody`, whose id macOS writes as -2, is read like any other and stops no run. An ordinary turn of Claude Code or Codex leaves nothing. A process that node or Python starts in a session of
   its own during a turn is ended on Linux, and on macOS stops the run: `pharn-loop resume <id>` then goes on from the turn's
   commit, once that process has ended. MCP servers, hooks and plugins of the agents were not measured. Runs side by side do

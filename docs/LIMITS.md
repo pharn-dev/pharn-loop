@@ -2601,7 +2601,8 @@
     of its own. There are 15 values for drivers at nice 0, 10 at nice 5 and one at nice 19: of more drivers at once than that
     two share one, and then what a step of one started can stop the other. So can what a driver killed with SIGKILL left.
   - A step that ends the driver's own `pharn-loop-mark` process, changes its nice value or its limit, or has another process
-    take its id does not count, and nor does any step after it. No process gets a signal for that. Each look holds the
+    take its id does not count, and nor does any step after it. No step counts either when that process
+    was ended before the driver first looked. No process gets a signal for that. Each look holds the
     process with that id to be the driver's child, in its process group, with the start, the command line and the value it had.
   - **A run does not start where its steps cannot be marked**, and says why before any model is paid: at nice 20 on macOS,
     where no process can be nicer (at 19 and below it starts), in a sandbox that refuses to make a process nicer, and on
@@ -2616,7 +2617,8 @@
     may be a step's, there is no such commit, and the run's branch stays at the turn's.
   - A signal that stops the driver (SIGINT, SIGTERM, SIGHUP) first ends what the step in flight is shown to have left. After a
     driver killed with SIGKILL, `resume` looks for what started since the step in flight did and has a mark that driver can
-    have given, which the run's state records. It sends it no signal. When the step was an agent turn the run stops
+    have given, which the run's state records, whatever nice value or limit `resume` itself has. When it can no longer look,
+    it takes nothing for gone, and refuses or stops as if something ran. It sends it no signal. When the step was an agent turn the run stops
     `terminal (interrupted-agent-turn)` and names it, else `resume` refuses while it runs.
   - Not covered: on Linux a chain of processes that each start the next and end within a millisecond or two, after any step,
     a known gap that the cheat fixture set holds. Linux lists the ids of the processes first and each is read after, so a

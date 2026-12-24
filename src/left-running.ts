@@ -113,7 +113,7 @@ export interface Marking {
 let ready: Promise<Marking> | undefined;
 /** The names of all that ran when the driver last looked, or null when it did not see them. */
 let lastSeen: ReadonlySet<string> | null = null;
-/** True once the driver saw them. */
+/** True once a list held the driver itself, so that the processes can be read here. */
 let sees = false;
 /** The names of what was found to be another's, also once the driver that showed it has ended. */
 const excused = new Set<string>();
@@ -146,7 +146,8 @@ function look(marking: Marking): Seen[] | null {
   const whole = all !== null && showsStill(marking, all);
   if (whole) marking.showsAs ??= all.find(({ pid }) => pid === marking.shows)?.name;
   lastSeen = whole ? namesOf(all) : null;
-  sees ||= whole;
+  // Also when its marked process was gone before the first look: that is no system that hides the processes.
+  sees ||= all?.some(({ pid }) => pid === process.pid) ?? false;
   return whole ? all : null;
 }
 
@@ -551,14 +552,14 @@ async function byLimit(): Promise<Marking> {
         const { pid, start, parent, group, session } = entry;
         const value = limitOf(pid);
         if (value === null) return [];
-        const lasting = value < own;
-        const owned = lasting && runsAs(pid) === user;
-        return [{ pid, name: `${pid} ${start}`, parent, group, session, value, lasting, owned }];
+        const owned = runsAs(pid) === user;
+        return [{ pid, name: `${pid} ${start}`, parent, group, session, value, lasting: value < own, owned }];
       });
     },
     alike: (one, other) => Math.floor(one / STEPS) === Math.floor(other / STEPS),
-    // A step can lower its limit further, and not raise it.
-    mayHave: (value, mark) => value < mark + STEPS && value !== own,
+    // A step can lower its limit further, and not raise it. Whatever the driver's own is: that of one that is gone, whose
+    // mark a later driver asks for, can have been higher.
+    mayHave: (value, mark) => value < mark + STEPS,
     value: first ?? Number.NaN,
     unmarked:
       first === null
@@ -748,7 +749,8 @@ export const cannotTell = (who: string, processes: readonly string[]): string =>
 /**
  * What keeps a run from going on that `step`, of a driver that is gone, may have left: each process that still runs, that
  * started at `since` or later and that can have the `mark` that driver gave. Its file is known no more, so none is proven
- * and none gets a signal. Null when there is none, or nothing can be looked for here.
+ * and none gets a signal. Null when there is none, or nothing can be looked for here from the start. Once the processes could
+ * be read, a look that fails says nothing of what is gone, and keeps the run from going on too.
  */
 export async function leftSince({
   since,
@@ -762,9 +764,19 @@ export async function leftSince({
   const marking = await markingOf();
   // A start is given to the second. One that cannot be read counts as later.
   const second = Math.floor(Date.parse(since) / 1000) * 1000;
+  let left: Member[] = [];
   for (const from = performance.now(); ; await wait(100)) {
-    const all = look(marking);
-    if (all === null) return null;
+    const seen = look(marking);
+    if (seen === null && !sees) return null;
+    if (seen === null) {
+      const processes = described(left);
+      const last = left.length === 0 ? "" : `. When it last looked these ran: ${fewOf(processes.map(asText))}`;
+      const why = `it cannot tell whether ${step} left something running: ${UNREAD}${last}. End what is not yours`;
+      return { why: escapeControlCharacters(why), processes };
+    }
+    // By the mark of the driver that is gone, not by what this one has: it can run as nice as what that one's step left, or
+    // nicer, and then what is left could start what reads as the process of another driver.
+    const all = seen.map((one) => ({ ...one, lasting: marking.mayHave(one.value, mark) }));
     const jobs = marking.jobs();
     // A driver that runs now and gives the same mark cannot say whose one with it is: that started since then.
     const others = shownByOthers({ ...marking, value: mark }, all);
@@ -775,7 +787,7 @@ export async function leftSince({
       const whose = may && !others.some((other) => marking.alike(one.value, other)) ? "not told" : "another's";
       return [{ pid: one.pid, name: one.name, parent: one.parent, whose, adopted: adopted(one) }];
     });
-    const left = leftOf(members, new Set(), process.pid);
+    left = leftOf(members, new Set(), process.pid);
     if (left.length === 0) return null;
     if (performance.now() - from > LET_END.ms) {
       const processes = described(left);
