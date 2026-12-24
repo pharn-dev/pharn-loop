@@ -1,5 +1,6 @@
 // Every git call of src/git.ts starts in one of two places, spawnGit and runGit, with the arguments argvOf gives, so each
-// runs with what it sets: no hook, no signing, no maintenance (CORE-1240, CORE-1546).
+// runs with what it sets: no hook, no signing, no maintenance (CORE-1240, CORE-1546). Before them goes only the mark of the
+// first gits of `run` (CORE-1530).
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
@@ -14,7 +15,8 @@ test("src/git.ts starts a process in two places only, each with the arguments ar
   // Its own declaration, and the two.
   expect(code.split("argvOf(").length - 1).toBe(3);
   expect(code).toContain(
-    "const [program, ...given] = argvOf(cwd, args, call.env);\n  const result = spawnSync(program, given, {",
+    "const [program, ...given] = [...(mark?.prefix ?? []), ...argvOf(cwd, args, call.env)] as [string, ...string[]];\n" +
+      "  const result = spawnSync(program, given, {",
   );
   expect(code).toMatch(/runProcess\(\{\s+argv: argvOf\(cwd, args, env\),/);
   expect(source.match(/^.*["']\.\/process\.js["'].*$/gm)).toEqual([

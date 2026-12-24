@@ -14,16 +14,19 @@ export interface PartialClone extends FixtureRepo {
 }
 
 /**
- * A sparse partial clone of `origin`, made with `--filter=blob:none --sparse`: it holds the contents of the files of the
- * top directory alone. `env` has git write its trace, which `fetches` reads.
+ * A partial clone of `origin`, made with `how`, by default `--filter=blob:none --sparse`: that one holds the contents of
+ * the files of the top directory alone. `env` has git write its trace, which `fetches` reads.
  */
-export function partialClone(origin: FixtureRepo): PartialClone {
+export function partialClone(
+  origin: FixtureRepo,
+  how: readonly string[] = ["--filter=blob:none", "--sparse"],
+): PartialClone {
   const top = dirname(origin.dir);
   const dir = join(top, "partial");
   const trace = join(top, "trace.json");
   origin.git("config", "uploadpack.allowFilter", "true");
   origin.git("config", "uploadpack.allowAnySHA1InWant", "true");
-  origin.git("clone", "--quiet", "--filter=blob:none", "--sparse", `file://${origin.dir}`, dir);
+  origin.git("clone", "--quiet", ...how, `file://${origin.dir}`, dir);
   const git = (...args: string[]): string => origin.git("-C", dir, ...args);
   git("config", "user.name", "pharn-loop fixture");
   git("config", "user.email", "fixture@example.invalid");
