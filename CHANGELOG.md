@@ -8,7 +8,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 28 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+- git that the setup command or a gate command starts runs no command an `ext::` URL names, at entry too, even where your
+  configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
+  needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
+  setting: write `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command instead.
+- The run state is version 30 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
   [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
@@ -16,7 +20,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369),
   [CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368),
   [CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376),
-  [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)): a run that an earlier version started cannot
+  [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383),
+  [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
@@ -130,6 +135,28 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- An agent turn, or a test, can no longer change what git runs or says in the setup and gate commands
+  ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git
+  ignores, and the gate ran on it; with a `core.whitespace` a gate command's `git diff --check` passed. The run now records the
+  repository's hooks, its git settings and `.git/info/attributes` just before its first agent turn, and again after each later setup
+  command. When an agent turn or a gate command adds, changes or removes one, the run stops
+  `needs-person (gate-command-changed)` before the next command starts. The stop names it, and the summary and `status` say what it was
+  and is and how to go on. Your own hooks and helpers run as before, and nothing in your repository is changed.
+  - **These commands of a turn now stop a run**: the first install of husky, lefthook, pre-commit, Git LFS, git-crypt or nbstripout in the repository;
+    `git config` of nearly anything but an identity; `git push -u` or `--set-upstream-to` on the run's own branch, and `git switch -c`
+    from a remote branch when the turn stays on it; `git remote add`, `set-url`, `rename` and `remove`;
+    `git sparse-checkout set`; `git submodule deinit`; `git maintenance register`. So does the same from you or a tool of
+    yours in the checkout while a run goes on, but for a branch you make, push or delete there. With a hook tool that is
+    installed already, or that the setup command installs, you see nothing. Of 51 ordinary commands 20 stop a run
+    ([measured](./measurements/git-settings-writers.md)); `docs/LIMITS.md` has the list.
+  - `answer` and `resume` refuse, before the next agent turn, when one changed since the run recorded them. Undo the change and
+    call them again.
+  - A file a turn takes a clean filter off through git's configuration or `.git/info/attributes`, and a file in Git LFS left as
+    its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
+    [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
+  - Not covered: what an earlier run left there ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)), a file of the commit that your
+    own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), and a ref a gate command compares with
+    ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)).
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
@@ -161,7 +188,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   fix turn could clean a file of the turn before a second time. The commit now holds each file the turn left alone as the
   commit before it does, also when the turn staged or committed it cleaned. What a turn writes is cleaned as before, the
   whole file. So is a file whose conversion the turn asked for, by a line in `.gitattributes` or by setting the filter up:
-  a secret the turn puts under git-crypt is delivered encrypted. A turn whose only work is `git add --renormalize`, with
+  a secret the turn puts under git-crypt is delivered encrypted. (A turn that sets the filter up itself stops the run,
+  CORE-1577 above, with the file converted on the branch.) A turn whose only work is `git add --renormalize`, with
   a filter that was there before it, leaves no change, and is red. The filter starts no more often than before: a commit
   over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS. A
   base that a filter of your global configuration would change is still refused at `run`.

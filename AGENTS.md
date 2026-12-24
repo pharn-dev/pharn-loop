@@ -89,7 +89,8 @@ and reads `status`.
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
   keys and gate files a run compares with its base after each step, and builds the port that compares
   them; `writes.ts` takes the stat of the files git does not ignore before each gate command and
-  names those it wrote and the directories it moved away and back; `stale-coverage.ts` says whether a
+  names those it wrote and the directories it moved away and back; `git-settings.ts` records the hooks and the git
+  settings that no commit holds, says which settings are harmless and why, and what changed since; `stale-coverage.ts` says whether a
   round's coverage report was written for the run's change, against the base round's report, before
   pharn-guard starts; `hidden-text.ts` names the changed files whose text git did not show pharn-guard,
   when it passes; `git-dir.ts` makes the git directory pharn-guard and both of these read the run
