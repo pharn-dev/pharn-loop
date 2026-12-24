@@ -15,13 +15,25 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { CONFIG_PATH, readConfig } from "../../src/config.js";
 import { FILL_IN } from "../../src/init/config-file.js";
 import { version } from "../../src/version.js";
 import { runCli } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+
+/** The directory stat() answers for as on another file system, which a test cannot mount on every platform without root. */
+const mounted = vi.hoisted(() => ({ at: null as string | null }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((path, options) => {
+    const stat = fs.statSync(path, options);
+    const other = stat !== undefined && mounted.at !== null && String(path).startsWith(mounted.at);
+    return other ? Object.assign(stat, { dev: Number(stat.dev) + 1 }) : stat;
+  }) as typeof fs.statSync;
+  return { ...fs, statSync };
+});
 
 const CLAUDE_SKILL = ".claude/skills/pharn-loop/SKILL.md";
 const CODEX_SKILL = ".agents/skills/pharn-loop/SKILL.md";
@@ -573,28 +585,21 @@ describe("init refuses", () => {
     }
   });
 
-  // Only macOS mounts a disk image without root.
-  test.runIf(process.platform === "darwin")("a directory on another file system than the .git above it", async () => {
+  test("a directory on another file system than the .git above it, unless git is told to go on across it", async () => {
     const repo = repoWith();
-    const image = join(dirname(repo.dir), "disk.dmg");
-    const at = join(repo.dir, "mnt");
-    mkdirSync(at);
-    execFileSync("hdiutil", ["create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "disk", image]);
-    execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", at, image]);
-    try {
-      const cwd = join(at, "project");
-      mkdirSync(cwd);
-      const why = `not inside a git work tree: ${repo.dir}, which holds .git, is on another file system`;
-      const refused = await runCli(["init", "--agent", "codex"], cwd, repo.env);
-      expect(refused).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}\n` });
-      expect(existsSync(join(repo.dir, CONFIG_PATH))).toBe(false);
-      // git goes on across it when it is told to, and so does init.
-      const env = { ...repo.env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" };
-      expect(await runCli(["init", "--agent", "codex"], cwd, env)).toMatchObject({ code: EXIT_OK, stderr: "" });
-      expect(existsSync(join(repo.dir, CONFIG_PATH))).toBe(true);
-    } finally {
-      execFileSync("hdiutil", ["detach", "-quiet", "-force", at]);
-    }
+    const cwd = join(repo.dir, "mnt/project");
+    mkdirSync(cwd, { recursive: true });
+    mounted.at = join(repo.dir, "mnt");
+    onTestFinished(() => {
+      mounted.at = null;
+    });
+    const why = `not inside a git work tree: ${repo.dir}, which holds .git, is on another file system`;
+    const refused = await runCli(["init", "--agent", "codex"], cwd, repo.env);
+    expect(refused).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}\n` });
+    expect(existsSync(join(repo.dir, CONFIG_PATH))).toBe(false);
+    const env = { ...repo.env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" };
+    expect(await runCli(["init", "--agent", "codex"], cwd, env)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(existsSync(join(repo.dir, CONFIG_PATH))).toBe(true);
   });
 
   test("with no --agent and no skill installed", async () => {
