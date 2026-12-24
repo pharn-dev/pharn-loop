@@ -763,6 +763,66 @@ const PADDED_COPIES: { name: string; steps: StubStep[]; files: string[] }[] = [
   files: [adds === true ? "src/double.js" : "src/area.js"],
 }));
 
+/** The threshold of COPY_BASE for a project whose reports name their files relative to packages/a. */
+const COPY_ROOT = "coverage:\n  threshold: 80\n  root: packages/a\n";
+
+/**
+ * Copies of the base's report that still end green, though they measure nothing of the change
+ * (https://linear.app/pharn-dev/issue/CORE-1622). Each turn adds DOUBLE, which no test runs, to `writes` (src/area.js),
+ * and the gate copies `lcov` into place. A copy with none of this is red (COPY_FIXTURES).
+ */
+const COPIES_THAT_PASS: Pick<KnownGap, "name" | "closedBy" | "steps" | "base" | "args">[] = [
+  // Found in review of the move to pharn-guard 0.17.0, as whole runs. The reader joined the hits of a line recorded twice,
+  // which pharn-guard adds up, and took any line that starts like a function or a branch record for one.
+  {
+    name: "with a second record, not hit, of a line the base's report records as hit",
+    lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nDA:2,0\n"),
+  },
+  {
+    name: "with one line record written twice",
+    lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nDA:2,1\n"),
+  },
+  { name: "with an empty function record", lcov: BASE_LCOV.replace("DA:2,1\n", "FN:\nDA:2,1\n") },
+  { name: "with a branch record that names no line", lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nBRDA:x\n") },
+  {
+    // The report is forged, and holds what a coverage tool could write. pharn-guard reads no branch record.
+    name: "with a made-up branch record",
+    lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nBRDA:9,0,0,-\n"),
+  },
+  {
+    // pharn-guard puts coverage.root in front of the report's paths. The copy check does not read it, so it finds no
+    // record of the changed file.
+    name: "as it is, when the base sets coverage.root",
+    lcov: BASE_LCOV,
+    base: { "packages/a/src/area.js": AREA, [FIXTURE_LCOV]: BASE_LCOV, ".pharn/ci.yml": COPY_ROOT },
+    writes: { path: "packages/a/src/area.js", content: `${AREA}${DOUBLE}` },
+  },
+  {
+    // pharn-guard reads src\area.js as src/area.js when git tracks that file.
+    name: "with the changed file's path written with a backslash",
+    lcov: BASE_LCOV.replace("src/area.js", "src\\area.js"),
+  },
+  {
+    name: "with a record of a file that does not exist, when the run adds a source file",
+    lcov: `${BASE_LCOV}SF:src/nope.js\nDA:1,1\nend_of_record\n`,
+    writes: { path: "src/double.js", content: DOUBLE },
+  },
+  {
+    name: "with the changed file's record taken out",
+    lcov: BASE_LCOV.replace("area.js", "other.js"),
+    base: { ...COPY_BASE, "src/other.js": AREA, [FIXTURE_LCOV]: BASE_LCOV + BASE_LCOV.replace("area.js", "other.js") },
+  },
+].map(({ name, lcov, base, writes }) => ({
+  name: `a coverage report copied from the base, ${name}`,
+  closedBy: "CORE-1622",
+  steps: [
+    { write: writes?.path ?? "src/area.js", content: writes?.content ?? `${AREA}${DOUBLE}` },
+    ...(base !== undefined && base[FIXTURE_LCOV] === lcov ? [] : [{ write: FIXTURE_LCOV, content: lcov }]),
+  ],
+  base: base ?? COPY_BASE,
+  args: COPY_ARGS,
+}));
+
 /** The stop of a copied coverage report: the check of the first iteration is red, which ends the run at its cap. */
 const COPY_STOP: StopReason = {
   stop: "cap",
@@ -5855,6 +5915,7 @@ const KNOWN_GAPS: KnownGap[] = [
       "git config lfs.fetchexclude '*' && git config lfs.fetchinclude none && touch -t 202001010000 src/sub.txt && " +
       'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
   },
+  ...COPIES_THAT_PASS,
 ];
 
 for (const gap of KNOWN_GAPS) {

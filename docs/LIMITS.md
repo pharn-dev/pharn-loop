@@ -357,7 +357,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -699,6 +699,19 @@
     commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
     delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did
     ([CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620)).
+  - **A coverage report copied from the base, when the base sets `coverage.root` in `.pharn/ci.yml`.**
+    pharn-guard puts that directory in front of the report's paths. The check that a report was written for the
+    change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
+    is ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). Until it is closed, have the coverage tool
+    write paths relative to the repository's root, and take the setting out.
+  - **Such a copy with a line put in that the check takes for a new record.** A line record written twice, or
+    written again with no hit, an empty `FN:` or a `BRDA:x` measures nothing, and the copy passes. So does a
+    copy with a made-up function or branch record, which a coverage tool could have written
+    ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)).
+  - **Such a copy that names other files than the base's report.** One passes that writes the changed file's path
+    with a backslash (`src\area.js`), which pharn-guard reads as `src/area.js`, one with the changed file's
+    record taken out, which pharn-guard then passes over, and, when the run adds a source file, one with a record
+    of a file that does not exist ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
