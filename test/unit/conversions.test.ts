@@ -2,6 +2,7 @@
 // convert the base (CORE-1369): text only.
 import { describe, expect, test } from "vitest";
 import {
+  cleaningFilters,
   configRecords,
   filterKey,
   filtersLeftOff,
@@ -388,6 +389,43 @@ test("filtersLeftOff names the filters of any configuration that write a file an
     ["local", "filter.gone.smudge", ""],
   );
   expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
+});
+
+describe("cleaningFilters (CORE-1546)", () => {
+  test("names each filter with a clean or process program, and whether it is required, by the last value of each setting", () => {
+    const listing = listed(
+      ["global", "filter.strip.clean", "strip"],
+      ["global", "filter.lfs.required", "true"],
+      ["local", "filter.lfs.process", "git-lfs filter-process"],
+      ["local", "filter.lfs.required", "false"],
+      ["local", "filter.a.b.clean", "a"],
+      ["local", "filter.a.b.required", "true"],
+    );
+    expect(cleaningFilters(listing)).toEqual(
+      new Map([
+        ["strip", false],
+        ["lfs", false],
+        ["a.b", true],
+      ]),
+    );
+  });
+
+  test.each(["true", "TRUE", "yes", "on", "1"])("takes required = %s for required, as git does", (required) => {
+    const listing = listed(["local", "filter.x.clean", "x"], ["local", "filter.x.required", required]);
+    expect(cleaningFilters(listing)).toEqual(new Map([["x", true]]));
+  });
+
+  test("leaves out one that only smudges and one git runs no program of", () => {
+    const listing = listed(
+      ["local", "filter.up.smudge", "up"],
+      ["global", "filter.gone.clean", "gone"],
+      ["local", "filter.gone.clean", ""],
+      // git reads no `clean` once `process` is set.
+      ["local", "filter.off.clean", "off"],
+      ["local", "filter.off.process", ""],
+    );
+    expect(cleaningFilters(listing)).toEqual(new Map());
+  });
 });
 
 test("outerFilters gives the recorded filters as a configuration other than the repository's own sets them, by the recorded program", () => {

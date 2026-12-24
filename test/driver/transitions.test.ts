@@ -588,23 +588,35 @@ describe("a tree git cannot read after a step", () => {
 });
 
 describe("an agent turn the driver cannot commit", () => {
-  test("stops the run terminal (git-error), names the turn, and says why on the output", async () => {
-    const repo = driverRepo();
-    onTestFinished(repo.cleanup);
-    const ports = fixturePorts(repo, {
-      commit: () => {
-        throw new Error("fatal: unable to write new index file");
-      },
-    });
-    const run = fixtureRun(repo, { task: "t" });
-    const state = await startRun(run, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
-    expect(ports.collected()).toBe(
-      "pharn-loop: cannot commit build (iteration 1): fatal: unable to write new index file\n",
-    );
-    // The work tree was still read: the record holds HEAD, the base, and its tree.
-    expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: run.base });
-  });
+  test.each([
+    [
+      "the cause of the error",
+      "git add --all failed: error: x\nfatal: no",
+      { cause: "unable to write new index file" },
+    ],
+    ["the first line of an error with no cause", "unable to write new index file\nmore", {}],
+  ])(
+    "stops the run terminal (git-error), names the turn and says why, also on the output: %s",
+    async (_, why, options) => {
+      const repo = driverRepo();
+      onTestFinished(repo.cleanup);
+      const ports = fixturePorts(repo, {
+        commit: () => {
+          throw new Error(why, options);
+        },
+      });
+      const run = fixtureRun(repo, { task: "t" });
+      const state = await startRun(run, ports);
+      expect(state.stop).toEqual({
+        stop: "terminal",
+        cause: "git-error",
+        step: "build (iteration 1): not committed: unable to write new index file",
+      });
+      expect(ports.collected()).toBe(`pharn-loop: cannot commit build (iteration 1): ${why}\n`);
+      // The work tree was still read: the record holds HEAD, the base, and its tree.
+      expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: run.base });
+    },
+  );
 
   test("a failed turn is committed too, so the branch holds what it left", async () => {
     const ran = await runTask({ steps: [{ write: "half.txt", content: "half\n" }], exit: 1 }, ["true"]);

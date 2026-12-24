@@ -193,6 +193,24 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(run.read("data.bin")).toBe(run.blob("data.bin"));
   });
 
+  // The driver's commit reads git's whole configuration, not the file of a round: it cleans, and cleaning downloads nothing.
+  test("the driver's commit cleans a file the turn staged itself again, and starts no transfer agent (CORE-1531, CORE-1546)", () => {
+    const repo = lfsRepo();
+    const { path, ran } = program(repo);
+    const run = startRun(repo);
+    repo.git("config", "lfs.customtransfer.evil.path", path);
+    repo.git("config", "lfs.standalonetransferagent", "evil");
+    repo.git("config", "core.sshCommand", path);
+    run.write("data.bin", "staged as it is\n");
+    run.write("gone.bin", `version https://git-lfs.github.com/spec/v1\noid sha256:${"d".repeat(64)}\nsize 3\n`);
+    repo.git("-C", run.root, "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "add", "--all");
+    expect(repo.git("-C", run.root, "show", ":data.bin")).toBe("staged as it is\n");
+    run.commit();
+    expect(run.blob("data.bin")).toMatch(/^version .*\noid sha256:/);
+    expect(run.blob("gone.bin")).toContain("d".repeat(64));
+    expect(ran()).toBe(false);
+  });
+
   test("git-lfs reads no setting from a file the checkout itself writes, also for a submodule the run moved (CORE-1531)", () => {
     const lib = lfsRepo();
     const repo = createFixtureRepo({ "code.txt": "ok\n" });
