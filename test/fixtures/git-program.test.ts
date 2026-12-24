@@ -28,7 +28,14 @@ import {
   useRecordedGit,
 } from "../../src/git.js";
 import { findRepository, placesOf } from "../../src/repository.js";
-import { runCli, writeRunState } from "../support/driver-harness.js";
+import {
+  driverRepo,
+  printedRunId,
+  readRunState,
+  runCli,
+  WRITES_COVERAGE,
+  writeRunState,
+} from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
@@ -746,6 +753,49 @@ describe("a git in the repository", () => {
     expect(result).toEqual({ ...said, stderr: said.code === EXIT_STOPPED ? `${first}${refusal}` : first });
     expect(ran()).toEqual([]);
   });
+
+  // An encryption filter that keeps its program beside the team's own git, in a superproject: the file must not be
+  // committed as it is on disk because that git is passed over (CORE-1546).
+  test.each([
+    ["no git beside it", false, false],
+    ["a git beside it, and the filter not required", true, false],
+    ["a git beside it, and the filter required", true, true],
+  ])(
+    "a clean filter's program is found with its directory alone, and the run stops without it: %s",
+    async (_name, hasGit, required) => {
+      const repo = driverRepo({ ".gitattributes": "*.bin filter=enc\n" });
+      onTestFinished(repo.cleanup);
+      const mono = directory(join(repo.stateHome, "mono"));
+      emptyGitDirectory(join(mono, ".git"));
+      const project = join(mono, "pkg");
+      repo.git("worktree", "add", "--quiet", "--detach", project);
+      const tools = join(mono, "tools/bin");
+      if (hasGit) program(tools);
+      writeFileSync(join(directory(tools), "enc-clean"), "#!/bin/sh\ntr a-z A-Z\n", { mode: 0o755 });
+      repo.git("config", "filter.enc.clean", "enc-clean");
+      if (required) repo.git("config", "filter.enc.required", "true");
+
+      const argv = ["run", "a task", "--agent-command", "echo secret > a.bin", "--gate", WRITES_COVERAGE];
+      const env = { ...repo.env, PATH: `${tools}:${repo.env.PATH}` };
+      const { code, stdout, stderr } = await runCli(argv, { ...repo, dir: project }, env);
+      const state = readRunState(repo, printedRunId(stdout));
+      const [last] = state.steps.slice(-1);
+      if (!hasGit) {
+        expect(stderr).not.toContain("is passed over");
+        expect(state.stop, stderr).toMatchObject({ stop: "green" });
+        expect(repo.git("show", `${last?.commit}:a.bin`)).toBe("SECRET\n");
+        return;
+      }
+      expect(code).toBe(EXIT_STOPPED);
+      expect(stderr).toContain(
+        `pharn-loop: ${passedOver(`${tools}/git`, `a checkout above this directory, ${mono}`)}\n`,
+      );
+      expect(state.stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+      expect(state.stop?.step).toContain("clean filter 'enc' failed");
+      expect(last).toMatchObject({ kind: "build", commit: state.base });
+      expect(repo.git("log", "--format=%H", state.branch).trim()).toBe(state.base);
+    },
+  );
 
   // A Homebrew tap: the checkouts above a directory are not those of the worktree a run was started in.
   test("a run started in a worktree outside the checkout that holds its git goes on there, and is refused with that advice below it", async () => {

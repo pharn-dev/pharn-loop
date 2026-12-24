@@ -1949,28 +1949,42 @@
     linked worktree or the git directory, in the directory you run it in and any above it that holds a
     `.git`, whatever that is, or reached through a symbolic link in one of these. A directory above that
     your account's home is in does not count, so a repository of your dotfiles at `~` keeps your
-    `~/.local/bin`. An agent turn can have written it, as in the checkout's `node_modules/.bin`, which
-    `npx` puts first. `host` and `init` start no git at all, and find the repository from its files, as
-    above. `run`, `resume`, `answer`, `clean` and `status` pass over such an entry of the `PATH`, name the
-    first one on standard error, and find the next git; when there is none, `run` refuses, and so does
-    `clean` for a run whose own git cannot be used. The driver's git and pharn-guard then run without that
-    entry, so a `python3` beside that `git` is not the one that reads your Python tests; when it is the
-    only `python3`, each round that changes a Python test is red. An entry of the repository that holds no
-    `git`, such as `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it, is
-    passed over too, and the next one, which may be older, judges the run: to use another, install it
-    outside the repository and put it on the `PATH`. A git of a repository around the project is passed
-    over the same way, such as Homebrew's own when you work in a tap under `/opt/homebrew`: `/usr/bin/git`
-    then judges the run. A run whose state names a git in one of these places, but for a linked worktree,
-    does not run it: `resume` and `answer` refuse the run, and `status` and `clean` use the next git of
-    the `PATH`. `run` records none there, so the git itself most likely wrote it. `clean` then keeps the
-    iterations of a green run unsquashed. A worktree record in the git directory that names a directory
-    above your git, which a turn can write, has your git passed over too: the line names that directory.
+    `~/.local/bin`. An agent turn can have written it, as in the checkout's `node_modules/.bin`, which `npx`
+    puts first. `host` and `init` start no git at all, and find the repository from its files, as above.
+    `run`, `resume`, `answer`, `clean` and `status` pass over such an entry of the `PATH`, name the first
+    one on standard error, and find the next git; when there is none, `run` refuses, and so does `clean` for
+    a run whose own git cannot be used. The driver's git and pharn-guard then run without that whole entry,
+    and find no other program in it, which the line says too. A clean filter whose program, such as
+    `git-lfs`, is beside that `git` and nowhere else on the `PATH` stops the run when it covers a file the
+    run changed, after the agent turn, and a smudge filter there does not run (above). A `python3` there is
+    not the one that reads your Python tests; when it is the only `python3`, each round that changes a
+    Python test is red. That goes for the tools directory of a superproject, and for everything in
+    `/opt/homebrew/bin` when you work in a tap, as for a directory of the project. Name a filter's program
+    by its absolute path, or keep it in a directory that holds no `git`. An entry of the repository that
+    holds no `git`, such as `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it,
+    is passed over too, and the next one, which may be older, judges the run: to use another, install it
+    outside the repository and put it on the `PATH`. A git of a repository around the project is passed over
+    the same way, such as Homebrew's own when you work in a tap under `/opt/homebrew`: `/usr/bin/git` then
+    judges the run. A run whose state names a git in one of these places, but for a linked worktree, does
+    not run it: `resume` and `answer` refuse the run, and `status` and `clean` use the next git of the
+    `PATH`. `run` records none there, so the git itself most likely wrote it, unless only a checkout above
+    the directory you are in holds it: `run` was then started in a worktree outside that checkout, or before
+    it held a `.git`. The refusal says so, and the run goes on from a worktree of the repository outside it.
+    `clean` then keeps the iterations of a green run unsquashed. A worktree record in the git directory that
+    names a directory above your git, which a turn can write, has your git passed over too: the line names
+    that directory. One that cannot be read is left out, and a worktree that cannot be looked at, as in a
+    sandbox that hides its directory or on a share that does not answer, is told by its name in the
+    directory above it: neither stops a command.
   - `init` asks no git where the root is, and does not read `core.worktree`: with that set, it writes its
-    files beside `.git` and not in the directory it names. Where git has no work tree, in a bare
-    repository and past the edge of a file system, it refuses, as git does. Neither `init` nor `host` asks
-    who owns the repository (`safe.directory`). `host accept` takes the directory that holds a `.git` for
-    a work tree also when the configuration calls that repository bare, and records nothing when your
-    account's home is in it: use `--accept-host-execution` there.
+    files beside `.git` and not in the directory it names. Where git has no work tree, in a bare repository
+    and past the edge of a file system, it refuses, as git does. It reads `core.bare` as git does, from
+    `.git/config`, and from `config.worktree` when `extensions.worktreeConfig` is on: neither follows an
+    include for it. A configuration of more than 1 MiB counts as one that says nothing. With `GIT_WORK_TREE`
+    set and no `GIT_DIR`, it writes in the directory that names also past the edge of a file system, where
+    git refuses. Neither `init` nor `host` asks who owns the repository (`safe.directory`). `host accept`
+    takes the directory that holds a `.git` for a work tree also when the configuration calls that
+    repository bare, and records nothing when your account's home is in it: use `--accept-host-execution`
+    there.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a
     relative or an empty entry on it, a program in the worktree, one the turn's commit holds or one a
     gate command writes there for a later one, can stand in for one a gate command names, and for the
@@ -1996,12 +2010,18 @@
     project on the `PATH`. A work tree that only `core.worktree` names is not looked for. Nor is the main
     checkout found from a linked worktree beside it, when a turn changed that worktree's `commondir`, or the
     git directory is kept elsewhere (`--separate-git-dir`): put no directory of that checkout on the `PATH`.
-    Nor is a checkout whose own `.git` something moved away once the turn was over, with another one put in the
-    subdirectory you start pharn-loop in: every git command you run there fails meanwhile. Nor is any program but
-    git covered in the checkout's `node_modules/.bin`: with `npx` or `pnpm exec` a `node` there runs in
-    place of pharn-loop itself, on Linux `run` can find a `bwrap` there, and pharn-guard a `python3`.
-    So look at that directory after a run of an agent you do not trust, or start pharn-loop from an
-    install outside the repository.
+    Nor is a checkout whose own `.git` something moved away once the turn was over, with another one put in
+    the subdirectory you start pharn-loop in: every git command you run there fails meanwhile. Nor is the
+    checkout around a subdirectory that a turn replaced with a symbolic link to another repository of yours:
+    from there, pharn-loop looks up from where the link leads, and a `git` planted in that checkout judges
+    the run of the other repository when a directory of the checkout is on the `PATH`. Nor is a checkout
+    that your account's home is in, for a command started in a subdirectory with a `.git` of its own: the
+    planted `git` is started, but `run` refuses, since the seals would be inside the checkout. The search
+    for checkouts above goes up to `/` whatever `GIT_CEILING_DIRECTORIES` says, so it also looks for a
+    `.git` in an automounted directory that git would leave alone. Nor is any program but git covered in the
+    checkout's `node_modules/.bin`: with `npx` or `pnpm exec` a `node` there runs in place of pharn-loop
+    itself, on Linux `run` can find a `bwrap` there, and pharn-guard a `python3`. So look at that directory
+    after a run of an agent you do not trust, or start pharn-loop from an install outside the repository.
   - Not covered: a command that writes outside the worktree as your user, as a gate command, a
     command template, an agent in no sandbox, or a command your user's or managed settings exclude
     from Claude Code's sandbox can. So can a Claude Code turn whose user's or managed settings let

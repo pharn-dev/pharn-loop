@@ -343,10 +343,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   git it passes over on standard error and uses the next one of the `PATH`; when there is none, `run`
   refuses. A git you keep in the project, as flox or pixi install it, is passed over too, and so is one
   of a repository around the project, such as a superproject, or Homebrew's own git when you work in a
-  tap under `/opt/homebrew`: install the one to use outside them. A repository that your home directory
-  is in does not count. A `GIT_EXEC_PATH` in the repository is not passed on. A run whose state names a
+  tap under `/opt/homebrew`: install the one to use outside them. The whole entry of the `PATH` is left out
+  for the run's git and pharn-guard, so they find no other program in it either, such as a clean filter's or
+  `python3`: a run that changes a file such a filter covers then stops. That goes for the tools of a superproject
+  and for all of `/opt/homebrew/bin` in a tap too, and the line on standard error says it. A repository that your
+  home directory is in does not count. A `GIT_EXEC_PATH` in the repository is not passed on. A run whose state names a
   git in the repository no longer runs it: `resume` and `answer` refuse it, and `status` and `clean` use
-  the git of the `PATH`. A program other than git planted there, such as a `node` that `npx` starts
+  the git of the `PATH`. When only a checkout above the current directory holds that git, the refusal says
+  how to go on with the run from elsewhere. A program other than git planted there, such as a `node` that `npx` starts
   pharn-loop with, is not covered ([`docs/LIMITS.md`](./docs/LIMITS.md)). `init` now writes at the root
   the repository's files give: with `core.worktree` set, beside `.git` and not in the directory it
   names.
