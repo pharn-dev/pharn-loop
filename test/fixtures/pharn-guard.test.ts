@@ -223,8 +223,39 @@ describe("the pinned pharn-guard", () => {
     expect(output).not.toContain("graft");
   });
 
-  // What an agent turn can write to the git directory its worktree shares: 0.16.0's own git passes neither --no-textconv
-  // nor core.fsmonitor= (CORE-1276).
+  // pharn-guard 0.16.0 passed over a Markdown file whose text git did not show (CORE-1347). 0.17.0 is red for it, whatever
+  // it holds and whoever marks it: a run that edits Markdown the base itself marks is red until the mark is gone.
+  test.each([
+    ["the run's own .gitattributes", {}, { "NOTES.md": "# notes\u200b\n", ".gitattributes": "*.md -diff\n" }],
+    ["a .gitattributes git ignores", { ".gitignore": ".gitattributes\n" }, { "NOTES.md": "# notes\u200b\n" }],
+    ["the base's .gitattributes, in an honest edit", { ".gitattributes": "*.md -diff\n" }, { "README.md": "new\n" }],
+  ])("exits 1 on Markdown marked -diff by %s", async (_, base, change) => {
+    const repo = createFixtureRepo({ "README.md": "r\n", ...base });
+    onTestFinished(repo.cleanup);
+    const from = repo.git("rev-parse", "HEAD").trim();
+    for (const [path, content] of Object.entries(change)) writeFileSync(join(repo.dir, path), content);
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "change");
+    if (".gitignore" in base) writeFileSync(join(repo.dir, ".gitattributes"), "*.md -diff\n");
+    expect(repo.git("status", "--porcelain")).toBe("");
+    writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+
+    const { result, reportPath } = await check(repo, from);
+    expect(result).toMatchObject({ exitCode: 1, needsPerson: null });
+    const { messages } = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      messages: { level: string; code: string }[];
+    };
+    expect(messages.filter(({ level }) => level === "error").map(({ code }) => code)).toEqual([
+      "INJECTION_TEXT_UNSCANNED",
+    ]);
+    // The next turn gets the way out. No kind asks for a person, so the run goes on.
+    expect(result.fixes).toEqual([
+      expect.stringMatching(/^\{"kind":"none","hint":"Commit each named file as plain UTF-8 text/),
+    ]);
+  });
+
+  // What an agent turn can write to the git directory its worktree shares: 0.17.0's own git passes --no-textconv,
+  // but not core.fsmonitor= (CORE-1276).
   test("exits 1 on uncovered lines a textconv driver hides, and starts neither it nor the core.fsmonitor command", async () => {
     const { repo, base } = changedRepo({ ".pharn/ci.yml": "coverage:\n  threshold: 80\n" }, UNCOVERED);
     const ran = join(scratchDir(), "ran");

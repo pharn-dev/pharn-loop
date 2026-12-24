@@ -176,7 +176,7 @@ describe("AC2: with the flag it runs, and the summary says it ran on the host", 
     expect(state.stop?.stop).toBe("green");
     expect(turnsPlayed(agent)).toBe(1);
     // At the start, next to the gate it runs.
-    expect(ran.stdout).toContain(`gate: pharn-guard 0.16.0\n${HOST_LINES}`);
+    expect(ran.stdout).toContain(`gate: pharn-guard 0.17.0\n${HOST_LINES}`);
     // And in the summary, after the stop.
     expect(ran.stdout.endsWith(`stop: green (gate-passed): gate (iteration 1)\n${whereLines(state)}`)).toBe(true);
     expect(whereLines(state)).toContain(`worktree: ${state.root}\n${HOST_LINES}`);
@@ -226,7 +226,7 @@ describe("AC3: in a CI job the check reads isolated", () => {
     expect(ran.code).toBe(EXIT_OK);
     const state = readRunState(repo, printedRunId(ran.stdout));
     expect(state).toMatchObject({ where: "ci", unattended: true, hostAccepted: false });
-    expect(ran.stdout).toContain(`gate: pharn-guard 0.16.0\n${CI_LINES}`);
+    expect(ran.stdout).toContain(`gate: pharn-guard 0.17.0\n${CI_LINES}`);
     expect(ran.stdout.endsWith(whereLines(state))).toBe(true);
     expect((await runCli(["status"], repo)).stdout).toContain(CI_LINES);
   });

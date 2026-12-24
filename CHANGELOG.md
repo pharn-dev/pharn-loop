@@ -129,8 +129,36 @@ All notable changes to pharn-loop are recorded here. The format follows
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
 
+### Changed
+
+- The gate is `pharn-guard` 0.17.0, pinned to that exact version, in place of 0.16.0
+  ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)). `run` and `status` print `gate: pharn-guard 0.17.0`. The
+  flags, exit codes, fix kinds, strict policy and `.pharn/ci.yml` the driver uses are the same. A change that passed
+  before can now be red:
+  - one that edits a Markdown or agent instruction file whose text git does not show: marked `-diff` or `binary`, in Git
+    LFS, in UTF-16, or a link to a file the check does not read. **So is an honest edit when the base itself marks the
+    file.** Commit the file on the base as UTF-8 text with the mark taken off, then run again
+    ([limits](./docs/LIMITS.md#the-driver-today)). Markdown the run does not touch stops nothing.
+  - one that changes the instructions of more agents than before: the check knows more agent directories, and reads files
+    there it passed over.
+  - one that adds a dependency from more kinds of places outside the public registries, such as the path `..`, a local
+    directory, or a tool pnpm downloads from another host, or that writes a `pnpm-lock.yaml` or `yarn.lock` in a form the
+    check cannot read. An archive URL that yarn records for a private registry counts too.
+
+  A lockfile whose deprecation message has several lines, and `"node": "runtime:24"` in a `package.json`, are no longer
+  red. A run that 0.16.0 started and that has not stopped is refused by `resume` and `answer`, and `clean` removes it:
+  finish it before you update.
+
 ### Fixed
 
+- A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
+  `.gitattributes` it commits or one git ignores ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)):
+  pharn-guard 0.17.0 is red for a Markdown or agent instruction file whose text git does not show.
+- A coverage report copied from the base and padded with text that measures nothing no longer passes for one written for
+  the change ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)): a line record with no hit count (`DA:5,`) or a
+  malformed one, other totals (`LF`, `LH`), a line that is no lcov record, the records in another order, or a record
+  written twice. The check compared each file's record as text, and now compares what it says. pharn-guard 0.16.0 read a
+  missing hit count as 0 and was red for the first, which 0.17.0 skips; both pass the others.
 - A run is no longer green when git in your repository would show you other code than the gate judged
   ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)). An agent turn could make an honest change and, beside it,
   store other code under the id of a file it delivers, point a replace ref at that file or at the squash, give it another

@@ -56,6 +56,6 @@
     "vitest": "5.1.2"
   },
   "dependencies": {
-    "pharn-guard": "0.16.0"
+    "pharn-guard": "0.17.0"
   }
 }

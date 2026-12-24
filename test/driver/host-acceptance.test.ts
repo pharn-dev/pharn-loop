@@ -108,7 +108,7 @@ describe("AC2: after one acceptance, run starts with no flag", () => {
     const state = readRunState(repo, id);
     expect(state).toMatchObject({ where: "local", unattended: false, hostAccepted: true, hostAcceptedAt: at });
     const lines = `where: local (host execution accepted for this repository on ${at})\nunattended: no\n`;
-    expect(ran.stdout).toContain(`gate: pharn-guard 0.16.0\n${lines}`);
+    expect(ran.stdout).toContain(`gate: pharn-guard 0.17.0\n${lines}`);
     expect(ran.stdout.endsWith(whereLines(state))).toBe(true);
     expect(whereLines(state)).toContain(lines);
     expect((await onHost(["status", id], repo)).stdout).toContain(lines);
