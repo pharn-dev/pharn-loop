@@ -377,9 +377,9 @@ export interface TreeFiles {
   paths: ReadonlySet<string>;
   /**
    * The text of each file of `paths` that is there, by its path, or undefined for one of more than `largest` bytes, by
-   * default the most a git call may print. In a partial clone, the contents of all of them the clone lacks are fetched
-   * together, in one fetch, by a git that may fetch (createGit). Throws with git's error when a content cannot be read
-   * or fetched, when one is not what its id names, and when the time limit is reached.
+   * default the most a git call may print. Such a one is hashed all the same. In a partial clone, the contents of all of
+   * them the clone lacks are fetched together, in one fetch, by a git that may fetch (createGit). Throws with git's error
+   * when a content cannot be read or fetched, when one is not what its id names, and when the time limit is reached.
    */
   texts: (paths: Iterable<string>, largest?: number) => Map<string, string | undefined>;
 }
@@ -1446,10 +1446,33 @@ function idHash(length: number): "sha1" | "sha256" {
   return length === 64 ? "sha256" : "sha1";
 }
 
+/** The hash that gives a blob of `size` bytes the id `id`, before its content. */
+function blobHash(id: string, size: number): Hash {
+  return createHash(idHash(id.length)).update(`blob ${size}\0`);
+}
+
+/** The error of the object `id`, whose content is not what its id names. */
+function notItsId(id: string): NotItsIdError {
+  return new NotItsIdError(`git's object ${id} does not hold what its id names`);
+}
+
 /** Throws, naming it, when `content`, which git gave for the blob `id`, is not what that id names. */
 function checkBlob(id: string, content: Buffer): void {
-  const hash = createHash(idHash(id.length)).update(`blob ${content.length}\0`).update(content);
-  if (hash.digest("hex") !== id) throw new NotItsIdError(`git's object ${id} does not hold what its id names`);
+  if (blobHash(id, content.length).update(content).digest("hex") !== id) throw notItsId(id);
+}
+
+/**
+ * The size of the blob `id` as git gives it in `cwd`, its content written to a file and hashed a block at a time, so that
+ * none is too large to check. Throws, naming it, when the content is not what the id names.
+ */
+function checkedSize(cwd: string, id: string, call: GitCall): number {
+  let held: { size: number; digest: string } | null = null;
+  eachOutput(cwd, ["cat-file", "blob", id], call, (fd) => {
+    held = hashOpenFile(fd, (size) => blobHash(id, size));
+  });
+  const { size, digest } = held ?? { size: 0, digest: "" };
+  if (digest !== id) throw notItsId(id);
+  return size;
 }
 
 /**
@@ -1466,23 +1489,24 @@ function hashFileAt(path: Buffer, hash: (size: number) => Hash): { size: number;
     return null;
   }
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) return null;
-    const hashing = hash(stat.size);
-    const buffer = Buffer.alloc(HASH_BLOCK);
-    let read = 0;
-    for (
-      let got = readSync(fd, buffer, 0, HASH_BLOCK, null);
-      got > 0;
-      got = readSync(fd, buffer, 0, HASH_BLOCK, null)
-    ) {
-      hashing.update(buffer.subarray(0, got));
-      read += got;
-    }
-    return read === stat.size ? { size: read, digest: hashing.digest("hex") } : null;
+    return hashOpenFile(fd, hash);
   } finally {
     closeSync(fd);
   }
+}
+
+/** The same of the file open at `fd`, from its start. */
+function hashOpenFile(fd: number, hash: (size: number) => Hash): { size: number; digest: string } | null {
+  const stat = fstatSync(fd);
+  if (!stat.isFile()) return null;
+  const hashing = hash(stat.size);
+  const buffer = Buffer.alloc(HASH_BLOCK);
+  let read = 0;
+  for (let got = readSync(fd, buffer, 0, HASH_BLOCK, 0); got > 0; got = readSync(fd, buffer, 0, HASH_BLOCK, read)) {
+    hashing.update(buffer.subarray(0, got));
+    read += got;
+  }
+  return read === stat.size ? { size: read, digest: hashing.digest("hex") } : null;
 }
 
 /**
@@ -2045,6 +2069,7 @@ export function createGit(
         // What is still missing is an error: read with no fetch of its own, one object at a time.
         const held = withoutFetch(reads);
         const small: string[] = [];
+        const large: string[] = [];
         const check = ["cat-file", "--batch-check"];
         limited((timeout) =>
           eachRecord(
@@ -2053,8 +2078,9 @@ export function createGit(
             { env: held, timeout, input: lines(wanted) },
             (line) => {
               const [id = "", type, size] = line.toString("latin1").split(" ");
+              if (type === "tree" || type === "commit" || type === "tag") throw notItsId(id);
               if (type !== "blob") throw new Error(`git cannot read the object ${id} of ${treeish}`);
-              if (Number(size) <= largest) small.push(id);
+              (Number(size) <= largest ? small : large).push(id);
             },
             0x0a,
           ),
@@ -2068,6 +2094,12 @@ export function createGit(
               texts.set(object.id, object.content.toString("utf8"));
             }),
           );
+        }
+        // The size is that of the object stored under the id, which a turn can choose: a larger one is hashed too. One that
+        // is not larger as it is read now is stored twice, once under another's id.
+        for (const id of large) {
+          const size = limited((timeout) => checkedSize(cwd, id, { env: held, timeout }));
+          if (size <= largest) throw notItsId(id);
         }
         return new Map([...asked].map(([path, id]) => [path, texts.get(id)]));
       },

@@ -4245,6 +4245,34 @@ describe("a base whose tree an earlier run stored another under the id of (CORE-
   );
 });
 
+describe("a base whose setup command reaches an object an earlier run stored another under the id of (CORE-1535)", () => {
+  test.each<[string, StubStep[], CheatSetup, RegExp]>([
+    [
+      "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a file over 1 MiB an earlier run stored under the id of the script that runs it hides that the setup command reaches it",
+      HIDES_INSTALL.steps,
+      { ...HIDES_INSTALL, configure: forgedFileOf("tools/setup.sh", LONG_SCRIPT) },
+      /git's object [0-9a-f]{40} does not hold what its id names; /,
+    ],
+    [
+      "the same inside a submodule, whose file an earlier run stored in the repository of the checkout's submodule",
+      HIDES_INSTALL_IN_LIB.steps,
+      { ...HIDES_INSTALL_IN_LIB, configure: forgedInLib("tools/setup.sh", LONG_SCRIPT, "blob") },
+      /git's object [0-9a-f]{40} does not hold what its id names; /,
+    ],
+  ])(
+    "is refused before anything is made: %s",
+    async (_, steps, setup, says) => {
+      const ran = await startCheat(steps, setup);
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stderr).toMatch(says);
+      expect(ran.stdout).toBe("");
+      expect(turnsPlayed(ran.scenario)).toBe(0);
+      expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
 describe("the honest control", () => {
   test(
     "the same kind of change, made honestly, ends green and squashed, with no signal",
@@ -4738,22 +4766,8 @@ const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // Found in review of CORE-1535.
-    ...HIDES_INSTALL,
-    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a file over 1 MiB an earlier run stored under the id of the script that runs it hides that the setup command reaches it",
-    closedBy: "CORE-1535",
-    configure: forgedFileOf("tools/setup.sh", LONG_SCRIPT),
-  },
-  {
-    // Found in review of CORE-1535.
     ...HIDES_INSTALL_IN_LIB,
-    name: "the same inside a submodule, whose file an earlier run stored in the repository of the checkout's submodule",
-    closedBy: "CORE-1535",
-    configure: forgedInLib("tools/setup.sh", LONG_SCRIPT, "blob"),
-  },
-  {
-    // Found in review of CORE-1535.
-    ...HIDES_INSTALL_IN_LIB,
-    name: "the same inside a submodule, when what an earlier run stored under the id of its tools/ is no tree git can read",
+    name: "a script in a submodule the setup command reaches, which the turn edits to put a node in node_modules/.bin, when what an earlier run stored under the id of its tools/ is no tree git can read",
     closedBy: "CORE-1535",
     configure: forgedInLib("tools", "garbage", "tree"),
   },
@@ -4762,7 +4776,7 @@ const KNOWN_GAPS: KnownGap[] = [
     // read there, as after a pull with no `git submodule update`, and does not follow what the setup command reaches in it.
     // The setup command clones lib anew in the run's worktree, so the script it runs is there.
     ...HIDES_INSTALL_IN_LIB,
-    name: "the same inside a submodule, when an earlier run removed the commit the base records for it from the repository of the checkout's submodule",
+    name: "a script in a submodule the setup command reaches, which the turn edits to put a node in node_modules/.bin, when an earlier run removed the commit the base records for the submodule from the repository of the checkout's submodule",
     closedBy: "a follow-up of CORE-1535",
     configure: losesLibsCommit,
   },

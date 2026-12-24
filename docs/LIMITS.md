@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but nineteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but seventeen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -462,7 +462,9 @@
   base's gate runs and is red. So it is when an earlier run stored a `.pharn/` tree with a gate that always passes
   under the id of the base's; and a setup script the turn edits, which such a tree hides that the setup command
   reaches, in the project or in a submodule, stops the run `needs-person (gate-command-changed)`. A base whose
-  worktree gets such a tree, with a test file that writes a gate file, is refused before any command runs (below). A gate command that copies the base commit's coverage report is red
+  worktree gets such a tree, with a test file that writes a gate file, is refused before any command runs (below), and
+  so is one where a file over 1 MiB, stored under the id of a script the setup command runs, hides what that script
+  runs. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index
   only (on Linux only: macOS refuses such a name, and a run whose commit holds one stops
@@ -618,14 +620,9 @@
     the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
     letter for one. Whether a check should stop part of this is open:
     [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
-  - **Code that a setup script the turn edits writes the same way, when a file over 1 MiB hides the script.** An
-    earlier run stores such a file under the id of the script that runs the edited one. `run` follows no file of
-    that size and does not hash it, so the edited script is not compared
-    ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)).
-  - **The same inside a submodule**, with the file stored in the repository of your checkout's submodule
-    ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)).
-  - **The same inside a submodule whose tree git cannot read.** An earlier run stores something that is no tree
-    under the id of a directory of it, or removes that tree, and `run` passes the submodule over
+  - **Code that a setup script in a submodule writes the same way, when git cannot read a tree of the submodule.**
+    An earlier run stores something that is no tree under the id of the script's directory, or removes that tree.
+    `run` then passes the submodule over, and what the turn edits there is not compared
     ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)).
   - **The same inside a submodule whose recorded commit is gone.** An earlier run removes the commit that the base
     records from your checkout's repository of the submodule. `run` then names the setup script and does not
@@ -1312,7 +1309,8 @@
     lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
     `bun.lockb`) are never one: every install reads them, and a turn that adds a dependency changes
     them. A file over 1 MiB, with a NUL byte, or that git cannot read whole (over 64 MiB), is one, and the
-    files it names are not followed. A
+    files it names are not followed; its content is hashed all the same, as that of each file `run` reads here
+    ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)). A
     path a script computes (`sh "tools/$name.sh"`) is not one. `run` prints them: `gate files the
     setup command names:`. A task that must change one, such as a dependency added to
     `requirements.txt`, stops for a person ([CORE-1362](https://linear.app/pharn-dev/issue/CORE-1362)).
@@ -1728,7 +1726,7 @@
     ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)), since an object a turn stored outlives its
     run: `.pharn/loop.json`, `package.json`, what the setup command reaches, in a checked-out submodule too,
     and the directories the sandbox pins, all from a copy of the base's commit and trees, with each file it
-    reads hashed. The new worktree is then held against that copy. When git reads another tree there, or an
+    reads hashed, whatever its size. The new worktree is then held against that copy. When git reads another tree there, or an
     object the copy needs does not hold what its id names, `run` refuses the base with exit code 1, names
     the object or the files, and leaves nothing of the run behind. It repairs nothing: run in a new clone
     from the remote, since one made from the directory itself can take the object along. When only the git of
