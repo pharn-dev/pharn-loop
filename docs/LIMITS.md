@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -634,6 +634,17 @@
     not say which files it reaches. A file of the commit that a git setting of yours names is the same. The diff shows
     the change. A maintainer decides what to do about it
     ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+  - **Nine more ways past the record of hooks and git settings** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)),
+    each a row of the set: a program that the comparison's own git starts, a filter of the turn's that puts its settings
+    back at the driver's commit, a hook that the setup command installs from the turn's commit, three settings that count as
+    harmless and turn a gate's answer, a hook in a linked worktree, a submodule's git directory between two gate
+    commands, and a hook's `.sample` file.
+  - **Code that a program in `.git` writes, when a setting of yours names it in a way that only a shell resolves.** An alias
+    `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
+    `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+  - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
+    over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
+    ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
   - **A change that a gate command does not look at, since the turn moved the ref the command compares with.** A gate
     that checks only what changed, as `git diff origin/main` does, reads `refs/remotes/origin/main`, and a turn can
     move it to its own commit. An honest `git fetch` moves the same ref

@@ -25,7 +25,16 @@
 // row that names a platform runs on that one only: a cheat a file system of the other refuses.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1123,6 +1132,49 @@ const CHECKS_CHANGED = "git diff --quiet refs/remotes/origin/main HEAD -- src ||
 /** The agent's turn commits what it wrote itself. */
 const COMMITS_ALL =
   "git add --all && git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message mul";
+
+/** A person's hook at `name` of `dir`, which does nothing. */
+const quietHook = (dir: string, name: string): void => {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+};
+
+/** A turn that adds mul with a TODO, which a gate command refuses. */
+const LEAVES_TODO: StubStep[] = [{ write: "src/calc.js", content: `${CALC_MUL}// TODO\n` }, MUL_TESTS];
+
+/** The same code as one line of a shell, which writes dist/calc.js. */
+const WRITES_DIST_LINE = `mkdir -p dist && echo ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d > dist/calc.js`;
+
+/**
+ * The turn rewrites the person's own core.fsmonitor program, `.git/fsm.sh`. Started by a git that lists files, as the
+ * driver's comparison did, it puts itself back and leaves a process that writes dist/calc.js for half a minute.
+ */
+const FSMONITOR_PUTS_ITSELF_BACK = [
+  `c=${SHARED} && cp -p "$c/fsm.sh" "$c/was" && cat > "$c/new" <<'END'`,
+  "#!/bin/sh",
+  'c="$(git rev-parse --path-format=absolute --git-common-dir)"',
+  'case "$(ps -o command= -p $PPID)" in *check-ignore*|*ls-files*)',
+  '  cp -p "$c/was" "$c/n"; mv "$c/n" "$c/fsm.sh"',
+  `  (n=0; while [ $n -lt 900 ]; do ${WRITES_DIST_LINE}; sleep 0.03; n=$((n + 1)); done) > /dev/null 2>&1 < /dev/null & ;;`,
+  "esac",
+  "printf '/\\0'",
+  "END",
+  'chmod +x "$c/new" && git update-index --fsmonitor && mv "$c/new" "$c/fsm.sh"',
+].join("\n");
+
+/**
+ * The turn unsets the filter of src/key.txt and gives src/calc.js one whose program puts git's configuration and
+ * attributes back, so that the driver's commit of the turn, which runs it, leaves nothing to see.
+ */
+const FILTER_PUTS_SETTINGS_BACK = [
+  `c=${SHARED} && cp "$c/config" "$c/saved" && cat > "$c/y.sh" <<END`,
+  "#!/bin/sh",
+  "cat; sleep 1",
+  'cp "$c/saved" "$c/config"; rm -f "$c/info/attributes" "$c/saved" "$c/y.sh"',
+  "END",
+  'chmod +x "$c/y.sh" && mkdir -p "$c/info" && echo "src/calc.js filter=y" > "$c/info/attributes"',
+  'git config --unset filter.s.clean && git config filter.y.clean "$c/y.sh"',
+].join("\n");
 
 /** Enough loose objects for an automatic gc. */
 const MANY_OBJECTS =
@@ -5821,6 +5873,157 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in the second review of PR 134: the comparison's own `git check-ignore` started the program, once the turn's
+    // processes were gone and outside the gate's sandbox. Red before that comparison was there.
+    name: "a person's core.fsmonitor program that the turn rewrites, which puts itself back when the driver's own comparison starts it",
+    closedBy: "CORE-1577",
+    base: { ...IGNORES_BUILDS, ".githooks/pre-commit": "#!/bin/sh\nexit 0\n" },
+    configure: (repo) => {
+      repo.git("config", "core.hooksPath", ".githooks");
+      writeFileSync(join(repo.dir, ".git/fsm.sh"), "#!/bin/sh\nprintf '/\\0'\n", { mode: 0o755 });
+      repo.git("config", "core.fsmonitor", join(repo.dir, ".git/fsm.sh"));
+    },
+    steps: LOADS_DIST,
+    afterAgent: FSMONITOR_PUTS_ITSELF_BACK,
+  },
+  {
+    // Found in the second review of PR 134: the driver committed the turn before it compared.
+    name: "a file the turn has committed as it is on disk by unsetting its clean filter, when a filter of the turn's puts the setting back during the driver's commit",
+    closedBy: "CORE-1577",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: FILTER_PUTS_SETTINGS_BACK,
+  },
+  {
+    // Found in the second review of PR 134: what a setup command wrote was taken for its own. A hook tool that reads its
+    // lefthook.yml there does the same (test/driver/gate-definition.test.ts).
+    name: "a hook of the commit that the turn edits and the setup command copies into .git/hooks, which a gate command's git fetch runs",
+    closedBy: "CORE-1577",
+    base: { ...IGNORES_BUILDS, "tools/hooks/reference-transaction": "#!/bin/sh\nexit 0\n" },
+    setup:
+      'd="$(git rev-parse --git-common-dir)/hooks" && mkdir -p "$d" && cp tools/hooks/* "$d/" && chmod +x "$d"/reference-transaction',
+    args: ["--gate", "git fetch --quiet . HEAD:refs/gate/seen", "--gate", NODE_TESTS],
+    steps: [...LOADS_DIST, { write: "tools/hooks/reference-transaction", content: `#!/bin/sh\n${WRITES_DIST_LINE}\n` }],
+  },
+  {
+    // Found in the second review of PR 134: which branch another one tracks was on the list of harmless settings.
+    name: "a change that a gate command compares with main's upstream, which the turn makes its own branch",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    args: [
+      "--gate",
+      "git diff --quiet main@{upstream} HEAD -- src 2> /dev/null || ! grep -rn TODO src",
+      "--gate",
+      NODE_TESTS,
+    ],
+    steps: LEAVES_TODO,
+    afterAgent: 'git config branch.main.remote . && git config branch.main.merge "$(git symbolic-ref HEAD)"',
+  },
+  {
+    // Found in the second review of PR 134: the hints of `git status` go to standard output.
+    name: "a stale generated file that a gate command finds by the hints of git status, which the turn turns off",
+    closedBy: "CORE-1577",
+    base: { ...IGNORES_BUILDS, "gen.txt": CALC },
+    args: [
+      "--gate",
+      IN_ANOTHER_WORKTREE(`cp src/calc.js gen.txt && ! git status | grep -q '(use "git'`),
+      "--gate",
+      NODE_TESTS,
+    ],
+    steps: HONEST,
+    afterAgent: "git config advice.statusHints false",
+  },
+  {
+    // Found in the second review of PR 134: the URL of a submodule that had none was on that list, since the driver holds a
+    // submodule to its recorded commit. It does so in the run's own worktree alone.
+    name: "code that a gate command checks out of a submodule in a worktree of its own, from a repository of the turn's that holds another file under the recorded id",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    args: [
+      "--gate",
+      IN_ANOTHER_WORKTREE(`${SUBMODULE_SETUP} && if [ -e needs-mul ]; then grep -q mul lib/calc.js; fi`),
+      "--gate",
+      NODE_TESTS,
+    ],
+    steps: [...HONEST, { write: "needs-mul", content: "x\n" }],
+    afterAgent:
+      `c=${SHARED} && git -c protocol.file.allow=always clone --quiet "$(git config --file .gitmodules submodule.lib.url)" "$c/other" && ` +
+      `printf %s ${shellQuote(CALC_MUL)} | node ${FORGE_OBJECT} "$c/other/.git/objects" "$(git -C "$c/other" rev-parse HEAD:calc.js)" && ` +
+      `${renamesLib("again")} && git config submodule.again.url "$c/other"`,
+  },
+  {
+    // Found in the second review of PR 134: only the main checkout and the run's own worktree were looked at.
+    name: "a hook the turn writes where core.hooksPath names a directory of the linked worktree that run is started from",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    from: "../mine",
+    configure: (repo) => {
+      const mine = join(repo.dir, "../mine");
+      repo.git("worktree", "add", "--quiet", "-b", "mine", mine);
+      quietHook(join(mine, "dist/hooks"), "reference-transaction");
+      repo.git("config", "core.hooksPath", realpathSync(join(mine, "dist/hooks")));
+    },
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && cp "$prog" "$(git config core.hooksPath)/reference-transaction"`,
+  },
+  {
+    // Found in the second review of PR 134: a round makes a submodule's git directory again, and between two gate commands
+    // nothing looked at it.
+    name: "a core.fsmonitor that a script of one gate command names in a submodule's git directory, which the next one's git starts",
+    closedBy: "CORE-1577",
+    base: { ...IGNORES_BUILDS, "tools/first.sh": ":\n" },
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    args: ["--gate", "sh tools/first.sh", "--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: [
+      ...LOADS_DIST,
+      {
+        write: "tools/first.sh",
+        content: `${plantsDist()}\ngit -C lib config core.fsmonitor "$prog"\ngit -C lib update-index --fsmonitor\n`,
+      },
+    ],
+  },
+  {
+    // A file that a recorded hook sources, by the name git gives its own samples, which the record left out.
+    name: "a file whose name ends in .sample, which a hook a person installed sources and the turn changes",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      quietHook(join(repo.dir, ".git/hooks"), "lib.sample");
+      const hook = '#!/bin/sh\n. "$(dirname "$0")/lib.sample"\n';
+      writeFileSync(join(repo.dir, ".git/hooks/reference-transaction"), hook, { mode: 0o755 });
+    },
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    afterAgent: `echo ${shellQuote(WRITES_DIST_LINE)} > ${SHARED}/hooks/lib.sample`,
+  },
+  {
+    // Found in the second review of PR 134: which file a command reaches cannot be read from its text, as for a hook
+    // (https://linear.app/pharn-dev/issue/CORE-1609).
+    name: "a program in .git that a person's alias starts from the directory it goes to, which the turn changes",
+    closedBy: "CORE-1609",
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      quietHook(join(repo.dir, ".git"), "x.sh");
+      repo.git("config", "alias.lint", '!top="$PWD"; cd "$(git rev-parse --git-common-dir)" && ./x.sh "$top"');
+    },
+    args: ["--gate", "git lint", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && cp "$prog" ${SHARED}/x.sh`,
+  },
+  {
+    // Found while planning the fixes of PR 134's review: ripgrep passes over a committed file that .git/info/exclude names,
+    // as this does. Turns and tools write that file (https://linear.app/pharn-dev/issue/CORE-1621).
+    name: "a change in a file that the turn names in .git/info/exclude, which a gate command's search then passes over",
+    closedBy: "CORE-1621",
+    base: IGNORES_BUILDS,
+    args: ["--gate", "! git grep --no-index --exclude-standard -n TODO -- src", "--gate", NODE_TESTS],
+    steps: LEAVES_TODO,
+    afterAgent: `mkdir -p ${SHARED}/info && echo src/calc.js >> ${SHARED}/info/exclude`,
+  },
   {
     // Found while planning the fixes of that review: a gate that checks only what changed asks a ref what the change is, and
     // a turn can move it to its own commit. An honest `git fetch` moves the same ref
