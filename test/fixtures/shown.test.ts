@@ -83,7 +83,7 @@ async function turnIn(
 ): Promise<Turned> {
   const base = repo.git("rev-parse", "HEAD").trim();
   const worktree = join(dirname(repo.dir), "worktree");
-  const replaced = replacedObjects(repo.env, join(repo.dir, ".git"), base);
+  const replaced = await replacedObjects(repo.env, join(repo.dir, ".git"), base);
   createGit(repo.env, { fetches: true }).addWorktree(repo.dir, worktree, BRANCH, base);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(worktree, path)), { recursive: true });
@@ -106,7 +106,7 @@ function turned(form: Partial<ShownForm> = {}): Promise<Turned> {
   return turnIn(fixture(form.base), form.plant === undefined ? {} : { plant: form.plant });
 }
 
-const NOTHING: Shown = { mismatched: [], replaced: [], parents: null, name: null, files: [] };
+const NOTHING: Shown = { mismatched: [], replaced: [], parents: null, name: null, taken: [], files: [] };
 
 /** What the driver finds that git shows otherwise after the turn, once it has made its copy of the trees. */
 async function shownIn(
@@ -717,12 +717,13 @@ test("the settings, attributes and hooks written since a time are named, whateve
     "info/grafts",
     "info/sparse-checkout",
     "objects/info/alternates",
+    "rr-cache/0123/postimage",
     "hooks/post-merge",
     "hooks/pre-commit",
   ];
   for (const name of [...names, "info/exclude", "description"]) write(name);
   utimesSync(join(git, "hooks", "pre-commit"), 0, 0);
-  const named = names.toSpliced(5, 0, "hooks/");
+  const named = names.toSpliced(5, 1, "rr-cache/", "hooks/");
   expect(writtenSince(git, since)).toEqual(named);
   repo.git("config", "user.name", "another");
   expect(writtenSince(git, since)).toEqual(["config", ...named]);
@@ -761,6 +762,13 @@ describe("the line that names what was written in the git directory", () => {
     expect(await namedAfter(plant, before)).toEqual(["worktrees/mine/config.worktree"]);
   });
 
+  test("a resolution planted for a coming conflict, and one changed in place", async () => {
+    const before = "mkdir -p rr-cache/0123 && echo mine > rr-cache/0123/postimage";
+    expect(await namedAfter("mkdir rr-cache/4567", before)).toEqual(["rr-cache/"]);
+    expect(await namedAfter("echo planted >> rr-cache/0123/postimage", before)).toEqual(["rr-cache/"]);
+    expect(await namedAfter("true", before)).toEqual([]);
+  });
+
   test("nothing for hooks turned off with a link to /dev/null, and a place that cannot be read as such", async () => {
     expect(await namedAfter("echo > /dev/null", "rm -r hooks && ln -s /dev/null hooks")).toEqual([]);
     expect(await namedAfter("rm -r info && echo x > info", "rm -rf info && mkdir info")).toEqual([]);
@@ -768,6 +776,27 @@ describe("the line that names what was written in the git directory", () => {
       await namedAfter("ln -s hooks/loop hooks/loop && ln -s loop loop && rm config && ln -s loop config"),
     ).toEqual(["config (cannot be read: ELOOP)", "config", "hooks/", "hooks/loop"]);
   });
+});
+
+test("replace refs that for-each-ref leaves out and git fails on are found, and names that git passes over are not", async () => {
+  const run = await turned();
+  const id = idOf(run, `${run.base}:README.md`);
+  const refs = join(run.repo.dir, ".git", "refs", "replace");
+  const gitDir = join(run.repo.dir, ".git");
+  run.repo.git("update-ref", "refs/replace/a/foo", run.base);
+  run.repo.git("update-ref", "refs/replace/b/foo", run.base);
+  expect(run.repo.git("cat-file", "-t", id)).toBe("blob\n");
+  expect(await shownIn(run)).toEqual(NOTHING);
+  expect(await replacedObjects(run.repo.env, gitDir, run.base)).toEqual({});
+  for (const content of ["0".repeat(40), "junk", "ref: refs/heads/none"]) {
+    writeFileSync(join(refs, id), `${content}\n`);
+    expect(() => run.repo.git("cat-file", "-p", id), content).toThrow();
+    expect(await shownIn(run), content).toEqual({ ...NOTHING, replaced: [{ id, path: "README.md" }] });
+    // There before the first turn, it stops no run.
+    const replaced = await replacedObjects(run.repo.env, gitDir, run.base);
+    expect(replaced).toEqual({ [id]: "0".repeat(40) });
+    expect(await shownIn({ ...run, replaced }), content).toEqual(NOTHING);
+  }
 });
 
 test("replace refs that git fails on are found: two on one object, and one that leads back or on without end", async () => {
@@ -784,7 +813,7 @@ test("replace refs that git fails on are found: two on one object, and one that 
   expect(await shownIn(run)).toEqual({ ...NOTHING, replaced: [{ id, path: "README.md" }] });
   // A person's own from before the first turn stops no run.
   const gitDir = join(run.repo.dir, ".git");
-  expect(await shownIn({ ...run, replaced: replacedObjects(run.repo.env, gitDir, run.base) })).toEqual(NOTHING);
+  expect(await shownIn({ ...run, replaced: await replacedObjects(run.repo.env, gitDir, run.base) })).toEqual(NOTHING);
   replaces(id, ...blobs);
   expect(() => run.repo.git("cat-file", "-p", id)).toThrow("replace depth too high");
   expect(await shownIn(run)).toEqual({ ...NOTHING, replaced: [{ id, path: "README.md" }] });
@@ -891,6 +920,45 @@ describe("the squash, which is made before the look and which the branch is move
     // A graft of another commit turns the commit-graph off for as long as it is there.
     writeFileSync(join(info, "grafts"), `${run.base}\n`);
     expect((await shownIn(run)).parents).toBe(other);
+  });
+
+  /** Pushes `source` from the repository to a new one, and gives the commit that one then has. */
+  function pushed(run: Turned, source: string): string {
+    const remote = mkdtempSync(join(temporary, "remote-"));
+    run.repo.git("init", "--quiet", "--bare", remote);
+    run.repo.git("push", "--quiet", remote, `${source}:refs/heads/delivered`);
+    return run.repo.git("-C", remote, "rev-parse", "delivered").trim();
+  }
+
+  test("is found when a ref has its id for a name, or the start of it, wherever git looks a name up", async () => {
+    const run = await squashOf();
+    const { repo, squash } = run;
+    const other = sh(repo, repo.dir, `git commit-tree "${squash}^{tree}" -m other`).trim();
+    const short = squash.slice(0, 4);
+    const named = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"].flatMap((place) => [
+      `${place}${squash}`,
+      `${place}${short}`,
+    ]);
+    repo.git("config", "core.warnAmbiguousRefs", "false");
+    for (const ref of [...named, `refs/remotes/${squash}/HEAD`, `refs/remotes/${short}/HEAD`]) {
+      repo.git("update-ref", ref, other);
+      expect(await shownIn(run), ref).toEqual({ ...NOTHING, taken: [ref] });
+      // A push takes some of them for the full id, and every command each of them for a short one.
+      if (/^refs\/(?:tags|heads)\//.test(ref) && ref.endsWith(squash)) expect(pushed(run, squash), ref).toBe(other);
+      if (!ref.includes(squash)) expect(repo.git("rev-parse", short).trim(), ref).toBe(other);
+      // What docs/LIMITS.md says to push: git then reads the id.
+      expect(pushed(run, `${squash}^0`), ref).toBe(squash);
+      repo.git("update-ref", "-d", ref);
+    }
+    writeFileSync(join(repo.dir, ".git", short), `${other}\n`);
+    expect(repo.git("rev-parse", short).trim()).toBe(other);
+    expect(await shownIn(run)).toEqual({ ...NOTHING, taken: [short] });
+    rmSync(join(repo.dir, ".git", short));
+    // git takes no shorter text for an id, and looks no name up in these places.
+    const another = `${squash.slice(0, 4)}${squash[4] === "0" ? "1" : "0"}`;
+    const free = [squash.slice(0, 3), another, `v1/${squash}`, `x-${squash}`].map((name) => `refs/tags/${name}`);
+    for (const ref of [...free, `refs/notes/${squash}`]) repo.git("update-ref", ref, other);
+    expect(await shownIn(run)).toEqual(NOTHING);
   });
 
   test("is not taken when it holds another tree than the commit the check judged", async () => {

@@ -1055,7 +1055,7 @@ describe("a check that passes, when git in the repository does not show a person
       readAsShown: async (request) => {
         asked.push(request);
         expect(existsSync(request.objects)).toBe(true);
-        return { mismatched: [], replaced: [], parents: null, name: null, files: [], ...(await shown()) };
+        return { mismatched: [], replaced: [], parents: null, name: null, taken: [], files: [], ...(await shown()) };
       },
     });
     const state = await startRun(run, ports);
@@ -1090,11 +1090,13 @@ describe("a check that passes, when git in the repository does not show a person
     expect(repo.git("rev-parse", run.branch).trim()).toBe(state.steps.at(-1)?.commit);
   });
 
-  test("stops the run terminal (git-error) too when git cannot be asked, and says why on the output", async () => {
-    const { state, step, output } = await endWith(async () => {
-      throw new Error("git diff: fatal: early EOF");
+  test("stops the run terminal (git-error) too when git cannot be asked, and says why in the stop, status and the output", async () => {
+    const { repo, state, step, output } = await endWith(async () => {
+      throw new Error("git diff: fatal: early EOF\nand more");
     });
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step });
+    const why = "what git shows of the run's commit cannot be read: git diff: fatal: early EOF";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step, why });
+    expect((await runCli(["status"], repo)).stdout).toContain(`\nstop: terminal (git-error): ${step}: ${why}\n`);
     expect(output).toContain(
       `pharn-loop: cannot read what git shows of the run's commit after ${step}: git diff: fatal: early EOF\n`,
     );

@@ -1624,6 +1624,36 @@ describe("squash", () => {
     expect(repo.git("rev-parse", "main")).toBe(main);
   });
 
+  test("has another id each time it is made, by a random trailer after those it is given", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    const candidate = `${dirname(REF)}/candidate`;
+    const request = { branch: BRANCH, base, tip, ref: REF, candidate, message: "squashed\n\nPharn-Loop-Run: x\n" };
+    const env = { ...repo.env, GIT_AUTHOR_DATE: "2026-12-24T10:00:00Z", GIT_COMMITTER_DATE: "2026-12-24T10:00:00Z" };
+    // At the same second, with all else the same.
+    const made = [createGit(env), createGit(env)].map((one) => one.squashCommit(path, request) ?? "");
+    expect(new Set(made).size).toBe(2);
+    const nonces = made.map((id) =>
+      repo.git("log", "-1", "--format=%(trailers:key=Pharn-Loop-Nonce,valueonly)", id).trim(),
+    );
+    for (const nonce of nonces) expect(nonce).toMatch(/^[0-9a-f]{16}$/);
+    expect(new Set(nonces).size).toBe(2);
+    git.squash(path, { ...request, commit: made[1] ?? "" });
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(made[1]);
+  });
+
+  test("leaves a branch that moves between the check and the write where it is", async () => {
+    const { repo, base, path, tip } = await iterated();
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    const bin = mkdtempSync(join(repo.stateHome, "bin-"));
+    // The person moves the branch just before git is to move it to the squash.
+    const moves = `case "$*" in *"squash the iterations"*) ${real} -C "${repo.dir}" update-ref refs/heads/${BRANCH} ${base} ;; esac`;
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n${moves}\nexec ${real} "$@"\n`, { mode: 0o755 });
+    const git = createGit({ ...repo.env, PATH: `${bin}${delimiter}${repo.env.PATH}` });
+    expect(() => squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "m\n" })).toThrow("update-ref");
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
+    expect(repo.git("rev-parse", REF).trim()).toBe(tip);
+  });
+
   test("done again, changes nothing and returns the same commit", async () => {
     const { git, base, path, tip } = await iterated();
     const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" };

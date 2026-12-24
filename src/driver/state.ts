@@ -1065,6 +1065,7 @@ function stop(value: unknown): void {
     throw new StateError(`stop.cause ${reason.cause} belongs to the stop ${CAUSES[reason.cause]}, not ${reason.stop}`);
   }
   text(reason.step, "stop.step");
+  if (reason.why !== undefined) text(reason.why, "stop.why");
 }
 
 /** True for an absolute path with no NUL: a file a process can be started from. */

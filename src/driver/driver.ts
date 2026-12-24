@@ -109,7 +109,7 @@ import { tailText } from "./tail.js";
 // person that commit as it is recorded, and whether every copy stored there of an object of the two trees is that object.
 // A turn can plant beside an honest change what has it show other code, and can know the commit's id beforehand: such a run
 // stops terminal (git-error), which a resume of a driver killed meanwhile finds too, since the check is still in flight
-// (CORE-1534). The replace refs on the base's objects are recorded before the first agent turn: those are the person's.
+// (CORE-1534). The replace refs on the base's objects are recorded before the first agent turn: those count as the person's.
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
@@ -507,7 +507,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     if (isAgentTurn(step.kind) && (state.ignoredGateFiles === null || state.submodulesBeforeTurns === null)) {
       const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, state, step);
       const submodules = ignored === null ? null : readSubmodulesBeforeTurns(ports, state, step);
-      const replaced = submodules === null ? null : (state.replacedBeforeTurns ?? readReplaced(ports, state, step));
+      const replaced =
+        submodules === null ? null : (state.replacedBeforeTurns ?? (await readReplaced(ports, state, step)));
       state =
         ignored === null || submodules === null || replaced === null
           ? stopRun(state, "git-error", stepName(step))
@@ -849,7 +850,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     if (look !== null && "commit" in look) seen = look.commit;
     // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
     const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
-    const ended = look !== null && "stop" in look ? stopRun(state, "git-error", look.stop) : after;
+    const ended = look !== null && "stop" in look ? stopRun(state, "git-error", look.stop, look.why) : after;
     state = { ...ended, ...kept, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
@@ -1018,7 +1019,7 @@ async function copyTrees(
   { commit, tree }: { commit: string; tree: string },
   from: string | null,
   ...more: string[]
-): Promise<ObjectCopy | { stop: string }> {
+): Promise<ObjectCopy | Unmet> {
   const trees = [...new Set([tree, ...(from === null ? [] : [from])].map(committedTree))];
   const commits = [...new Set([state.base, commit, ...more])];
   let copy: ObjectCopy;
@@ -1026,9 +1027,15 @@ async function copyTrees(
     copy = await ports.copyTrees({ commits, trees });
   } catch (error) {
     ports.output(`pharn-loop: cannot copy the trees to compare after ${stepName(step)}: ${message(error)}\n`);
-    return { stop: stepName(step) };
+    return { stop: stepName(step), why: oneLine(error) };
   }
   return wholeCopy(copy, step, "that the driver compares, and a run fetches nothing");
+}
+
+/** Why the driver cannot go on after a step: the step its stop names, and in one line what the port said, when it failed. */
+interface Unmet {
+  stop: string;
+  why?: string;
 }
 
 /**
@@ -1041,11 +1048,10 @@ async function deliverable(
   state: RunState,
   step: Step,
   { commit: tip, tree }: { commit: string; tree: string },
-): Promise<{ commit: string | null } | { stop: string }> {
+): Promise<{ commit: string | null } | Unmet> {
   const made = makeSquash(ports, state, step, tip);
   if ("stop" in made) return made;
-  const stop = await lookAt(ports, state, step, { tip, commit: made.commit ?? tip, tree });
-  return stop === null ? made : { stop };
+  return (await lookAt(ports, state, step, { tip, commit: made.commit ?? tip, tree })) ?? made;
 }
 
 /**
@@ -1058,7 +1064,7 @@ function makeSquash(
   state: RunState,
   step: Step,
   tip: string,
-): { commit: string | null } | { stop: string } {
+): { commit: string | null } | Unmet {
   try {
     const other = ports.otherGitDir();
     if (other !== null) {
@@ -1068,7 +1074,7 @@ function makeSquash(
     return { commit: ports.squashCommit(squashRequest(state, tip)) };
   } catch (error) {
     ports.output(`pharn-loop: cannot make the squash of run ${state.id} after ${stepName(step)}: ${message(error)}\n`);
-    return { stop: stepName(step) };
+    return { stop: stepName(step), why: `the squash cannot be made: ${oneLine(error)}` };
   }
 }
 
@@ -1083,20 +1089,20 @@ async function lookAt(
   state: RunState,
   step: Step,
   { tip, commit, tree }: { tip: string; commit: string; tree: string },
-): Promise<string | null> {
+): Promise<Unmet | null> {
   const copy = await copyTrees(ports, state, step, { commit, tree }, null, tip);
-  if ("stop" in copy) return copy.stop;
+  if ("stop" in copy) return copy;
   const { branch, base } = state;
   try {
     const replaced = state.replacedBeforeTurns ?? {};
     const shown = await ports.readAsShown({ branch, base, tip, commit, objects: copy.objects, replaced });
     const why = shownOtherwise(shown, state);
-    return why === null ? null : `${stepName(step)}: ${why}`;
+    return why === null ? null : { stop: `${stepName(step)}: ${why}` };
   } catch (error) {
     ports.output(
       `pharn-loop: cannot read what git shows of the run's commit after ${stepName(step)}: ${message(error)}\n`,
     );
-    return stepName(step);
+    return { stop: stepName(step), why: `what git shows of the run's commit cannot be read: ${oneLine(error)}` };
   } finally {
     copy.remove();
   }
@@ -1104,7 +1110,7 @@ async function lookAt(
 
 /** What a stop says of `shown`, or null when git shows a person what the run's commit holds. */
 export function shownOtherwise(
-  { mismatched, replaced, parents, name, files }: Shown,
+  { mismatched, replaced, parents, name, taken, files }: Shown,
   { branch, base }: Pick<RunState, "branch" | "base">,
 ): string | null {
   if (mismatched.length > 0) return lackedBy({ mismatched, missing: [] }, "");
@@ -1121,6 +1127,9 @@ export function shownOtherwise(
   }
   if (name !== null) {
     return `git in this repository takes the name ${JSON.stringify(branch)} for the commit ${name}, not for the run's branch`;
+  }
+  if (taken.length > 0) {
+    return `refs in this repository have a name that git takes for the id of the run's commit: ${namedObjects(taken)}`;
   }
   if (files.length === 0) return null;
   const named = namedObjects(files.map((path) => JSON.stringify(path)));
@@ -1305,17 +1314,18 @@ function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record
 }
 
 /**
- * The objects of the base that a person's replace refs stand in for before `step`, the run's first agent turn, or null when
- * they cannot be read: why is written to the output. Named there once: the run works on what the commits record.
+ * The objects of the base that replace refs stand in for before `step`, the run's first agent turn, or null when they cannot
+ * be read: why is written to the output. Named there, since the run works on what the commits record. They count as the
+ * person's: one that a turn of an earlier run left cannot be told from them.
  */
-function readReplaced(ports: Ports, state: RunState, step: Step): Record<string, string> | null {
+async function readReplaced(ports: Ports, state: RunState, step: Step): Promise<Record<string, string> | null> {
   try {
-    const replaced = ports.replacedObjects({ base: state.base });
+    const replaced = await ports.replacedObjects({ base: state.base });
     const ids = Object.keys(replaced);
     if (ids.length > 0) {
       ports.output(
-        `pharn-loop: replace refs of yours stand in for ${namedObjects(ids)} of the base: git here shows you something ` +
-          "else, and the run works on what the commits record\n",
+        `pharn-loop: replace refs stand in for ${namedObjects(ids)} of the base, yours or left by a turn of an earlier ` +
+          "run: git here shows something else, and the run works on what the commits record\n",
       );
     }
     return replaced;
@@ -1444,10 +1454,8 @@ async function commitTurn(
     );
     return null;
   } catch (error) {
-    const why = message(error);
-    ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${why}\n`);
-    if (error instanceof Error && typeof error.cause === "string") return error.cause;
-    return why.split("\n", 1)[0] ?? "";
+    ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${message(error)}\n`);
+    return oneLine(error);
   }
 }
 
@@ -1480,7 +1488,7 @@ export async function deliver(
   const stopped = { ...state, stop: null };
   const next =
     "stop" in look
-      ? stopRun(stopped, "git-error", look.stop)
+      ? stopRun(stopped, "git-error", look.stop, look.why)
       : stopRun(stopped, "gate-passed", `gate (iteration ${last.iteration})`);
   ports.store.write(next);
   return "stop" in look ? next : squashTo(look.commit, next, ports);
@@ -1516,6 +1524,12 @@ function squashTo(commit: string | null, state: RunState, ports: Pick<Ports, "sq
   const squashed = { ...state, squash: commit };
   ports.store.write(squashed);
   return squashed;
+}
+
+/** The one line of `error` that a stop shows: the `cause` the port gives with it, else its first line. */
+function oneLine(error: unknown): string {
+  if (error instanceof Error && typeof error.cause === "string") return error.cause;
+  return message(error).split("\n", 1)[0] ?? "";
 }
 
 function message(error: unknown): string {

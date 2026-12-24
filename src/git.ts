@@ -448,6 +448,12 @@ export function shownEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return withSettings(judgeEnv(env), [["core.commitGraph", "true"]]);
 }
 
+/** `env` for a git that is to follow replace refs as a person's does, whatever the configuration says: as judgeEnv, but for them. */
+export function replacingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { GIT_NO_REPLACE_OBJECTS: _, ...out } = withSettings(judgeEnv(env), [["core.useReplaceRefs", "true"]]);
+  return out;
+}
+
 /** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
 export class ReadTimeLimitError extends Error {}
 
@@ -768,7 +774,8 @@ export interface Git {
   holdsOnly: (cwd: string, commit: string, conversions?: Conversions) => boolean;
   /**
    * The commit that `squash` is to put in the place of the branch's iterations, `base..tip`: a new one on `base` that holds
-   * the tree of `tip`, which `candidate` keeps, or the one the branch is at when it was squashed before. Null on a
+   * the tree of `tip` and the request's message, which ends with a trailer, with one more trailer, a random one, so its id
+   * cannot be known beforehand; `candidate` keeps it. Or the one the branch is at when it was squashed before. Null on a
    * branch that is not at `tip` and not squashed from it. `repo` is any directory of the repository, its git directory
    * included.
    */
@@ -816,7 +823,7 @@ export interface Git {
    */
   removeWorktree: (root: string, path: string) => void;
   /**
-   * Deletes every ref under `prefix`, which ends with a slash, but `keep`, and returns their names. One that leads to
+   * Deletes every ref under `prefix`, which ends with a slash, and one in its place, but `keep`, and returns their names. One that leads to
    * another ref is deleted itself, not what it leads to.
    */
   deleteRefs: (root: string, prefix: string, keep?: string) => string[];
@@ -4014,7 +4021,10 @@ export function createGit(
       const current = commitOf(root, `refs/heads/${branch}`);
       if (current === tip) {
         const quiet = hooksOff(root, env);
-        const made = write(root, quiet, "commit-tree", `${tip}^{tree}`, "-p", base, "-m", message);
+        // A trailer from the system's random source, so that the same change squashed again has another id, on purpose: with
+        // the rest of the commit a turn could work the id out beforehand, and plant refs of that name.
+        const trailed = `${message}Pharn-Loop-Nonce: ${randomBytes(8).toString("hex")}\n`;
+        const made = write(root, quiet, "commit-tree", `${tip}^{tree}`, "-p", base, "-m", trailed);
         const why = "pharn-loop: the squash, not delivered yet";
         // The run's own ref, as every write of one here: a turn can have made it lead to a branch of the person's.
         write(root, quiet, "update-ref", "--no-deref", "-m", why, candidate, made);
@@ -4145,7 +4155,8 @@ export function createGit(
     },
     deleteRefs: (root, prefix, keep) => {
       if (!prefix.endsWith("/")) throw new Error(`not a ref prefix: ${prefix}`);
-      const refs = git(root, "for-each-ref", "--format=%(refname)", prefix)
+      // With a ref in the place of the directory, which is no ref of anyone's either.
+      const refs = git(root, "for-each-ref", "--format=%(refname)", prefix, prefix.slice(0, -1))
         .split("\n")
         .filter((name) => name !== "" && name !== keep);
       const quiet = hooksOff(root, env);

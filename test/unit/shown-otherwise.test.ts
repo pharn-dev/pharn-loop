@@ -8,7 +8,7 @@ import { sampleState, sampleStep } from "../support/sample-state.js";
 
 const run = { branch: "pharn-loop/add-mul-1a2b", base: "0".repeat(40) };
 const [id, other] = ["a".repeat(40), "b".repeat(40)];
-const NOTHING: Shown = { mismatched: [], replaced: [], parents: null, name: null, files: [] };
+const NOTHING: Shown = { mismatched: [], replaced: [], parents: null, name: null, taken: [], files: [] };
 const files = Array.from({ length: 21 }, (_, at) => `src/${at}\n.js`);
 
 test.each<[string, Partial<Shown>, string | null]>([
@@ -37,6 +37,11 @@ test.each<[string, Partial<Shown>, string | null]>([
     "another commit by the branch's name",
     { name: other },
     `git in this repository takes the name "${run.branch}" for the commit ${other}, not for the run's branch`,
+  ],
+  [
+    "refs of its id",
+    { taken: ["refs/tags/abcd", "refs/heads/abcd"] },
+    "refs in this repository have a name that git takes for the id of the run's commit: refs/tags/abcd, refs/heads/abcd",
   ],
   [
     "other files",

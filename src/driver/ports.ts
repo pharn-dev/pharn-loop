@@ -78,7 +78,7 @@ export interface ShownRequest {
   commit: string;
   /** A copy that `copyTrees` made of the three commits. */
   objects: string;
-  /** What `replacedObjects` gave before the first agent turn: these replace refs are the person's. */
+  /** What `replacedObjects` gave before the first agent turn: these replace refs count as the person's. */
   replaced: Record<string, string>;
 }
 
@@ -98,6 +98,8 @@ export interface Shown {
   parents: string | null;
   /** The commit the branch's name leads to, when it does not lead to the branch; null when it does. */
   name: string | null;
+  /** The refs that git takes the commit's id for, or a short form of it: a push of the id sends what they lead to. */
+  taken: string[];
   /** The changed files whose mode, id or content is another. */
   files: string[];
 }
@@ -405,10 +407,10 @@ export interface Ports {
    */
   otherGitDir: () => string | null;
   /**
-   * The objects of the commit `base` that a replace ref in the repository stands in for, each with the one git shows.
-   * Throws when git cannot read them.
+   * The objects of the commit `base` that a replace ref in the repository stands in for, each with the one git shows, or
+   * the id of zeros when git shows none. Rejects when git cannot read them.
    */
-  replacedObjects: (request: { base: string }) => Record<string, string>;
+  replacedObjects: (request: { base: string }) => Promise<Record<string, string>>;
   /** HEAD of the work tree at `root`. Throws when it cannot be read. */
   head: (root: string) => string;
   /**
