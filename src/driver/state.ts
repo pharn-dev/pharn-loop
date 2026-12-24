@@ -97,8 +97,7 @@ export interface TestCounts {
  * because the code under test does not exist yet, and the test turn's commit, which the second check runs against.
  */
 export type TestFirstResult =
-  | { kind: "off"; why: TestFirstOff }
-  | { kind: "red"; assertion: number; missing: number; commit: string };
+  { kind: "off"; why: TestFirstOff } | { kind: "red"; assertion: number; missing: number; commit: string };
 
 /** The run's test-first: its mode, read from the base, the test command the entry round found, and how it ended. */
 export interface TestFirst {

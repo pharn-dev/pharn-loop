@@ -83,9 +83,7 @@ export interface Refused {
  * what is there does not count. `impossible` says why no acceptance can be recorded here.
  */
 export type Acceptance =
-  | { kind: "recorded"; at: string }
-  | { kind: "none"; why: string | null }
-  | { kind: "impossible"; why: string };
+  { kind: "recorded"; at: string } | { kind: "none"; why: string | null } | { kind: "impossible"; why: string };
 
 /** The home directory the operating system names for this account, or null. HOME is not read. */
 export function accountHome(): string | null {
