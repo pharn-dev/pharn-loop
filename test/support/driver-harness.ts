@@ -93,7 +93,7 @@ export async function runCli(
   at: string | FixtureRepo,
   env: NodeJS.ProcessEnv = typeof at === "string" ? isolatedGitEnv() : at.env,
   pharnGuard: readonly [string, ...string[]] = GREEN_PHARN_GUARD,
-  stdin: string | Uint8Array = "",
+  stdin: string | Uint8Array | AsyncIterable<Uint8Array> = "",
 ): Promise<CliResult> {
   const cwd = typeof at === "string" ? at : at.dir;
   let stdout = "";
@@ -107,7 +107,13 @@ export async function runCli(
     },
   };
   const home = typeof at === "string" ? NO_HOME : at.home;
-  const context: Context = { cwd, env, pharnGuard, home, stdin: Readable.from([Buffer.from(stdin)]) };
+  const context: Context = {
+    cwd,
+    env,
+    pharnGuard,
+    home,
+    stdin: typeof stdin === "string" || stdin instanceof Uint8Array ? Readable.from([Buffer.from(stdin)]) : stdin,
+  };
   const hasCoverage = argv.some((arg) => arg === "--coverage" || arg.startsWith("--coverage="));
   const args = argv[0] === "run" && !hasCoverage ? [...argv, "--coverage", TEST_COVERAGE] : argv;
   const code = await main(args, io, context);

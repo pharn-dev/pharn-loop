@@ -1789,7 +1789,7 @@
     ([measured](../measurements/object-copy.md)). It writes about the packed size of the trees to
     the temporary directory and removes it after the read. pharn-loop killed while it makes or reads
     a copy leaves it in the temporary directory, named `pharn-loop-objects-` and six characters for a
-    round's copy or a comparison's, or inside the check's `pharn-loop-git-` directory, about as large as the packed
+    round's copy, a comparison's or `run`'s own of the base (none is there while `run -` waits for its task), or inside the check's `pharn-loop-git-` directory, about as large as the packed
     trees, 420 MB for the generated tree of 1 GB; nothing removes it later. A copy that takes longer than 10 minutes,
     the check's own limit, is killed: the run stops `terminal (git-error)` before the round, or the
     check is not judged.

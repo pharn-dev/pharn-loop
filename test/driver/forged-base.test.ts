@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { CONFIG_PATH } from "../../src/config.js";
 import { driverRepo, runCli, WRITES_COVERAGE, WRITES_FEATURE } from "../support/driver-harness.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
@@ -78,6 +78,21 @@ test.each<[string, string, (repo: FixtureRepo, id: string) => void]>([
   const ran = await runCli(ARGV, repo);
   expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
   expect(ran.stderr).toMatch(/^pharn-loop: .*; when an object of the base is lost or damaged, .* new clone/);
+});
+
+test("no copy of the base is there while `run -` waits for the task, for Ctrl-C to leave behind", async () => {
+  const repo = newRepo();
+  const temporary = ownTemporary(repo);
+  let whileWaiting: string[] | undefined;
+  const stdin = {
+    async *[Symbol.asyncIterator]() {
+      whileWaiting = readdirSync(temporary);
+      yield Buffer.from("\n");
+    },
+  };
+  expect((await runCli(["run", "-", ...ARGV.slice(2)], repo, undefined, undefined, stdin)).code).toBe(EXIT_USAGE);
+  expect(whileWaiting).toEqual([]);
+  expect(readdirSync(temporary)).toEqual([]);
 });
 
 test.each<[string, (repo: FixtureRepo, dir: string) => void]>([

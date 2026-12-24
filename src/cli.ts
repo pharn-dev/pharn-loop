@@ -541,13 +541,15 @@ async function run(
   const commonDir = git.commonDir(root);
   const trees = await baseTrees(git, context.env, root, commonDir, base);
   if ("refusal" in trees) return refuse(io, trees.refusal);
+  const from = { git, root, commonDir, base, trees };
   try {
-    return await runFrom({ git, root, commonDir, base, trees }, source.source, cli, acceptHost, io, context);
+    return await runFrom(from, source.source, cli, acceptHost, io, context);
   } catch (error) {
     if (!(error instanceof NotItsIdError || error instanceof UnreadableObjectError)) throw error;
     return refuse(io, `cannot start from the base ${base}: ${escapeControlCharacters(baseProblem(error))}`);
   } finally {
-    trees.remove();
+    // The copy there is now: `runFrom` makes another once it has waited for the task.
+    from.trees.remove();
   }
 }
 
@@ -620,14 +622,15 @@ interface RunBase {
 
 /** The rest of `run`: reads the base from its copy, makes the run and drives it. `run` removes the copy at the latest. */
 async function runFrom(
-  { git, root, commonDir, base, trees }: RunBase,
+  from: RunBase,
   source: TaskSource,
   cli: RunValues,
   acceptHost: boolean,
   io: Io,
   context: Context,
 ): Promise<number> {
-  const { objects } = trees;
+  const { git, root, commonDir, base } = from;
+  const { objects } = from.trees;
   // The configuration is read from the base commit, as the gate commands from package.json: a run cannot change it.
   const text = git.showFile(root, base, CONFIG_PATH, objects);
   let file: RunValues = {};
@@ -715,8 +718,16 @@ async function runFrom(
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
   // on: stored in the run's state and written into prompts. No process gets it as an argument: git gets only the
   // branch name, whose slug is made from it.
+  // No copy of the base is there meanwhile: Ctrl-C would leave it behind. What is left to read comes from another.
+  const waits = source.kind === "stdin";
+  if (waits) from.trees.remove();
   const read = await readTask(source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
   if ("error" in read) return usageError(io, read.error);
+  if (waits) {
+    const trees = await baseTrees(git, context.env, root, commonDir, base);
+    if ("refusal" in trees) return refuse(io, trees.refusal);
+    from.trees = trees;
+  }
   const task = read.text;
   const criteria = criteriaOf(task);
   if (criteria.length > MAX_CRITERIA) {
@@ -741,7 +752,8 @@ async function runFrom(
   if (mismatch !== null) return refuse(io, mismatch);
   // The sandbox the gate commands run in (CORE-1352), unless the configuration at the base turned it off. One that
   // cannot start here refuses the run before anything is made for it, as a host nobody accepted does.
-  const sandbox = fileOnly.gateSandbox === false ? null : gateSandboxOf(context.env, git, root, base, path, objects);
+  const sandbox =
+    fileOnly.gateSandbox === false ? null : gateSandboxOf(context.env, git, root, base, path, from.trees.objects);
   if (sandbox !== null && "refusal" in sandbox) return refuse(io, sandbox.refusal);
   // The run's state is sealed in the account's home, outside the repository (CORE-1367): no place for the seal, no run.
   const store = storeAt(places, context, true);
@@ -759,7 +771,7 @@ async function runFrom(
     // When addWorktree throws, nothing of the run is left but what its error says is kept: the branch, and a worktree
     // git still records on it.
     try {
-      conversions = git.addWorktree(root, path, branch, base, undefined, objects);
+      conversions = git.addWorktree(root, path, branch, base, undefined, from.trees.objects);
     } catch (error) {
       stateless = true;
       return refuse(
@@ -768,7 +780,7 @@ async function runFrom(
       );
     }
     // The base is read no more: the driver makes copies of its own.
-    trees.remove();
+    from.trees.remove();
     // For what is left to do here once the driver has run agent turns: `git` is not used below.
     const later = createGit(context.env);
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GUARD_PACKAGE} ${PHARN_GUARD_VERSION}\n`);
