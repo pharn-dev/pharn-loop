@@ -17,7 +17,9 @@ test("src/git.ts starts a process in two places only, each with the arguments ar
     "const [program, ...given] = argvOf(cwd, args, call.env);\n  const result = spawnSync(program, given, {",
   );
   expect(code).toMatch(/runProcess\(\{\s+argv: argvOf\(cwd, args, env\),/);
-  expect(source.match(/^.*["']\.\/process\.js["'].*$/gm)).toEqual(['import { runProcess } from "./process.js";']);
+  expect(source.match(/^.*["']\.\/process\.js["'].*$/gm)).toEqual([
+    'import { holdSignals, runProcess, type SignalHold } from "./process.js";',
+  ]);
   // node:child_process is imported once, for spawnSync alone: nothing else of it can start a process.
   expect(source.match(/^.*["']node:child_process["'].*$/gm)).toEqual([
     'import { type SpawnSyncReturns, spawnSync } from "node:child_process";',

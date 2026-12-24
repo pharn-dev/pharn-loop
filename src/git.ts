@@ -59,7 +59,7 @@ import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
-import { runProcess } from "./process.js";
+import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
 import { shown } from "./text.js";
@@ -858,7 +858,12 @@ const SAID_BYTES = 64 * 1024;
 async function runGit(
   cwd: string,
   { args, input, read }: StagingCall,
-  { env, deadline, limitMs }: { env: NodeJS.ProcessEnv; deadline: number; limitMs: number },
+  {
+    env,
+    deadline,
+    limitMs,
+    signals,
+  }: { env: NodeJS.ProcessEnv; deadline: number; limitMs: number; signals: SignalHold },
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-git-"));
   const fds: number[] = [];
@@ -887,6 +892,7 @@ async function runGit(
       // Not recorded: a driver killed with SIGKILL leaves this git to the person.
       onStart: () => {},
       ownGroup: true,
+      signals,
       timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
     });
     if (ended.timedOut) {
@@ -3380,13 +3386,19 @@ export function createGit(
       // reads a file or writes the index may start one. So each of them goes through runGit, all under one limit: what a
       // filter leaves running is killed before the round, as what the turn itself left is (CORE-1379, CORE-1546).
       const deadline = performance.now() + limitMs;
+      // Between two of them too, a signal stops the driver.
+      const signals = holdSignals();
       const run = (call: StagingCall, from = quiet): Promise<void> =>
-        runGit(cwd, call, { env: from, deadline, limitMs });
-      const settled = await stageTurn(cwd, before, quiet, run);
-      const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
-      if (!settled && configRecords(programListing(cwd, quiet)).some(leftOff)) await settleIndex(cwd, run);
-      // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit already.
-      await run({ args: ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message] });
+        runGit(cwd, call, { env: from, deadline, limitMs, signals });
+      try {
+        const settled = await stageTurn(cwd, before, quiet, run);
+        const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
+        if (!settled && configRecords(programListing(cwd, quiet)).some(leftOff)) await settleIndex(cwd, run);
+        // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit.
+        await run({ args: ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message] });
+      } finally {
+        await signals.release();
+      }
     },
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);

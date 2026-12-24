@@ -101,3 +101,18 @@ test("a group nothing is left in is no error", async () => {
   git.emit("close");
   expect(await ended).toMatchObject({ exitCode: 0, timedOut: false });
 });
+
+// Node takes a signal when it arrives and calls its listeners on a later turn of the event loop: `emit` is that call.
+test("a signal that arrives as a process ends, and that Node hands on after it, stops the driver", async () => {
+  const kill = standIn(null);
+  const { git, ended } = startGit(4321);
+  git.emit("exit", 0, null);
+  git.emit("close");
+  process.emit("SIGTERM", "SIGTERM");
+  expect(kill.mock.calls).toEqual([
+    [-4321, "SIGKILL"],
+    [process.pid, "SIGTERM"],
+  ]);
+  await ended;
+  expect(process.listenerCount("SIGTERM")).toBe(0);
+});

@@ -661,8 +661,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       step.kind === "test" && exitCode === 0 && !timedOut && result.untestable === true && leftAsWas(ports, state);
     const notCommitted = promptPath === null || asked || untestable ? null : await commitTurn(ports, state, step);
     const committed = notCommitted === null;
-    // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit to
-    // the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
+    // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit
+    // to the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
     const workTree = committed ? readWorkTreeAfter(ports, state, step) : null;
     // What the step left is compared with the base, but for a check, which reads only, a command that did not start,
     // which changed nothing, and an agent turn that asked or was not committed: what it changed of the gate's definition

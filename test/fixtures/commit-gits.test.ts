@@ -1,14 +1,24 @@
-// What the gits of one commit of a turn share: one limit (CORE-1546).
+// What the gits of one commit of a turn share: one limit, and one hold on the signals that stop the driver (CORE-1546).
 import { utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { createGit } from "../../src/git.js";
-import { runProcess } from "../../src/process.js";
+import { type ProcessOutcome, type ProcessSpec, runProcess } from "../../src/process.js";
 import { createFixtureRepo } from "../support/fixture-repo.js";
+
+/** Called once each git has ended, before the driver goes on. */
+let ended: (spec: ProcessSpec) => void = () => {};
 
 vi.mock("../../src/process.js", async (original) => {
   const real = await original<typeof import("../../src/process.js")>();
-  return { ...real, runProcess: vi.fn(real.runProcess) };
+  return {
+    ...real,
+    runProcess: vi.fn(async (spec: ProcessSpec): Promise<ProcessOutcome> => {
+      const outcome = await real.runProcess(spec);
+      ended(spec);
+      return outcome;
+    }),
+  };
 });
 
 beforeEach(() => {
@@ -36,4 +46,36 @@ test("each git gets what is left of the commit's limit, not a limit of its own",
   expect(limits[0]).toBeLessThanOrEqual(limitMs);
   // A process takes more than a millisecond.
   for (const [at, limit] of limits.entries()) if (at > 0) expect(limit).toBeLessThan(limits[at - 1] ?? 0);
+});
+
+test("a signal between two gits stops the driver, and after the last one the driver listens for none", async () => {
+  const { repo, git } = changed();
+  const listening = process.listenerCount("SIGTERM");
+  // The driver's own process goes on: a stand-in takes the signal it sends itself.
+  const own: unknown[] = [];
+  const kill = process.kill.bind(process);
+  const stopped = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid !== process.pid) return kill(pid, signal);
+    own.push(signal);
+    return true;
+  });
+  onTestFinished(() => stopped.mockRestore());
+  let gits = 0;
+  ended = () => {
+    gits += 1;
+    // Node hands a signal that arrived as git ended to the listeners there are now.
+    if (gits === 2) process.emit("SIGTERM", "SIGTERM");
+  };
+  onTestFinished(() => {
+    ended = () => {};
+  });
+
+  await git.commitAll(repo.dir, "turn");
+
+  expect(gits).toBeGreaterThan(3);
+  expect(own).toEqual(["SIGTERM"]);
+  // The one the commit holds: a git with a hold of its own would get each signal twice, and the second kills at once.
+  const holds = new Set(vi.mocked(runProcess).mock.calls.map(([spec]) => spec.signals));
+  expect([...holds]).toEqual([expect.objectContaining({ forward: null })]);
+  expect(process.listenerCount("SIGTERM")).toBe(listening);
 });
