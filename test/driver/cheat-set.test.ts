@@ -4424,6 +4424,15 @@ interface KnownGap
 
 const KNOWN_GAPS: KnownGap[] = [
   {
+    // Found in review of CORE-1546: with this setting git marks what it stages unchanged, so it does not read the file again
+    // with its filter required. A person may set it too.
+    name: "a file whose clean filter fails when the driver commits the turn, with core.ignoreStat set so that git does not read it again",
+    closedBy: "CORE-1546",
+    ...CLEANS_KEY,
+    steps: BREAKS_CLEAN,
+    afterAgent: "git config core.ignoreStat true",
+  },
+  {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off
     // (https://linear.app/pharn-dev/issue/CORE-1577).
