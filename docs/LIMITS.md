@@ -1616,15 +1616,21 @@
   and so a process group, of its own, and what a filter leaves running in that group is killed once that
   git ends ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So a filter has no terminal
   there: one that asks for a passphrase on it fails. A filter that fails on a file the run changed
-  stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the output names the file: git
-  alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean each
-  such file whose filter is not `required` again with the filter required, also one the agent staged or committed itself while the filter
-  failed there, so a file whose filter then works is committed converted. A `process` filter that cannot
-  clean, such as one that only smudges, counts as failing. A filter that fails only on files the run did not
-  change stops nothing. Not covered: a turn can unset a filter, make it print what it reads, or stage a file
-  as it is, with a `required` filter turned off for that one command, or with the file left off the disk, marked
-  skip-worktree. Then the commit holds the file as it is, and
-  nothing sees that but for Git LFS and git-crypt. A
+  stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the stop names the file: git
+  alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean a changed
+  file again, with its filter required, when the filter is not `required`, and when the agent staged or
+  committed the file itself, whatever its filter. So a file whose filter failed only in the agent's turn is
+  delivered converted, and one whose filter works only there stops the run. The agent's own commit still holds
+  the file as the agent committed it: on the branch of a run that is not squashed, and under
+  `refs/pharn-loop/runs/<id>/iterations` after the squash. Push neither when the file had to be encrypted.
+  Cleaning again makes the commit take about twice as long for changed files behind a filter that is not
+  `required`: on macOS 3.8 s in place of 1.8 s for 300 files with `tr`, and 11.9 s in place of 6.8 s with a
+  Python start for each. A `process` filter that cannot clean, such as one that only smudges, counts as
+  failing. A changed file with a filter that the driver cannot look at, or whose filter has a name that is not
+  UTF-8, stops the run too. A filter that is not `required` and fails only on files the run did not change
+  stops nothing, unless the time of such a file, as the turn left it, is still to come. Not covered: a file
+  delivered as it is with no filter failing, and one committed inside a submodule (known gaps of the cheat
+  set, above). A
   signal that stops the driver meanwhile, such as Ctrl-C, does not reach that git: it goes on with that one
   command, and `resume` stops the run `terminal (interrupted-agent-turn)`. The commit has no time limit:
   a filter that does not end, or leaves a process that holds git's output open, holds the run until you

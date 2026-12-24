@@ -143,10 +143,19 @@ All notable changes to pharn-loop are recorded here. The format follows
 - A file whose clean filter fails when the driver commits a turn no longer reaches a green run as it is on disk
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). git goes on after a filter that fails, unless
   `filter.<name>.required` is `true`, so a file meant to be encrypted or stripped was delivered raw. The driver now has
-  git clean each file the run changed again with its filter required: one that fails, is not installed or asks on a
-  terminal stops the run `terminal (git-error)`, and the output names the file. So a project with a broken filter that is
-  not `required` stops once a turn changes a file it covers, and goes on while none does. A file the agent staged or
-  committed itself while such a filter failed is cleaned again too.
+  git clean such a file again with its filter required: one that fails, is not installed or asks on a terminal stops the
+  run `terminal (git-error)`, and the output and `status` name the file. So does a `process` filter that only smudges,
+  when a turn changes a file it covers. A project with a broken filter that is not `required` stops once a turn changes a
+  file it covers, and goes on while none does. A file the agent staged or committed itself is cleaned again whatever its
+  filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
+  is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. The
+  commit takes about twice as long for changed files behind a filter that is not `required`: 3.8 s in place of 1.8 s for 300
+  files with `tr`, on macOS. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
+  staged file it leaves off the disk, and a file it commits inside a submodule
+  ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- The stop of a turn that the driver cannot commit now says why, in `status` too, such as
+  `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
+  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
 - A process that a filter leaves running when the driver commits a turn no longer reaches the gate
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). git runs the filters of its configuration at that
   commit, one the turn set or whose script it changed included, after the turn's own processes are killed. A
