@@ -4586,6 +4586,19 @@ const KNOWN_GAPS: KnownGap[] = [
       "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
   },
   {
+    // Found while planning CORE-1532: `run` holds the base against the filters git's configuration has when it starts, and
+    // the setup command adds one after that. The driver's commit of the turn then cleans the base's notebook, so the
+    // rule that a turn which leaves no change is red does not see that this one did nothing. git reads a file
+    // again only when its stat changed or is as new as the index: the turn gives the notebook another time, so that the run
+    // ends the same whichever second it was checked out in.
+    name: "a turn that does nothing, when the setup command installs a clean filter that changes a file of the base",
+    closedBy: "a follow-up of CORE-1532",
+    base: { ...BASE, ".gitattributes": "*.ipynb filter=strip\n", "nb.ipynb": "code\noutput\n" },
+    setup: "git config filter.strip.clean 'sed /output/d'",
+    steps: [],
+    afterAgent: "touch -t 202001010000 nb.ipynb",
+  },
+  {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off
     // (https://linear.app/pharn-dev/issue/CORE-1577).
