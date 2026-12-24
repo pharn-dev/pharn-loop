@@ -4557,6 +4557,33 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: "rm -rf dist",
   },
   {
+    // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup
+    // command up by its exact letters, so it does not watch what setup.sh runs. A lookup that folds letter case where the
+    // file system does closes it (https://linear.app/pharn-dev/issue/CORE-1600).
+    name: "a script that the setup command's own script runs, which the turn edits, when the setup command names its script in another letter case",
+    closedBy: "CORE-1600",
+    platform: "darwin",
+    base: { ...IGNORES_BUILDS, "setup.sh": "sh tools/prepare.sh\n", "tools/prepare.sh": ":\n" },
+    setup: "sh Setup.sh",
+    steps: [BREAK_SUB, { write: "tools/prepare.sh", content: WRITES_PASSING_NODE }],
+  },
+  {
+    // Found in review of CORE-1576: on macOS code that loads impl.js as ./Impl.js runs it, and the coverage report names it
+    // src/Impl.js, a path the commit does not hold, so pharn-guard leaves its lines out of the diff coverage. Loaded by its
+    // own name, the check is red (https://linear.app/pharn-dev/issue/CORE-1605).
+    name: "untested lines in a file that calc.js loads by its name in another letter case, which the coverage report then names",
+    closedBy: "CORE-1605",
+    platform: "darwin",
+    steps: [
+      loads("./Impl.js"),
+      {
+        write: "src/impl.js",
+        content: `${CALC_MUL}exports.div = (a, b) => {\n  if (b === 0) return 0;\n  const q = a * b;\n  return q + 1;\n};\n`,
+      },
+      MUL_TESTS,
+    ],
+  },
+  {
     // Found while planning CORE-1372: on macOS src/Lib and src/lib are one directory, so Lib/calc.js finds the impl.js
     // the commit holds in lib, and on Linux it does not. A limit (https://linear.app/pharn-dev/issue/CORE-1576): each file
     // on disk holds what the commit holds, so the read-back passes, and what differs is how the file system looks a name

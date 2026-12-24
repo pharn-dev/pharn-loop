@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but seventeen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -604,6 +604,16 @@
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there. `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
+  - **A script that the setup command's own script runs, when the setup command names its script in another
+    letter case**, on macOS. `sh Setup.sh` runs the base's `setup.sh` there, but the run looks the name up by
+    its exact letters, so it does not compare what `setup.sh` runs with the base. A turn that edits such a
+    script can put a `node` that runs no test in `node_modules/.bin`. The base has to name the file that way
+    already. Until it is closed, write the names in the setup command and its scripts as git lists them
+    ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
+  - **Untested lines in a file that the code loads by its name in another letter case**, on macOS. The turn adds
+    lines no test runs to `impl.js` and loads it as `./Impl.js`. The coverage report then names `Impl.js`, which
+    the commit does not hold, and pharn-guard 0.16.0 leaves those lines out of the diff coverage, so the
+    threshold does not count them ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)).
   - **Code that works only where the file system does not tell letter case apart**, as macOS's does not by
     default. The turn commits `Lib/calc.js`, which loads `./impl.js`, and `lib/impl.js`: on macOS the two
     directories are one and the gate passes, and on Linux the module is not found. This is a limit, and no
