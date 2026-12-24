@@ -26,7 +26,7 @@
 | Where a run executes (`local`, `ci`, `hosted`) and whether it is unattended, fixed at entry and shown by `status` | built ([test](./test/driver/place.test.ts)) |
 | A run on a developer's host starts only with `--accept-host-execution` or a recorded acceptance | built ([test](./test/driver/place.test.ts)) |
 | A person accepts host execution once per repository: `pharn-loop host accept`, `revoke` and `status` | built ([test](./test/driver/host-acceptance.test.ts)) |
-| git 2.36.0 or later: `run` and `host` refuse an older or unreadable one on the `PATH`, and `resume`, `answer` and `clean` one the run started with (`clean` when the `PATH` has no newer one), before they change anything | built ([test](./test/driver/worktree.test.ts), [`host`'s](./test/driver/host-acceptance.test.ts), [measurement](./measurements/git-minimum.md)) |
+| git 2.36.0 or later: `run` refuses an older or unreadable one on the `PATH`, and `resume`, `answer` and `clean` one the run started with (`clean` when the `PATH` has no newer one), before they change anything | built ([test](./test/driver/worktree.test.ts), [`host` needs none](./test/driver/host-acceptance.test.ts), [measurement](./measurements/git-minimum.md)) |
 
 ## Agents
 

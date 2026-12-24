@@ -249,11 +249,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   missing or does not match, and change nothing. `run` refuses to start when it cannot make that
   directory, or when it would be inside the repository. A command that runs as your user in no
   sandbox, as a gate command does, can still rewrite both ([`docs/LIMITS.md`](./docs/LIMITS.md)).
-- `pharn-loop host` refuses a git older than 2.36.0, or one it cannot find or whose version it cannot
-  read, before it asks git anything, as `run` does
-  ([CORE-1391](https://linear.app/pharn-dev/issue/CORE-1391)). `accept`, `revoke` and `status` change
-  nothing then. On such a git, `host` listed the repository's worktrees in a form that cuts a path
-  short at a newline.
+- `pharn-loop host` no longer needs a git newer than 2.35
+  ([CORE-1391](https://linear.app/pharn-dev/issue/CORE-1391)). On such a git, it listed the repository's
+  worktrees in a form that cuts a path short at a newline. It reads them from the repository's files now,
+  with no git (CORE-1536, below).
 - An object an agent turn or a gate command writes to the repository under another object's id can
   no longer end a run green ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). git reads
   an object by the id it is stored under and does not hash it, so a turn could store the test file it
@@ -326,7 +325,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   updates it, goes on. A run started with no `PATH` keeps no git, and goes on only in a process with
   no `PATH`. `clean` squashes a green run that is not squashed with the run's git as well, and when
   that git can no longer judge the run, keeps its iterations, not squashed, under the run's ref and
-  on its branch. `run`, `host` and `init` refuse
+  on its branch. `run` refuses
   to start when only a relative or an empty entry leads to a git. A clean or smudge filter the
   driver's git starts is no longer looked up through such an entry: without its program, a clean
   filter over a file the run changed stops the run
@@ -341,6 +340,24 @@ All notable changes to pharn-loop are recorded here. The format follows
   git the run started with, `clean` and `status` too. So an old git on the `PATH`, or none, no longer
   stops them; `resume` and `answer` still refuse a run whose own git is older than 2.36.0. `clean` and
   `status` use the git of the `PATH` only for a run whose own git cannot be used any more.
+- `run`, `clean` and `status` no longer start a `git` that is in the repository, and `host` and `init`
+  start none ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)): a `git` an agent turn put in
+  the checkout's `node_modules/.bin`, which `npx` puts first, could judge the next run, or name itself
+  in the state of a run that waits for answers, and hide a deleted failing test. pharn-loop names the
+  git it passes over on standard error and uses the next one of the `PATH`; when there is none, `run`
+  refuses. A git you keep in the project, as flox or pixi install it, is passed over too, and so is one
+  of a repository around the project, such as a superproject, or Homebrew's own git when you work in a
+  tap under `/opt/homebrew`: install the one to use outside them. The whole entry of the `PATH` is left out
+  for the run's git and pharn-guard, so they find no other program in it either, such as a clean filter's or
+  `python3`: a run that changes a file such a filter covers then stops. That goes for the tools of a superproject
+  and for all of `/opt/homebrew/bin` in a tap too, and the line on standard error says it. A repository that your
+  home directory is in does not count. A `GIT_EXEC_PATH` in the repository is not passed on. A run whose state names a
+  git in the repository no longer runs it: `resume` and `answer` refuse it, and `status` and `clean` use
+  the git of the `PATH`. When only a checkout above the current directory holds that git, the refusal says
+  how to go on with the run from elsewhere. A program other than git planted there, such as a `node` that `npx` starts
+  pharn-loop with, is not covered ([`docs/LIMITS.md`](./docs/LIMITS.md)). `init` now writes at the root
+  the repository's files give: with `core.worktree` set, beside `.git` and not in the directory it
+  names.
 - The driver no longer starts the `ps` that the `PATH` leads to
   ([CORE-1358](https://linear.app/pharn-dev/issue/CORE-1358)). Where `/proc` has no answer, as on macOS,
   it reads which processes run, and when each started, from `/bin/ps`. A `ps` that an agent turn or a
