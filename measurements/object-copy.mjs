@@ -523,9 +523,15 @@ async function entry(repo, setup) {
           own.filesOf(root, base);
           copy = await copyRepositoryObjects(env, join(root, ".git"), [base], [], undefined, false);
         }
-        if (setup !== undefined) setupReach(setup, null, setupBaseOf(own, root, base, copy?.objects));
-        own.addWorktree(root, path, `entry/${kind}-${at}`, base, undefined, copy?.objects);
-        copy?.remove();
+        try {
+          if (setup !== undefined) {
+            const manifest = own.showFile(root, base, "package.json", copy?.objects);
+            setupReach(setup, manifest, setupBaseOf(own, root, base, copy?.objects));
+          }
+          own.addWorktree(root, path, `entry/${kind}-${at}`, base, undefined, copy?.objects);
+        } finally {
+          copy?.remove();
+        }
         times.push((performance.now() - start) / 1000);
         git(root, "worktree", "remove", "--force", path);
       }

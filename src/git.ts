@@ -3037,15 +3037,23 @@ export function createGit(
   /**
    * True when `file` of the worktree at `path`, just checked out at `commit`, is not what git writes there, with the
    * worktree's own settings, from the content `commit` holds in the copy that `reads` names: no setting converted it, and
-   * the checkout read another object under its id. False too when git cannot write it.
+   * the checkout read another object under its id. False too when git cannot write it, and for a file with a `filter`
+   * attribute: a filter need not write the same twice, so nothing follows from its output, and it is not run again here.
    */
   const isFromAnother = (path: string, commit: string, file: string, reads: NodeJS.ProcessEnv): boolean => {
     const args = [...AS_STORED, ...CLONE_LINE_ENDS, "cat-file", "--filters", `${commit}:${file}`];
+    const call = { env: reads, timeout: BASE_READ_TIMEOUT_MS };
     const sha = (): Hash => createHash("sha256");
     const onDisk = hashFileAt(within(path, pathBytes(file)), sha);
     let written: ReturnType<typeof hashOpenFile> = null;
+    let filtered = false;
     try {
-      eachOutput(path, args, { env: reads }, (fd) => {
+      const attributes = ["check-attr", "-z", "--stdin", "filter"];
+      eachAttribute(path, attributes, { ...call, input: records([pathBytes(file)]) }, (_, value) => {
+        filtered = !NO_FILTER.has(value.toString("latin1"));
+      });
+      if (filtered) return false;
+      eachOutput(path, args, call, (fd) => {
         written = hashOpenFile(fd, sha);
       });
     } catch {

@@ -1,7 +1,7 @@
 // What `run` reads of a base when a turn of an earlier run stored another object under the id of one of the base's
 // (CORE-1535): the checkout is held against a copy of the base's trees, and what the setup command reaches is read from it.
 import { execFileSync } from "node:child_process";
-import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -123,6 +123,16 @@ describe("addWorktree with a copy of the base's trees", () => {
     const repo = newRepo();
     oldTree(repo, ["040000", "100664"]);
     expect(add(repo, await treesOf(repo)).files).toEqual({});
+  });
+
+  test("says to commit an attribute for a file a filter wrote, which it runs once and whose output may change", async () => {
+    const repo = newRepo({ ...FILES, "a.txt": "one\n" });
+    const runs = join(repo.stateHome, "runs");
+    repo.git("config", "filter.x.smudge", `cat; echo run >> "${runs}"; wc -l < "${runs}"`);
+    writeFileSync(join(repo.dir, ".git/info/attributes"), "a.txt filter=x\n");
+    const objects = await treesOf(repo);
+    expect(() => add(repo, objects)).toThrow(/"a\.txt".*: commit it there, such as/);
+    expect(readFileSync(runs, "utf8")).toBe("run\n");
   });
 
   test("says that git read another object, not to commit an attribute, for a file only the worktree's git reads so", async () => {
