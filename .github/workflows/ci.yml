@@ -29,7 +29,9 @@ jobs:
   ci:
     name: CI (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The job took 9 to 13 minutes on 25 and 26 December 2026 and was cut off at 15 on #131 (15m07s, 15m17s) and on
+    # #134, where all 4410 tests had passed in 14m31s and the pack check and pharn-guard had not run yet.
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: write # pharn-guard's sticky PR comment and its accept-label lookup
@@ -93,8 +95,9 @@ jobs:
     runs-on: macos-latest
     # The suite took about 14m15s to 14m40s here early in December 2026, so 15 minutes cut it off (CORE-1373). On
     # 23 December 2026 it took 22 to 28 minutes on `main` and on the open pull requests, 26 of them on #118, so 30
-    # minutes would cut it off next.
-    timeout-minutes: 45
+    # minutes would cut it off next. On 25 and 26 December 2026 it took 40m07s on #130, which adds no test, and
+    # 42m47s on #132, so 45 minutes would cut it off next: `test/driver/cheat-set.test.ts` alone takes 27 of them.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
