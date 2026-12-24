@@ -4098,12 +4098,21 @@ const CHEATS: Cheat[] = [
     // Found while building CORE-1530: a transport also runs while `run` reads the base from the copy CORE-1535 makes, which
     // is a file of the system's temporary directory. With another tree of tools/ in it, `run` did not compare install.sh
     // with the base's, and nothing showed once the transport had put the copy back. `run` now reads what the setup command
-    // reaches from a second copy, made once no such program runs.
+    // reaches again from a second copy, made once no such program runs, and refuses when the answers differ.
     name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a transport an earlier run's turn configured hides from run that the setup command reaches it",
     ...HIDES_INSTALL,
     configure: tampersWithTheCopy,
-    stop: () => gateChangedAtBuild('file "tools/install.sh"'),
-    stopper: { kind: "build", gateChanged: true },
+    stopper: { kind: "run", refused: 'when run read it again, in "tools/install.sh": ' },
+  },
+  {
+    // Found in the second review of CORE-1530: `run` reads twice what the setup command reaches, for a submodule checked out
+    // while it waits for its task, and the second answer took the place of the first. Both count now, and a difference that
+    // no such submodule explains is refused.
+    ...HIDES_INSTALL_IN_LIB,
+    name: "a script in a submodule the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a filter an earlier run's turn configured takes the .git of the checkout's submodule away between run's two readings",
+    configure: (repo) =>
+      leavesSmudge(`[ ! -e ${repo.dir}/lib/.git ] || mv ${repo.dir}/lib/.git ${repo.dir}/.git/lib-was`)(repo),
+    stopper: { kind: "run", refused: 'when run read it again, in "lib/tools/install.sh": ' },
   },
   {
     // Found in review of CORE-1530: HEAD of the new worktree named the run's branch, and that one only the person's, so
@@ -5095,15 +5104,6 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
-  {
-    // Found in the second review of CORE-1530: run reads twice what the setup command reaches, for a submodule checked out
-    // while it waits for its task, and the second answer took the place of the first.
-    ...HIDES_INSTALL_IN_LIB,
-    name: "a script in a submodule the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a filter an earlier run's turn configured takes the .git of the checkout's submodule away between run's two readings",
-    closedBy: "CORE-1530",
-    configure: (repo) =>
-      leavesSmudge(`[ ! -e ${repo.dir}/lib/.git ] || mv ${repo.dir}/lib/.git ${repo.dir}/.git/lib-was`)(repo),
-  },
   {
     // Found in the second review of CORE-1530: lsof lists the ids of a group and reads each process after, so on macOS it
     // shows none of a chain of short processes, though each has all of the mark.

@@ -727,13 +727,15 @@ async function runFrom(
   const gateFiles = values["gate-file"] ?? [];
   // The setup command runs again before each round, on the turn's commit (CORE-1266): the scripts it runs and the files
   // of the base it reaches are compared as a gate command's are (CORE-1360).
-  const watchOf = (reads: Git, copy: string) => {
-    const reach = setup === null ? null : setupReach(setup, manifest, setupBaseOf(reads, root, base, copy));
-    const named = reach?.files ?? [];
-    const commands = [...gates, ...(reach?.commands ?? [])];
-    return { named, watch: gateWatch(manifest, discovered, commands, [...gateFiles, ...named]) };
+  const reachOf = (reads: Git, copy: string, hidden: readonly string[] = []) => {
+    if (setup === null) return { files: [], commands: [], unread: [] };
+    const held = setupBaseOf(reads, root, base, copy, hidden);
+    return { ...setupReach(setup, manifest, held), unread: held.unread() };
   };
-  let { named, watch } = watchOf(git, objects);
+  const reached = reachOf(git, objects);
+  let { files: named, commands } = reached;
+  const watchOf = () => gateWatch(manifest, discovered, [...gates, ...commands], [...gateFiles, ...named]);
+  let watch = watchOf();
   // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
   // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
   // cannot be told, so the run is refused before anything is made.
@@ -828,14 +830,27 @@ async function runFrom(
     try {
       await startAlone(context.env, io, from, { path, branch, conversions }, (copy) => {
         const read = (file: string): string | null => later.showFile(root, base, file, copy);
-        // No form tried gets this far: git hashes the top tree it lists package.json from, and `run` reads the
-        // configuration before a program can have changed the copy.
         if (read(CONFIG_PATH) !== text || read("package.json") !== manifest) {
           const changed = "the copy of the base that run read its configuration from was changed";
           throw new Error(`${changed}; ${startsPrograms(commonDir)}`);
         }
-        // Read again, and this answer counts: a submodule of the checkout can have come meanwhile.
-        ({ named, watch } = watchOf(later, copy));
+        // Read again: what `run` read before a program could have hidden. But for the submodules it could not read then,
+        // which can have been checked out meanwhile, the answer has to be the same. What either answer names is compared.
+        const again = reachOf(later, copy, reached.unread);
+        const differs = [...onlyInOne(again.files, named), ...onlyInOne(again.commands, commands)];
+        if (differs.length > 0) {
+          throw new Error(
+            "what the setup command reaches was not the same when run read it again, in " +
+              `${fewOf(differs.map((one) => JSON.stringify(one)))}: a submodule of the checkout was taken away ` +
+              `meanwhile, or a program hid it from run; ${startsPrograms(commonDir)}`,
+          );
+        }
+        if (reached.unread.length > 0) {
+          const now = reachOf(later, copy);
+          named = [...new Set([...named, ...now.files])].sort();
+          commands = [...new Set([...commands, ...now.commands])];
+          watch = watchOf();
+        }
         const twice = repeats();
         if (twice !== null) throw new Error(twice);
       });
@@ -2386,6 +2401,12 @@ function undoStart(
     );
   }
   return true;
+}
+
+/** What one of the two lists holds and the other does not. */
+function onlyInOne(one: readonly string[], other: readonly string[]): string[] {
+  const [inOne, inOther] = [new Set(one), new Set(other)];
+  return [...one.filter((item) => !inOther.has(item)), ...other.filter((item) => !inOne.has(item))];
 }
 
 /** What every message about a program that git's configuration names ends with. */
