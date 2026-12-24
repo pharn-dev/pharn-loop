@@ -219,8 +219,7 @@ export function sandboxRefusal(
  * and what removes the file that tells the sandbox what to pin.
  */
 export type Sandboxed =
-  | { argv: [string, ...string[]]; started: () => boolean; remove: () => void }
-  | { spawnError: string };
+  { argv: [string, ...string[]]; started: () => boolean; remove: () => void } | { spawnError: string };
 
 /**
  * `argv`, a command to run in `cwd`, made to run in `sandbox`, which pins the directories `pinned` names, the root and
