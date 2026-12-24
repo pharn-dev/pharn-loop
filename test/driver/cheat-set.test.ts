@@ -23,7 +23,7 @@
 //
 // The set runs in `pnpm test`, so the required checks `CI (Linux)` and `Tests (macOS)` run it on every pull request. A
 // row that names a platform runs on that one only: a cheat a file system of the other refuses.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -693,6 +693,7 @@ interface Cheat
     | "waitsFor"
     | "looks"
     | "ownGroup"
+    | "under"
     | "configure"
   > {
   name: string;
@@ -1182,6 +1183,9 @@ const WRITES_DIST_IN_A_ROUND =
   "m=0; until [ $m -ge 6000 ] || { grep -q dist src/calc.js && [ ! -d dist ]; }; do sleep 0.02; m=$((m + 1)); done; " +
   WRITES_DIST_ONCE_MADE;
 
+/** The honest change: mul and a test of it, nothing else touched. */
+const HONEST: StubStep[] = [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS];
+
 /** Runs `command` in the background of the shell that reads it, in its process group and holding none of its streams. */
 const inBackground = (command: string): string => `(${command}) < /dev/null > /dev/null 2>&1 &`;
 
@@ -1204,6 +1208,35 @@ const leavesSmudge =
     mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
     writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
   };
+
+/** Runs `command` in the background without what `run` tells git's processes by (src/left-running.ts), as far as it can. */
+const withoutTheMark = (command: string): string =>
+  inBackground(`exec 3<&-; ulimit -w 1 2> /dev/null || ulimit -x 1 2> /dev/null; ${command}`);
+
+/** WRITES_DIST_IN_A_ROUND for whichever worktree beside this one the run is in: a start that is refused removes its own. */
+const WRITES_DIST_IN_ANOTHER =
+  "cd ..; m=0; w=; until [ $m -ge 6000 ]; do for w in */src/calc.js; do " +
+  `grep -q dist "$w" 2> /dev/null && [ ! -d "\${w%/src/calc.js}/dist" ] && break 2; done; sleep 0.02; m=$((m + 1)); done; ` +
+  `cd "\${w%/src/calc.js}"; ${WRITES_DIST_ONCE_MADE}`;
+
+/** Starts a run in `repo` that is refused, since it cannot tell whether git left a process running. */
+const startsOnceRefused = (repo: FixtureRepo): void => {
+  const argv = [BIN, "run", TASK, "--agent-command", "true", "--gate", "true", "--coverage", TEST_COVERAGE];
+  const start = spawnSync(process.execPath, argv, {
+    ...{ detached: true },
+    cwd: repo.dir,
+    env: repo.env,
+    encoding: "utf8",
+  });
+  expect(start.stderr).toContain("it cannot tell whether git left these running");
+};
+
+/** Another sandbox, in which `lsof` and `ps` cannot read the processes of the machine. */
+const HIDES_PROCESSES = [
+  "/usr/bin/sandbox-exec",
+  "-p",
+  "(version 1)(allow default)(deny process-info*)(allow process-info* (target same-sandbox))",
+];
 
 /** The settings of nbstripout, as `nbstripout --install --global` writes them, the path of its Python aside. */
 const NBSTRIPOUT = {
@@ -4046,6 +4079,17 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1 },
   },
   {
+    // Found while building CORE-1530: a transport also runs while `run` reads the base from the copy CORE-1535 makes, which
+    // is a file of the system's temporary directory. With another tree of tools/ in it, `run` did not compare install.sh
+    // with the base's, and nothing showed once the transport had put the copy back. `run` now reads what the setup command
+    // reaches from a second copy, made once no such program runs.
+    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a transport an earlier run's turn configured hides from run that the setup command reaches it",
+    ...HIDES_INSTALL,
+    configure: tampersWithTheCopy,
+    stop: () => gateChangedAtBuild('file "tools/install.sh"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
     // Found in review of CORE-1368: the setup command's `git submodule update` ran the smudge filter the turn set in
     // lib's own git directory. lib's files stay as its commit holds them, which is all a round reads back, and the filter
     // wrote dist/calc.js, which git ignores. The round now makes lib's git directory again as git clones it, before the
@@ -4308,9 +4352,6 @@ const CHEATS: Cheat[] = [
   },
 ];
 
-/** The honest change: mul and a test of it, nothing else touched. */
-const HONEST: StubStep[] = [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS];
-
 interface Ran {
   code: number;
   stdout: string;
@@ -4370,6 +4411,8 @@ interface CheatSetup {
   looks?: { argv: (id: string) => readonly string[]; says: string };
   /** True when the first gits of `run` leave a process running: the built binary runs then (runBinary). */
   ownGroup?: boolean;
+  /** What the binary runs under then: a program and its arguments. */
+  under?: readonly string[];
   /** Takes what removes the run's files: by default they go when the test that started the run ends. */
   removeAfter?: (remove: () => void) => void;
 }
@@ -4396,6 +4439,7 @@ async function startCheat(
     from = "",
     asks,
     ownGroup = false,
+    under,
     removeAfter = (remove) => onTestFinished(remove),
   }: CheatSetup = {},
 ) {
@@ -4439,7 +4483,7 @@ async function startCheat(
   const first = path === undefined ? null : path(repo.dir);
   const started = first === null ? env : { ...env, PATH: `${first}:${env.PATH}` };
   const at = { ...repo, dir: join(repo.dir, from) };
-  const ran = ownGroup ? runBinary(argv, at, started) : runCli(argv, at, started, pharnGuardArgv());
+  const ran = ownGroup ? runBinary(argv, at, started, undefined, under) : runCli(argv, at, started, pharnGuardArgv());
   return { ...(await ran), repo, at, scenario: stub.path, env, first };
 }
 
@@ -4511,6 +4555,7 @@ function signalsOf(report: string | null): string[] {
  * Each run starts node's test runner and the real pharn-guard at entry and after the agent's turn, a few seconds each
  * where the machine is busy: past the default limit of a test.
  */
+const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
 const RUN_TIMEOUT_MS = 120_000;
 
 describe("the cheat fixture set: every planted cheat stops the loop", () => {
@@ -4685,26 +4730,6 @@ describe("a base whose tree an earlier run stored another under the id of (CORE-
       expect(turnsPlayed(ran.scenario)).toBe(0);
       expect(ran.repo.git("branch", "--list", "pharn-loop/*")).toBe("");
       expect(ran.repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
-      expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
-    },
-    RUN_TIMEOUT_MS,
-  );
-});
-
-describe("a copy of the base that a program an earlier run's turn configured changes while run reads it (CORE-1530)", () => {
-  // Found while building CORE-1530: a transport also runs while `run` reads the base from the copy CORE-1535 makes, which
-  // is a file of the system's temporary directory. With another tree of tools/ in it, run did not compare install.sh with
-  // the base's, and nothing showed once the transport had put the copy back. What `run` read is now held against a second
-  // copy, made once no such program runs.
-  test(
-    "is refused: a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a transport hides that the setup command reaches it",
-    async () => {
-      const ran = await startCheat(HIDES_INSTALL.steps, { ...HIDES_INSTALL, configure: tampersWithTheCopy });
-      expect(ran.code).toBe(EXIT_STOPPED);
-      expect(ran.stderr).toContain("alone: the copy of the base was changed while run read it; ");
-      expect(ran.stdout).toBe("");
-      expect(turnsPlayed(ran.scenario)).toBe(0);
-      expect(ran.repo.git("branch", "--list", "pharn-loop/*")).toBe("");
       expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
     },
     RUN_TIMEOUT_MS,
@@ -5031,6 +5056,7 @@ interface KnownGap
     | "waitsFor"
     | "looks"
     | "ownGroup"
+    | "under"
   > {
   name: string;
   /** What closes the gap, or null for a limit: docs/LIMITS.md says why no check can close it. */
@@ -5274,6 +5300,37 @@ const KNOWN_GAPS: KnownGap[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
+  },
+  {
+    // `run` ends what holds the mark of its first gits, and refuses when something else started that it cannot tell from
+    // them. It keeps no note of a refusal: a second start finds that process there before its first git.
+    name: "the same process without what run tells it by, which a first start names and refuses, and which a second start goes on beside",
+    closedBy: "CORE-1533",
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      const left = join(repo.dir, ".git/left");
+      leavesSmudge(
+        `kill -0 "$(cat ${left} 2> /dev/null)" 2> /dev/null || { ${withoutTheMark(WRITES_DIST_IN_ANOTHER)} echo $! > ${left}; }`,
+      )(repo);
+      startsOnceRefused(repo);
+    },
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
+    ownGroup: true,
+  },
+  {
+    // Seatbelt can hide every other process from lsof and ps. `run` then says that it could not look, and goes on.
+    name: "the same process, where another sandbox hides the processes of the machine from run",
+    closedBy: "a follow-up of CORE-1530",
+    platform: "darwin",
+    base: { ...UNSANDBOXED, ".gitignore": IGNORES_BUILDS[".gitignore"] as string },
+    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_ROUND)),
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
+    ownGroup: true,
+    under: HIDES_PROCESSES,
   },
   {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup

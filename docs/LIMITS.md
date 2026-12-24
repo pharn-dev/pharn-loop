@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -600,6 +600,15 @@
     writes while the check runs, is not seen (the items on what a gate command writes and on the strict
     policy file). Closing it needs a way to find or contain such a process
     ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+  - **The same code, written by a process that an earlier start of `run` named and refused to start beside.**
+    `run` ends what its first gits left running in its process group when it can show that they started it. When
+    such a process took off what shows it, `run` names it and refuses to start (item on such programs below). It
+    keeps no note of that: a second start finds the process there before its first git, or is in another process
+    group, and goes on beside it ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). So end the process
+    that the message names before you start again.
+  - **The same code, where another sandbox on macOS hides the processes of the machine from `run`.** `run` then
+    says that it cannot look for what git left running, and goes on (a follow-up of
+    [CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -1879,44 +1888,52 @@
     start of the next `run`**, which reads the base and makes its worktree with that configuration and a git
     that may fetch, as a partial clone needs. What it did there does not reach the gate
     ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). Once the worktree is made, `run`:
-    - kills each process for which three things hold, and says how many. It reads the process table (`/proc`, or
-      `/bin/ps` where there is none) before its first git and again now, and never goes by a name:
-      1. it is in `run`'s own process group: the group in the table is that of `run`'s own entry;
-      2. it was not there before the first git: the first table has no entry with its id and its start time;
-      3. it descends from none in that group that was, `run` included, by the parents in the second table. Process
-         1 does not count as such a parent, since a process whose parent has ended gets it.
+    - ends what those gits left running in `run`'s own process group, and names each by its id, its command and
+      its start. It sends a signal to a process only when it can show that one of these gits started it. Each of them
+      starts with a mark, which what it starts gets too:
+      - on macOS a nice value 6 above `run`'s, which nothing lowers again without root, and a file with no name, open
+        as descriptor 3. A process that holds the file is git's. One that is less nice is not.
+      - on Linux a limit on file locks that is this run's own number, which nothing raises again without root and the
+        kernel does not enforce. A process with that number is git's. One with no limit is not.
 
-      It looks again until nothing new is found. When one of the tables cannot be read, does not hold `run` itself or
-      gives another start time for it, when a process cannot be killed, or when there is something new 20 times,
-      `run` refuses to start. An id
-      that was used again has another start time, so it is a new process. macOS gives that time in whole seconds: one
-      that got the id of a process started in the same second would be taken for the old one, and stay. A process
-      that ends between the reading and the kill, and whose id a new one gets in that moment, would have that new
-      one killed.
-    - So in a group shared with other jobs of yours, those that run already stay, and so does what they start while
-      their process still runs: the `tee` of `pharn-loop run | tee log`, which the shell starts together with
-      `run`, or the other targets of a `make -j`. One is killed that starts after `run`'s first git and whose
-      parent then ends before the worktree is made, or is in another group, such as a second `run` that a script starts a second later from a
-      subshell. Start two at once, or each in a process group of its own. The daemon of `git credential-cache` is
-      killed when a fetch of this `run` started it, so git asks for that password again.
-    - The first gits are not started in a group of their own, which would name what they leave exactly: Ctrl-C
-      would not reach a fetch, and `ssh` could not ask for a passphrase on the terminal.
-    - copies the base again from its objects' content, and refuses to start when what it read of the
-      configuration, `package.json` and the files the setup command reaches is not what that copy holds. Such a
-      program can also change the first copy, a file of the system's temporary directory.
+      What is git's gets SIGTERM, and SIGKILL after a second. So the daemon of `git credential-cache` ends when a
+      fetch of this `run` started it, and git asks for that password again.
+    - refuses to start, and sends no signal, when a process that started in the group meanwhile is not told: on macOS
+      one at least as nice as those gits that does not hold the file, on Linux one with another limit. That is a
+      program that took the mark off, a job of yours started with `nice` whose parent has ended, or a program that
+      Python or node started for git, since both close such a file. The message names it. End it if it is not yours, and
+      start again.
+    - leaves alone each process that lacks the mark, whether its parent still runs or not. Tested in one process group
+      with `run`: a job a script starts meanwhile, what the program that writes the task of `run -` leaves running, a second
+      `run`, a server that a target of `make -j` leaves, and the `tee` of a block at the end of a pipe in zsh. By reasoning
+      alone: the same in a container where process 1 is in `run`'s group.
+    - keeps the first gits in your process group: in one of their own Ctrl-C would not reach a fetch, and `ssh` could
+      not ask for a passphrase on the terminal.
+    - says that it cannot look, and goes on, where the processes cannot be read (known gap above). In a sandbox that only
+      refuses to start `ps`, as Seatbelt does with a profile that allows everything, it looks as anywhere else.
+    - copies the base again from its objects' content, and refuses to start when the configuration or the
+      `package.json` it read is not what that copy holds: such a program can also change the first copy, a file of the
+      system's temporary directory. What the setup command reaches is read again from the new copy, with the
+      submodules your checkout has by then, and that answer counts.
     - refuses to start when HEAD of the new worktree is not the base.
     - checks the base out from that copy as a round does, with no fetch and no filter but Git LFS and git-crypt
       as recorded. What the worktree held beside the base, such as an `.npmrc` that git ignores, is moved to
-      `<worktree>.left-<n>` beside it and named, never removed: `clean` names it, and you delete it. When `run`
-      then refuses to start, its message is the only one that names it.
+      `<worktree>.left-<n>` beside it and named, and no command removes it: `clean` names it, and you delete it. When
+      `run` then refuses to start, its message is the only one that names it. When `run` refuses before it gets there,
+      what the worktree held goes with the worktree.
     - This takes as long as a round's copy and checkout
       ([measured](../measurements/run-start.md)).
 
-    Not covered: a process in a process group or session of its own, which is left alone since nothing here tells it
-    from one of yours, or one that a git of another command or of a
-    `run` that did not start left ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); what such a program
-    writes outside the worktree. After a run of an agent you do not
-    trust, read `.git/config` before you start another.
+    Not covered: a process in a process group or session of its own, or one that a git of another command or of a
+    `run` that did not start left ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); a process that took the
+    mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. By
+    reasoning alone, on Linux also a chain of processes that each start the next within milliseconds, which a listing of
+    `/proc` can miss, and a process that took the mark off and that another in `run`'s group takes in as its child. An id
+    that a new process gets between the reading and the signal, a few milliseconds, would get that one the signal. After a
+    run of an agent you do not trust, read `.git/config` before you start another.
+
+    Ctrl-C while `run` starts, before it prints the run's id, leaves its worktree, its branch and its lock, and a copy
+    of the base in the temporary directory. `git worktree list` shows the first. No pharn-loop command removes them.
   - At each check, the base's and HEAD's trees and the commits between them are copied, and
     pharn-guard and the check's own git read the copy. The base, and each commit at the boundary of
     that range, is read as a shallow commit: no commit before the base is read, so a commit stored
@@ -2405,7 +2422,8 @@
   changes no ref, worktree, run state or lock. To tell whether a run that has not stopped can be
   resumed, it hashes the run's work tree as `resume` does, which adds objects that no ref holds to
   the git object database; `git gc` removes them. What only the removal finds, a worktree locked
-  with `git worktree lock`, a worktree git refuses to remove or a squash that cannot be done, shows only when `clean` runs. Two `clean` at once: one may name a
+  with `git worktree lock`, a worktree git refuses to remove or a squash that cannot be done, shows only when `clean` runs. It refuses a run while git's record of another worktree of the
+  repository cannot be read, such as one on a disk you cannot reach, though a run goes on beside one. Two `clean` at once: one may name a
   run that the other removed as a run it cannot read.
 - **`clean` reads only the state version of its build.** A run started by a build with another
   version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand:

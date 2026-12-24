@@ -1,6 +1,6 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
-import { isDeepStrictEqual, parseArgs } from "node:util";
+import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
 import { namesPlaceholder } from "./agents/template.js";
 import { branchName } from "./branch.js";
@@ -110,6 +110,7 @@ import {
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
+import { closeMark, endLeft, fewOf, forget, type GitMark, newMark } from "./left-running.js";
 import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
 import { copyRepositoryObjects } from "./objects.js";
 import {
@@ -120,7 +121,6 @@ import {
   placementOf,
   RUNNER_VARIABLE,
 } from "./place.js";
-import { endLeftInGroup, type ProcessEntry, processTable } from "./process-table.js";
 import { checkoutsAbove, findRepository, placesOf, type Repository, writableRoot } from "./repository.js";
 import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
@@ -524,11 +524,27 @@ async function run(
   repositoryOf(io, context);
 
   // Before the first git: startAlone tells by it what a program of git's configuration left running.
-  const running = processTable();
+  const mark = await newMark();
+  try {
+    return await runMarked(source.source, cli, acceptHost, io, context, mark);
+  } finally {
+    closeMark(mark);
+  }
+}
+
+/** The rest of `run` once its options are read: its first gits, which start with `mark`, and what follows. */
+async function runMarked(
+  source: TaskSource,
+  cli: RunValues,
+  acceptHost: boolean,
+  io: Io,
+  context: Context,
+  mark: GitMark,
+): Promise<number> {
   // It may fetch: in a partial clone the base is read, and the worktree made, before any agent turn of this run. A
   // program that an earlier run's turn left in the repository's configuration runs then all the same, and startAlone
   // undoes what it did here. From then on `later`, the driver's own git (`ports`) and every other command's fetch nothing.
-  const git = createGit(context.env, { fetches: true });
+  const git = createGit(context.env, { fetches: true, mark });
   // git's version is read before git is asked anything else: no run starts on a git older than the driver needs.
   const oldGit = gitVersionProblem(context.env);
   if (oldGit !== null) return refuse(io, oldGit);
@@ -548,9 +564,9 @@ async function run(
   const commonDir = git.commonDir(root);
   const trees = await baseTrees(git, context.env, root, commonDir, base);
   if ("refusal" in trees) return refuse(io, trees.refusal);
-  const from = { git, root, commonDir, base, trees, running };
+  const from = { git, root, commonDir, base, trees, mark };
   try {
-    return await runFrom(from, source.source, cli, acceptHost, io, context);
+    return await runFrom(from, source, cli, acceptHost, io, context);
   } catch (error) {
     if (!(error instanceof NotItsIdError || error instanceof UnreadableObjectError)) throw error;
     return refuse(io, `cannot start from the base ${base}: ${escapeControlCharacters(baseProblem(error))}`);
@@ -619,8 +635,8 @@ async function baseTrees(
 }
 
 /**
- * What `run` settled before it reads the base: the checkout at `root`, its git directory, the base and its copy, and the
- * processes that ran before the first git.
+ * What `run` settled before it reads the base: the checkout at `root`, its git directory, the base and its copy, and what
+ * tells the processes its first gits leave running.
  */
 interface RunBase {
   git: Git;
@@ -628,7 +644,7 @@ interface RunBase {
   commonDir: string;
   base: string;
   trees: ObjectCopy;
-  running: readonly ProcessEntry[];
+  mark: GitMark;
 }
 
 /** The rest of `run`: reads the base from its copy, makes the run and drives it. `run` removes the copy at the latest. */
@@ -711,32 +727,46 @@ async function runFrom(
   const gateFiles = values["gate-file"] ?? [];
   // The setup command runs again before each round, on the turn's commit (CORE-1266): the scripts it runs and the files
   // of the base it reaches are compared as a gate command's are (CORE-1360).
-  const reachOf = (reads: Git, copy: string) =>
-    setup === null ? null : setupReach(setup, manifest, setupBaseOf(reads, root, base, copy));
-  const reach = reachOf(git, objects);
-  const named = reach?.files ?? [];
-  const watch = gateWatch(manifest, discovered, [...gates, ...(reach?.commands ?? [])], [...gateFiles, ...named]);
+  const watchOf = (reads: Git, copy: string) => {
+    const reach = setup === null ? null : setupReach(setup, manifest, setupBaseOf(reads, root, base, copy));
+    const named = reach?.files ?? [];
+    const commands = [...gates, ...(reach?.commands ?? [])];
+    return { named, watch: gateWatch(manifest, discovered, commands, [...gateFiles, ...named]) };
+  };
+  let { named, watch } = watchOf(git, objects);
   // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
   // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
   // cannot be told, so the run is refused before anything is made.
-  const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
-  if (repeated.length > 0) {
-    return refuse(
-      io,
+  const repeats = (): string | null => {
+    const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
+    if (repeated.length === 0) return null;
+    return (
       `package.json at ${base} writes twice a script or key the run compares with the base, in ` +
-        `${escapeControlCharacters(repeated.join(", "))}: readers of package.json do not agree on which value counts ` +
-        "(npm and pnpm read the last, node --run the first); keep one and commit it",
+      `${escapeControlCharacters(repeated.join(", "))}: readers of package.json do not agree on which value counts ` +
+      "(npm and pnpm read the last, node --run the first); keep one and commit it"
     );
-  }
+  };
+  const twice = repeats();
+  if (twice !== null) return refuse(io, twice);
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
   // on: stored in the run's state and written into prompts. No process gets it as an argument: git gets only the
   // branch name, whose slug is made from it.
   // No copy of the base is there meanwhile: Ctrl-C would leave it behind. What is left to read comes from another.
   const waits = source.kind === "stdin";
-  if (waits) from.trees.remove();
+  // What the gits above left running does not outlive the wait either, so that what the person's own pipe starts meanwhile
+  // does not count as theirs. Where nothing can be looked for, startAlone says so.
+  if (waits) {
+    from.trees.remove();
+    try {
+      if (from.mark.known !== null) await endLeftOf(io, commonDir, from.mark);
+    } catch (error) {
+      return refuse(io, `cannot start from the base ${base} alone: ${escapeControlCharacters(messageOf(error))}`);
+    }
+  }
   const read = await readTask(source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
   if ("error" in read) return usageError(io, read.error);
   if (waits) {
+    forget(from.mark);
     const trees = await baseTrees(git, context.env, root, commonDir, base);
     if ("refusal" in trees) return refuse(io, trees.refusal);
     from.trees = trees;
@@ -798,11 +828,13 @@ async function runFrom(
     try {
       await startAlone(context.env, io, from, { path, conversions }, (copy) => {
         const read = (file: string): string | null => later.showFile(root, base, file, copy);
-        return (
-          read(CONFIG_PATH) === text &&
-          read("package.json") === manifest &&
-          isDeepStrictEqual(reachOf(later, copy), reach)
-        );
+        if (read(CONFIG_PATH) !== text || read("package.json") !== manifest) {
+          throw new Error("the copy of the base that run read its configuration from was changed meanwhile");
+        }
+        // Read again, and this answer counts: a submodule of the checkout can have come meanwhile.
+        ({ named, watch } = watchOf(later, copy));
+        const twice = repeats();
+        if (twice !== null) throw new Error(twice);
       });
     } catch (error) {
       stateless = undoStart(later, store, io, { root, path, branch, base, id });
@@ -2353,27 +2385,47 @@ function undoStart(
   return true;
 }
 
+/** What every message about a program that git's configuration names ends with. */
+const startsPrograms = (commonDir: string): string =>
+  `git starts programs that its configuration names: read ${join(commonDir, "config")}`;
+
+/**
+ * Ends what the gits of `mark` left running and names it, or says that nothing here can look for it. Throws when something
+ * else started in the driver's process group meanwhile that the mark does not tell from it: that is named, and stays.
+ */
+async function endLeftOf(io: Io, commonDir: string, mark: GitMark): Promise<void> {
+  const named = startsPrograms(commonDir);
+  const say = (what: string): void => io.stderr(`pharn-loop: ${escapeControlCharacters(`${what}; ${named}`)}\n`);
+  const left = await endLeft(mark);
+  if (left === null) return say("cannot look for what git left running: the processes here cannot be read");
+  if (left.ended.length > 0) say(`ended what git left running: ${fewOf(left.ended)}`);
+  if (left.notTold.length === 0) return;
+  throw new Error(
+    "it cannot tell whether git left these running, which started in its process group meanwhile: " +
+      `${fewOf(left.notTold)}. It ended none of them: end each that is not yours, then start the run again; ${named}`,
+  );
+}
+
 /**
  * Leaves the run's new worktree with the base alone and nothing of git's running, as every later round starts, before any
  * step (CORE-1530). `run` read the base and made the worktree with the repository's own configuration, which outlives the
  * run whose turn wrote it: a transport or a filter it names could write there a gate file git ignores, which every round
- * would keep, leave a process running that writes in a later round, or change the copy of the base `run` read. What is
- * left running is killed first. Then the base is copied again, and `isAsRead` says whether what `run` read of it is what
- * this copy holds. A git that fetches nothing checks that copy out and runs no filter but those `conversions` records.
- * What the worktree held beside the base is moved beside it. addWorktree has held git's checkout against the base's trees
- * already: that says when git reads another tree under an id of the base's, and not what another program wrote.
+ * would keep, leave a process running that writes in a later round, or change the copy of the base `run` read. What it
+ * left running is ended first, as far as the mark tells it from a person's (left-running.ts). Then the base is copied
+ * again, and `readAgain` reads from this copy what `run` goes by. A git that fetches nothing checks that copy out and runs
+ * no filter but those `conversions` records. What the worktree held beside the base is moved beside it. addWorktree has
+ * held git's checkout against the base's trees already: that says when git reads another tree under an id of the base's,
+ * and not what another program wrote.
  */
 async function startAlone(
   env: NodeJS.ProcessEnv,
   io: Io,
-  { commonDir, base, running }: RunBase,
+  { commonDir, base, mark }: RunBase,
   { path, conversions }: { path: string; conversions: Conversions },
-  isAsRead: (copy: string) => boolean,
+  readAgain: (copy: string) => void,
 ): Promise<void> {
-  const named = `git starts programs that its configuration names: read ${join(commonDir, "config")}`;
-  const say = (what: string): void => io.stderr(`pharn-loop: ${escapeControlCharacters(`${what}; ${named}`)}\n`);
-  const killed = endLeftInGroup(running);
-  if (killed > 0) say(`killed what git left running when it made the worktree, processes: ${killed}`);
+  const named = startsPrograms(commonDir);
+  await endLeftOf(io, commonDir, mark);
   // As the driver's own: a GIT_DIR of `env` names the checkout, and would have the HEAD of that read here.
   const git = createGit(worktreeEnv(env));
   const head = git.head(path);
@@ -2382,10 +2434,14 @@ async function startAlone(
   try {
     const lacks = lackedBy(copy, "that the base names");
     if (lacks !== null) throw new (copy.mismatched.length > 0 ? NotItsIdError : UnreadableObjectError)(lacks);
-    if (!isAsRead(copy.objects)) throw new Error(`the copy of the base was changed while run read it; ${named}`);
+    readAgain(copy.objects);
     const { objects } = copy;
     const aside = git.checkOutAlone(commonDir, path, { keep: [], before: base, setAside: true, objects, conversions });
-    if (aside !== null) say(`the new worktree held files beside the base, now in ${aside}`);
+    if (aside !== null) {
+      io.stderr(
+        `pharn-loop: ${escapeControlCharacters(`the new worktree held files beside the base, now in ${aside}; ${named}`)}\n`,
+      );
+    }
   } finally {
     copy.remove();
   }

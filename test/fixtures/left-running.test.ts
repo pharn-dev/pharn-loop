@@ -1,13 +1,17 @@
 // The mark of the first gits of `run` on this system (CORE-1530): it holds, what a git leaves keeps it, and only what
 // holds it is sent a signal. What would have no parent any more runs in a process group of its own: a `run` of another
 // test file, all in one group, would name it and refuse to start.
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { getPriority } from "node:os";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { getPriority, tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
+import { CONFIG_PATH } from "../../src/config.js";
 import { closeMark, endLeft, type GitMark, lockLimit, type Member, newMark } from "../../src/left-running.js";
+import { driverRepo, runCli, WRITES_COVERAGE, WRITES_FEATURE } from "../support/driver-harness.js";
+import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
 const LINUX = process.platform === "linux";
@@ -181,3 +185,67 @@ test("endLeft says that nothing can be looked for, and throws when the group can
   expect(await endLeft({ ...groupOf(() => []), known: null })).toBeNull();
   await expect(endLeft(groupOf(() => null))).rejects.toThrow("can no longer be read");
 });
+
+/** A `git` first on the PATH of `repo.env` that writes down, for each call, the mark it has and whether it may fetch. */
+function watchedGit(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; calls: () => string[][] } {
+  const real = execFileSync("sh", ["-c", "command -v git"], { env, encoding: "utf8" }).trim();
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-watched-git-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "log");
+  writeFileSync(log, "");
+  const script = `#!/bin/sh
+if [ -e /dev/fd/3 ] && [ ! -p /dev/fd/3 ]; then file=file; else file=none; fi
+printf '%s\\t%s\\t%s\\t%s\\n' "$(${lasting("$$")})" "$file" "\${GIT_NO_LAZY_FETCH:-0}" "$(printf '%s ' "$@" | tr '\\n\\t' '  ')" >> ${shellQuote(log)}
+exec ${shellQuote(real)} "$@"
+`;
+  writeFileSync(join(dir, "git"), script);
+  chmodSync(join(dir, "git"), 0o755);
+  const calls = () =>
+    readFileSync(log, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => line.split("\t"));
+  return { env: { ...env, PATH: `${dir}:${env.PATH ?? ""}` }, calls };
+}
+
+/** A command that prints the part of the mark that stays, of the process `pid`. */
+function lasting(pid: string): string {
+  return LINUX ? `awk '/^Max file locks/ { print $5 }' /proc/${pid}/limits` : `/bin/ps -o nice= -p ${pid} | tr -d ' '`;
+}
+
+test("each git of `run` that may fetch starts with the mark, and no other, nor the setup, agent and gate commands", async () => {
+  // A gate command in the sandbox of macOS cannot start ps.
+  const repo = driverRepo({ [CONFIG_PATH]: '{ "gateSandbox": false }\n' });
+  onTestFinished(repo.cleanup);
+  const watched = watchedGit(repo.env);
+  const own = LINUX ? "unlimited" : String(getPriority());
+  const wrote = join(repo.home, "steps");
+  const writes = (step: string): string =>
+    `echo "${step} $(${lasting("$$")}) $([ ! -e /dev/fd/3 ] || echo open)" >> ${shellQuote(wrote)}`;
+  const ran = await runCli(
+    [
+      "run",
+      "Make the feature",
+      "--setup",
+      writes("setup"),
+      "--agent-command",
+      `${writes("agent")}; ${WRITES_FEATURE}`,
+    ].concat("--gate", `${writes("gate")}; ${WRITES_COVERAGE}`),
+    repo,
+    watched.env,
+  );
+  expect(ran.code, ran.stderr).toBe(0);
+  const calls = watched.calls().filter(([, , , args = ""]) => !args.includes("--version"));
+  const fetches = calls.filter(([, , noFetch]) => noFetch === "0");
+  expect(fetches.length).toBeGreaterThan(10);
+  expect(fetches.filter(([stays, file]) => stays === own || file !== "file")).toEqual([]);
+  expect(new Set(fetches.map(([stays]) => stays)).size).toBe(1);
+  // From the entry round on: git runs as `run` itself does.
+  const later = calls.slice(calls.findLastIndex(([, file]) => file === "file") + 1);
+  expect(later.length).toBeGreaterThan(10);
+  expect(later.filter(([stays]) => stays !== own)).toEqual([]);
+  const steps = readFileSync(wrote, "utf8")
+    .split("\n")
+    .filter((line) => line !== "");
+  expect(new Set(steps)).toEqual(new Set([`setup ${own} `, `agent ${own} `, `gate ${own} `]));
+}, 60_000);

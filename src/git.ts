@@ -59,6 +59,7 @@ import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
+import type { GitMark } from "./left-running.js";
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
@@ -869,13 +870,19 @@ interface GitCall {
 function spawnGit(cwd: string, args: readonly string[], call: GitCall & { bytes: true }): SpawnSyncReturns<Buffer>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string | Buffer> {
-  const [program, ...given] = argvOf(cwd, args, call.env);
+  const mark = (call.env as MarkedEnv)[MARK];
+  const [program, ...given] = [...(mark?.prefix ?? []), ...argvOf(cwd, args, call.env)] as [string, ...string[]];
   const result = spawnSync(program, given, {
     cwd,
     env: { ...call.env, ...NO_OPTIONAL_LOCKS },
     encoding: call.bytes === true ? "buffer" : "utf8",
     input: call.input,
-    stdio: [call.input === undefined ? "ignore" : "pipe", call.stdout ?? "pipe", "pipe"],
+    stdio: [
+      call.input === undefined ? "ignore" : "pipe",
+      call.stdout ?? "pipe",
+      "pipe",
+      ...(mark === undefined ? [] : [mark.file]),
+    ],
     maxBuffer: GIT_BUFFER,
     timeout: call.timeout,
     // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
@@ -887,6 +894,12 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
   if ((error as NodeJS.ErrnoException).code === "EPIPE" && (result.status ?? 0) !== 0) return failed;
   return { ...result, status: null };
 }
+
+/** Under this key an environment tells spawnGit the mark of its gits. It is no variable's name: no process gets it. */
+const MARK = Symbol("mark");
+type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: GitMark | undefined };
+
+const marking = (mark: GitMark | undefined): MarkedEnv => (mark === undefined ? {} : { [MARK]: mark });
 
 /** The program and the arguments of a git call: gitProgram, DRIVER_CONFIG, NAMES_APART where `cwd` needs it, `args`. */
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
@@ -1358,6 +1371,7 @@ export function ownGitEnv(judged: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: devNull,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_ATTR_NOSYSTEM: "1",
+    ...marking((judged as MarkedEnv)[MARK]),
   });
 }
 
@@ -1911,6 +1925,13 @@ interface ReadBack extends Otherwise {
   files: Record<string, ConvertedFile>;
 }
 
+interface CreateGit {
+  fetches?: boolean;
+  copyLimitMs?: number;
+  /** What each git here starts with, so that what it leaves running can be told (left-running.ts). */
+  mark?: GitMark;
+}
+
 /**
  * The git of a run, in the environment `inherited`. It fetches nothing: an object the repository lacks is an error, or is
  * named as missing. A fetch would start the transport the repository's configuration names, a program an agent turn can
@@ -1924,7 +1945,7 @@ interface ReadBack extends Otherwise {
  */
 export function createGit(
   inherited: NodeJS.ProcessEnv,
-  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS }: { fetches?: boolean; copyLimitMs?: number } = {},
+  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS, mark }: CreateGit = {},
 ): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
@@ -1932,6 +1953,7 @@ export function createGit(
   const env = fetches ? judged : withoutFetch(judged);
   // GIT_CONFIG makes `git config`, and no other command, read only the file it names: hooksOff would miss the hooks.
   delete env.GIT_CONFIG;
+  Object.assign(env, marking(mark));
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
   /**
    * The gits that stage every change in the work tree at `cwd` into the index that `env` names, untracked files included,

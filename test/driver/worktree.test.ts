@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
 import { iterationsRef, runRefs } from "../../src/driver/ports.js";
@@ -58,9 +58,6 @@ import {
   turnsPlayed,
   writeScenario,
 } from "../support/stub-agent-scenario.js";
-
-/** Several runs in one test, which on a busy machine take more than the default limit together. */
-vi.setConfig({ testTimeout: 60_000 });
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
 const TASK = "Remove the bug from code.txt";

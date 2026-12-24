@@ -123,23 +123,26 @@ export async function runCli(
   return { code, stdout, stderr };
 }
 
-const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
+/** The built binary. */
+export const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
 
 /**
  * Runs the built binary in the fixture repository, in a process group of its own, for a run whose first gits leave a
  * process running: in the test process that one is in a group all test files share, where a `run` of another file could
- * kill it first and say so. A shell starts it, once it has run `first` in the same group.
+ * not tell it from its own and would refuse. A shell starts it, once it has run `first` in the same group, or starts
+ * `under`, a program and its arguments, with the binary's command line after them.
  */
 export async function runBinary(
   argv: readonly string[],
   repo: FixtureRepo,
   env: NodeJS.ProcessEnv = repo.env,
   first = ":",
+  under: readonly string[] = [],
 ): Promise<CliResult> {
   if (!existsSync(BIN)) throw new Error(`${BIN} is missing: run \`pnpm build\` (\`pnpm test\` does it first)`);
   const args = argv.includes("--coverage") ? argv : [...argv, "--coverage", TEST_COVERAGE];
   const stdio: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
-  const child = spawn("/bin/sh", ["-c", `${first}\n"$0" "$@"`, process.execPath, BIN, ...args], {
+  const child = spawn("/bin/sh", ["-c", `${first}\n"$@"`, "sh", ...under, process.execPath, BIN, ...args], {
     cwd: repo.dir,
     env,
     detached: true,
