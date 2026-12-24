@@ -50,7 +50,7 @@ interface Run {
   base: string;
   conversions: Conversions;
   /** Commits the worktree as the driver commits a turn. */
-  commit: () => void;
+  commit: () => Promise<void>;
   /** Leaves the commit alone in the worktree, as the driver does before a round. */
   round: () => string | null;
   /** The blob the last commit holds of `path`, as latin1. */
@@ -117,19 +117,19 @@ describe("what a run records before its first step", () => {
     expect(JSON.stringify(run.conversions)).not.toContain("plain");
   });
 
-  test("a file named __proto__ like any other, and a round takes it", () => {
+  test("a file named __proto__ like any other, and a round takes it", async () => {
     const repo = createFixtureRepo({ "code.txt": "ok\n", ".gitattributes": "__proto__ filter=git-crypt\n" });
     onTestFinished(repo.cleanup);
     installFakeCrypt(repo, JSON.parse('{"__proto__":"plain\\n"}'));
     const run = startRun(repo);
     expect(Object.keys(run.conversions.files)).toEqual(["__proto__"]);
     write(run, "code.txt", "changed\n");
-    run.commit();
+    await run.commit();
     expect(run.round()).toBeNull();
     expect(read(run, "__proto__")).toBe(PLAIN);
   });
 
-  test("the digest of a git-crypt key named __proto__ too, and a round takes a file edited under it", () => {
+  test("the digest of a git-crypt key named __proto__ too, and a round takes a file edited under it", async () => {
     const repo = cryptRepo({
       configure: ({ git, dir }) => {
         const [program, option] = [join(dirname(dir), "bin/git-crypt"), "--key-name=__proto__"];
@@ -144,7 +144,7 @@ describe("what a run records before its first step", () => {
     const run = startRun(repo);
     expect(Object.keys(run.conversions.keys)).toEqual(["__proto__"]);
     write(run, "secret.txt", "edited\n");
-    run.commit();
+    await run.commit();
     expect(run.round()).toBeNull();
     expect(read(run)).toBe("edited\n");
   });
@@ -160,7 +160,7 @@ describe("what a run records before its first step", () => {
   // Set up as nbstripout sets its own up.
   test.each(SCOPES)(
     "nothing of a filter that is not Git LFS or git-crypt: one that only cleans, in %s configuration, runs when a turn is committed, and not in a round",
-    (_, set) => {
+    async (_, set) => {
       const repo = createFixtureRepo({ ".gitattributes": "*.ipynb filter=strip\n", "a.ipynb": "code\n" });
       onTestFinished(repo.cleanup);
       const ran = join(dirname(repo.dir), "ran");
@@ -172,7 +172,7 @@ describe("what a run records before its first step", () => {
       const run = startRun(repo);
       expect(run.conversions).toEqual({ filters: {}, files: {}, keys: {} });
       write(run, "a.ipynb", "other\noutput\n");
-      run.commit();
+      await run.commit();
       expect(existsSync(ran)).toBe(true);
       rmSync(ran);
       expect(run.round()).toBeNull();
@@ -212,13 +212,13 @@ describe("what a run records before its first step", () => {
 });
 
 describe("what a round takes from the record", () => {
-  test("a file no turn changed is decrypted as at entry, and stays the base's blob over two turns", () => {
+  test("a file no turn changed is decrypted as at entry, and stays the base's blob over two turns", async () => {
     const run = startRun(cryptRepo());
     const before = run.blob();
     for (const text of ["one\n", "two\n"]) {
       write(run, "code.txt", text);
       touch(run);
-      run.commit();
+      await run.commit();
       expect(run.round()).toBeNull();
       expect(read(run)).toBe(PLAIN);
       expect(run.blob()).toBe(before);
@@ -238,7 +238,7 @@ describe("what a round takes from the record", () => {
     expect(() => run.repo.git("cat-file", "-e", id)).toThrow();
   });
 
-  test("the recorded filter runs when a turn redefined or unset it: the commit still holds the file encrypted", () => {
+  test("the recorded filter runs when a turn redefined or unset it: the commit still holds the file encrypted", async () => {
     for (const change of [
       ["--unset", "filter.git-crypt.clean"],
       ["filter.git-crypt.clean", "cat"],
@@ -248,14 +248,14 @@ describe("what a round takes from the record", () => {
       run.repo.git("config", ...change);
       run.repo.git("config", "filter.git-crypt.required", "false");
       touch(run);
-      run.commit();
+      await run.commit();
       expect(run.blob()).toBe(before);
       expect(run.round()).toBeNull();
       expect(read(run)).toBe(PLAIN);
     }
   });
 
-  test("a git-crypt a turn puts first on the PATH does not run in a round: the one found at entry does", () => {
+  test("a git-crypt a turn puts first on the PATH does not run in a round: the one found at entry does", async () => {
     const repo = cryptRepo();
     const [planted, ran] = [join(repo.dir, "node_modules/.bin"), join(dirname(repo.dir), "ran")];
     for (const part of ["clean", "smudge"]) repo.git("config", `filter.git-crypt.${part}`, `"git-crypt" ${part}`);
@@ -265,17 +265,17 @@ describe("what a round takes from the record", () => {
     writeFileSync(join(planted, "git-crypt"), `#!/bin/sh\ntouch '${ran}'\ncat\n`, { mode: 0o755 });
     const before = run.blob();
     touch(run);
-    run.commit();
+    await run.commit();
     expect(run.round()).toBeNull();
     expect(existsSync(ran)).toBe(false);
     expect([read(run), run.blob()]).toEqual([PLAIN, before]);
   });
 
-  test("a file git-crypt encrypts that a turn changes or adds is judged decrypted", () => {
+  test("a file git-crypt encrypts that a turn changes or adds is judged decrypted", async () => {
     const run = startRun(cryptRepo());
     write(run, "secret.txt", "edited\n");
     write(run, "new-secret.txt", "added\n");
-    run.commit();
+    await run.commit();
     expect(run.blob().startsWith(HEADER)).toBe(true);
     expect(run.blob("new-secret.txt").startsWith(HEADER)).toBe(true);
     expect(run.round()).toBeNull();
@@ -290,14 +290,14 @@ describe("what a round takes from the record", () => {
     return kept;
   }
 
-  test("a file a turn changes is judged when the key file is a symbolic link, by the key it leads to", () => {
+  test("a file a turn changes is judged when the key file is a symbolic link, by the key it leads to", async () => {
     const run = startRun(cryptRepo({ configure: linkKey }));
     // printf 'key\n' | shasum -a 256
     expect(run.conversions.keys).toEqual({
       default: "a7998f247bd965694ff227fa325c81169a07471a8b6808d3e002a486c4e65975",
     });
     write(run, "secret.txt", "edited\n");
-    run.commit();
+    await run.commit();
     expect(run.round()).toBeNull();
     expect(read(run)).toBe("edited\n");
   });
@@ -405,17 +405,17 @@ describe("what a round takes from the record", () => {
       },
       'git wrote "secret.txt" otherwise',
     ],
-  ])("stops when %s", (_, asked, turn, said, after) => {
+  ])("stops when %s", async (_, asked, turn, said, after) => {
     const run = startRun(cryptRepo(asked));
     turn(run);
-    run.commit();
+    await run.commit();
     after?.(run);
     expect(() => run.round()).toThrow(said);
   });
 
   test.each(SCOPES)(
     "a script of the repository that a filter of %s configuration runs does not run in a round",
-    (_, set) => {
+    async (_, set) => {
       const repo = createFixtureRepo({
         ".gitattributes": "zz.txt filter=s\n",
         "calc.js": "ok\n",
@@ -428,7 +428,7 @@ describe("what a round takes from the record", () => {
       write(run, "calc.js", "BUG\n");
       write(run, "zz.txt", "z2\n");
       write(run, "clean.sh", "cat\n[ -z \"$GIT_INDEX_FILE\" ] || printf 'fixed\\n' > calc.js\n");
-      run.commit();
+      await run.commit();
       run.repo.git("-C", run.root, "checkout", "--quiet", "--", "calc.js");
       expect(run.round()).toBeNull();
       for (let reads = 0; reads < 3; reads++) {
@@ -439,19 +439,19 @@ describe("what a round takes from the record", () => {
     },
   );
 
-  test("a file a turn puts in the Git LFS of git's global configuration, which the base does not name, fails the round", () => {
+  test("a file a turn puts in the Git LFS of git's global configuration, which the base does not name, fails the round", async () => {
     const repo = createFixtureRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     setGlobally(repo, fakeLfsSettings(repo));
     const run = startRun(repo);
     write(run, ".gitattributes", "*.bin filter=lfs -text\n");
     write(run, "data.bin", "content\n");
-    run.commit();
+    await run.commit();
     expect(run.blob("data.bin")).toMatch(/^version https:\/\/git-lfs/);
     expect(() => run.round()).toThrow(/^git wrote "data\.bin" otherwise than the commit holds it: /);
   });
 
-  test("the executable bit of a file the filter converts is read too", () => {
+  test("the executable bit of a file the filter converts is read too", async () => {
     const run = startRun(cryptRepo({ configure: ({ git }) => git("config", "core.fileMode", "false") }));
     // A second filter, which runs after git wrote secret.txt, changes its mode.
     write(run, ".gitattributes", "*secret.txt filter=git-crypt\nzz.txt filter=after\n");
@@ -460,7 +460,7 @@ describe("what a round takes from the record", () => {
       ...run.conversions,
       filters: { ...run.conversions.filters, "filter.after.smudge": "chmod +x secret.txt; cat" },
     };
-    run.git.commitAll(run.root, "turn", conversions);
+    await run.git.commitAll(run.root, "turn", conversions);
     const request = { keep: [], before: run.base, setAside: false, conversions };
     expect(() => run.git.checkOutAlone(join(run.repo.dir, ".git"), run.root, request)).toThrow(
       'git wrote "secret.txt" otherwise than the commit holds it',
@@ -674,7 +674,7 @@ describe("the filters that run in a submodule (CORE-1393)", () => {
     expect(run.git.unrecordedSubmodules(run.root, "HEAD", conversions)).toEqual({});
   });
 
-  test("the Git LFS of git's global configuration does with its own values, not those of the superproject's --skip-smudge", () => {
+  test("the Git LFS of git's global configuration does with its own values, not those of the superproject's --skip-smudge", async () => {
     const run = withLib(
       (repo, settings) => {
         setGlobally(repo, settings);
@@ -691,18 +691,18 @@ describe("the filters that run in a submodule (CORE-1393)", () => {
     write(run, "lib/data.bin", "moved\n");
     run.repo.git("-C", lib, "add", "--all");
     run.repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "moved");
-    run.commit();
+    await run.commit();
     expect(run.round()).toBeNull();
     expect(read(run, "lib/data.bin")).toBe("moved\n");
     expect(run.git.unrecordedSubmodules(run.root, "HEAD", run.conversions)).toEqual({});
   });
 
-  test("one set in the submodule's own git directory does not, one level down either, while a tree is read or a turn committed", () => {
+  test("one set in the submodule's own git directory does not, one level down either, while a tree is read or a turn committed", async () => {
     const run = withLib(setGlobally, () => ({}), { "zz.txt": "z\n" });
     const lib = join(run.root, "lib");
     run.repo.git("-C", lib, ...ALLOW, "submodule", "add", "--quiet", join(dirname(run.repo.dir), "lib"), "below");
     run.repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "below");
-    run.commit();
+    await run.commit();
     const ran = join(dirname(run.repo.dir), "ran");
     for (const at of ["lib", "lib/below"]) {
       const dir = join(run.root, at);
@@ -714,11 +714,11 @@ describe("the filters that run in a submodule (CORE-1393)", () => {
     }
     expect(run.git.tree(run.root, run.conversions)).toContain("+");
     expect(run.git.unrecordedSubmodules(run.root, "HEAD", run.conversions)).toEqual({});
-    run.commit();
+    await run.commit();
     expect(existsSync(ran)).toBe(false);
   });
 
-  test("a script of the submodule that a filter of git's global configuration runs does not, nor when the round checks out one a turn moved", () => {
+  test("a script of the submodule that a filter of git's global configuration runs does not, nor when the round checks out one a turn moved", async () => {
     const run = withLib(setGlobally, () => ({ "filter.s.clean": "sh clean.sh", "filter.s.smudge": "sh clean.sh" }), {
       ".gitattributes": "zz.txt filter=s\n",
       "clean.sh": "cat\n",
@@ -730,7 +730,7 @@ describe("the filters that run in a submodule (CORE-1393)", () => {
     write(run, "lib/zz.txt", "z2\n");
     run.repo.git("-C", lib, "add", "--all");
     run.repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "moved");
-    run.commit();
+    await run.commit();
     rmSync(ran, { force: true });
     expect(run.round()).toBeNull();
     expect(read(run, "lib/zz.txt")).toBe("z2\n");

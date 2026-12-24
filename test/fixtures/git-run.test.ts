@@ -98,7 +98,7 @@ describe("addWorktree", () => {
     expect(repo.git("sparse-checkout", "list")).toBe("/*\n!/docs/\n");
   });
 
-  test("checks every file of the base out of a checkout in cone mode with a sparse index, and commits an edit outside the cone", () => {
+  test("checks every file of the base out of a checkout in cone mode with a sparse index, and commits an edit outside the cone", async () => {
     const repo = createFixtureRepo({ "README.md": "# app\n", "docs/a.md": "a\n", "src/b.js": "b();\n" });
     onTestFinished(repo.cleanup);
     repo.git("sparse-checkout", "set", "--cone", "--sparse-index", "src");
@@ -112,7 +112,7 @@ describe("addWorktree", () => {
     const [held] = git.tree(path).split("+");
     expect(held).toBe(repo.git("rev-parse", `${base}^{tree}`).trim());
     writeFileSync(join(path, "docs/a.md"), "edited\n");
-    git.commitAll(path, "a turn");
+    await git.commitAll(path, "a turn");
     expect(repo.git("show", `${BRANCH}:docs/a.md`)).toBe("edited\n");
   });
 
@@ -741,12 +741,12 @@ describe("two names that differ only in letter case, under core.ignoreCase=true 
     return { repo, git, base, within, path, apart, paths };
   }
 
-  test("a file beside a tracked one is in the work tree's id, and in the commit where they are two", () => {
+  test("a file beside a tracked one is in the work tree's id, and in the commit where they are two", async () => {
     const { git, path, apart, paths } = ignoringCase();
     const was = git.tree(path);
     writeFileSync(join(path, "src/Impl.js"), "new\n");
     expect(git.tree(path)).not.toBe(was);
-    git.commitAll(path, "turn");
+    await git.commitAll(path, "turn");
     expect(paths()).toEqual(["src/Dir/a.js", ...(apart ? ["src/Impl.js"] : []), "src/impl.js"]);
   });
 
@@ -758,11 +758,11 @@ describe("two names that differ only in letter case, under core.ignoreCase=true 
     expect(() => git.tree(path)).toThrow("invalid path '.GIT'");
   });
 
-  test("a renamed file and a renamed directory keep their files, under the new names where they are two", () => {
+  test("a renamed file and a renamed directory keep their files, under the new names where they are two", async () => {
     const { git, path, apart, paths } = ignoringCase();
     renameSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
     renameSync(join(path, "src/Dir"), join(path, "src/dir"));
-    git.commitAll(path, "turn");
+    await git.commitAll(path, "turn");
     expect(paths()).toEqual(apart ? ["src/Impl.js", "src/dir/a.js"] : ["src/Dir/a.js", "src/impl.js"]);
   });
 });
@@ -783,7 +783,7 @@ describe("commitAll", () => {
     });
     writeFileSync(join(path, "README.md"), "# changed\n");
 
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
 
     // The filter ran, and its output was committed.
     expect(repo.git("-C", path, "show", "HEAD:README.md")).toBe("# changed\n");
@@ -796,12 +796,12 @@ describe("commitAll", () => {
     expect(isAlive(tee.pid as number)).toBe(true);
   });
 
-  test("commits every change, untracked files included, on the run's branch", () => {
+  test("commits every change, untracked files included, on the run's branch", async () => {
     const { git, base, path, repo } = withWorktree();
     writeFileSync(join(path, "README.md"), "# changed\n");
     writeFileSync(join(path, "new.txt"), "new\n");
 
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
 
     const head = git.head(path);
     expect(repo.git("-C", path, "rev-parse", `${head}^`).trim()).toBe(base);
@@ -811,7 +811,7 @@ describe("commitAll", () => {
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(head);
   });
 
-  test("commits an edit to a file marked assume-unchanged or skip-worktree, as the work tree's tree id reads it", () => {
+  test("commits an edit to a file marked assume-unchanged or skip-worktree, as the work tree's tree id reads it", async () => {
     const repo = createFixtureRepo({ "a.txt": "a\n", "b.txt": "b\n" });
     onTestFinished(repo.cleanup);
     const git = createGit(repo.env);
@@ -821,13 +821,13 @@ describe("commitAll", () => {
     repo.git("-C", path, "update-index", "--skip-worktree", "b.txt");
     writeFileSync(join(path, "a.txt"), "a edited\n");
     writeFileSync(join(path, "b.txt"), "b edited\n");
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
     expect(repo.git("show", `${BRANCH}:a.txt`)).toBe("a edited\n");
     expect(repo.git("show", `${BRANCH}:b.txt`)).toBe("b edited\n");
     expect(git.tree(path)).toBe(repo.git("rev-parse", `${BRANCH}^{tree}`).trim());
   });
 
-  test("commits where a submodule set to ignore = all is, as the tree id reads it, and no file git ignores", () => {
+  test("commits where a submodule set to ignore = all is, as the tree id reads it, and no file git ignores", async () => {
     const lib = createFixtureRepo({ "lib.txt": "lib\n" });
     onTestFinished(lib.cleanup);
     const repo = createFixtureRepo({ ".gitignore": "*.log\nlab\n" });
@@ -844,14 +844,14 @@ describe("commitAll", () => {
     const git = createGit(repo.env);
     const base = git.head(repo.dir);
 
-    git.commitAll(repo.dir, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(repo.dir, "pharn-loop: iteration 1 (build)");
 
     expect(git.changedPaths(repo.dir, base, "HEAD", [":(top)"])).toEqual(["l*b"]);
     expect(repo.git("rev-parse", "HEAD:l*b")).toBe(repo.git("-C", "l*b", "rev-parse", "HEAD"));
     expect(git.tree(repo.dir).split("+")[0]).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
   });
 
-  test("stages each submodule as git does: one moved, removed, replaced by a file, emptied, and added", () => {
+  test("stages each submodule as git does: one moved, removed, replaced by a file, emptied, and added", async () => {
     const lib = createFixtureRepo({ "lib.txt": "lib\n" });
     onTestFinished(lib.cleanup);
     const repo = createFixtureRepo({ "a.txt": "a\n" });
@@ -870,7 +870,7 @@ describe("commitAll", () => {
     writeFileSync(join(repo.dir, "a.txt"), "b\n");
     const git = createGit(repo.env);
 
-    git.commitAll(repo.dir, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(repo.dir, "pharn-loop: iteration 1 (build)");
 
     const listed = repo.git("ls-tree", "HEAD", "a.txt", "added", ...paths);
     const at = (path: string): string => repo.git("-C", path, "rev-parse", "HEAD").trim();
@@ -886,20 +886,20 @@ describe("commitAll", () => {
     expect(git.tree(repo.dir).split("+")[0]).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
   });
 
-  test("commits a turn that changed nothing too, so every turn has its commit", () => {
+  test("commits a turn that changed nothing too, so every turn has its commit", async () => {
     const { git, base, path, repo } = withWorktree();
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
     const head = git.head(path);
     expect(head).not.toBe(base);
     expect(repo.git("rev-parse", `${head}^{tree}`)).toBe(repo.git("rev-parse", `${base}^{tree}`));
   });
 
-  test("runs no hook and signs nothing, whatever the repository asks", () => {
+  test("runs no hook and signs nothing, whatever the repository asks", async () => {
     const { git, path, repo } = withWorktree();
     const mark = installHook(repo, "pre-commit");
     repo.git("config", "commit.gpgSign", "true");
     repo.git("config", "gpg.program", "false");
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
     expect(existsSync(mark)).toBe(false);
     expect(repo.git("-C", path, "log", "-1", "--format=%G?").trim()).toBe("N");
   });
@@ -951,14 +951,14 @@ describe("commitAll", () => {
         /--stdin failed: fatal: base\.key: clean filter 'x' failed$/,
         (repo) => repo.git("config", "filter.x.process", FAILS),
       ],
-    ])("that fails on a file the turn changed commits nothing: %s", (_, said, configure) => {
+    ])("that fails on a file the turn changed commits nothing: %s", async (_, said, configure) => {
       const { repo, git, base, path } = withFilter(UPPER);
       configure(repo);
       writeFileSync(join(path, "base.key"), "secret\n");
 
       let thrown: unknown;
       try {
-        git.commitAll(path, "turn");
+        await git.commitAll(path, "turn");
       } catch (error) {
         thrown = error;
       }
@@ -967,13 +967,13 @@ describe("commitAll", () => {
       expect(git.head(path)).toBe(base);
     });
 
-    test("cleans again a file the turn staged, or committed, as it was on disk", () => {
+    test("cleans again a file the turn staged, or committed, as it was on disk", async () => {
       const { git, base, path, inPath, stageRaw } = withFilter(UPPER);
       stageRaw("committed.key", "secret\n");
       inPath("commit", "--quiet", "--message", "the turn's own");
       stageRaw("base.key", "secret too\n");
 
-      git.commitAll(path, "turn", undefined, base);
+      await git.commitAll(path, "turn", undefined, base);
 
       expect(inPath("show", "HEAD:committed.key")).toBe("SECRET\n");
       // The turn's own commit is the run's history, and holds what the turn put in it.
@@ -987,17 +987,17 @@ describe("commitAll", () => {
       ["core.ignoreStat, with which git reads no file again", { "core.ignoreStat": "true" }],
       ["a required filter, turned off for that git add alone", REQUIRED],
       ["one the run recorded, as Git LFS's", REQUIRED, { filters: REQUIRED, files: {}, keys: {} }],
-    ])("cleans again a file the turn staged as it was on disk: %s", (_, settings, conversions) => {
+    ])("cleans again a file the turn staged as it was on disk: %s", async (_, settings, conversions) => {
       const { repo, git, path, inPath, stageRaw } = withFilter(UPPER);
       for (const [key, value] of Object.entries(settings)) repo.git("config", key, value);
       stageRaw("base.key", "secret\n");
 
-      git.commitAll(path, "turn", conversions);
+      await git.commitAll(path, "turn", conversions);
 
       expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
     });
 
-    test("commits nothing when it cannot look at a file it has to clean again", () => {
+    test("commits nothing when it cannot look at a file it has to clean again", async () => {
       const { git, base, path, stageRaw } = withFilter(UPPER);
       const keys = join(path, "keys");
       mkdirSync(keys);
@@ -1005,21 +1005,21 @@ describe("commitAll", () => {
       stageRaw("keys/a.key", "secret\n");
       chmodSync(keys, 0o600);
 
-      expect(() => git.commitAll(path, "turn")).toThrow(/^EACCES.*keys\/a\.key/);
+      await expect(git.commitAll(path, "turn")).rejects.toThrow(/^EACCES.*keys\/a\.key/);
       expect(git.head(path)).toBe(base);
     });
 
-    test("commits nothing when the name of a changed file's filter is not UTF-8, so that git cannot be told to require it", () => {
+    test("commits nothing when the name of a changed file's filter is not UTF-8, so that git cannot be told to require it", async () => {
       const { repo, git, base, path } = withFilter(UPPER);
       writeFileSync(join(path, ".gitattributes"), Buffer.from("*.key filter=caf\xe9\n", "latin1"));
       appendFileSync(join(repo.dir, ".git/config"), Buffer.from('[filter "caf\xe9"]\n\tclean = exit 1\n', "latin1"));
       writeFileSync(join(path, "base.key"), "secret\n");
 
-      expect(() => git.commitAll(path, "turn")).toThrow("base.key: its filter's name is not UTF-8");
+      await expect(git.commitAll(path, "turn")).rejects.toThrow("base.key: its filter's name is not UTF-8");
       expect(git.head(path)).toBe(base);
     });
 
-    test("names the file when git fails before it has read every path it is given", () => {
+    test("names the file when git fails before it has read every path it is given", async () => {
       const { repo, git, path } = withFilter(UPPER);
       repo.git("config", "filter.x.process", FAILS);
       // More than a pipe holds: 300 paths of 600 bytes.
@@ -1028,10 +1028,10 @@ describe("commitAll", () => {
       writeFileSync(join(path, ".gitignore"), "");
       for (let at = 0; at < 300; at += 1) writeFileSync(join(path, deep, `${at}.key`), "secret\n");
 
-      expect(() => git.commitAll(path, "turn")).toThrow(/\.key: clean filter 'x' failed$/);
+      await expect(git.commitAll(path, "turn")).rejects.toThrow(/\.key: clean filter 'x' failed$/);
     });
 
-    test("that fails on a file the turn wrote again as it was stops nothing, once it works on what the turn changed", () => {
+    test("that fails on a file the turn wrote again as it was stops nothing, once it works on what the turn changed", async () => {
       const { repo, path, inPath, stageRaw } = withFilter(
         'text=$(cat); [ "$text" != BASE ] && echo "$text" | tr a-z A-Z',
       );
@@ -1049,23 +1049,80 @@ describe("commitAll", () => {
         `exec touch -t 202001010000 ${shellQuote(index)};; esac\nexec ${real} "$@"\n`;
       writeFileSync(join(bin, "git"), script, { mode: 0o755 });
 
-      createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }).commitAll(path, "turn");
+      await createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }).commitAll(path, "turn");
 
       expect(existsSync(join(bin, "dated"))).toBe(true);
       expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("new.key\n");
       expect(inPath("show", "HEAD:new.key")).toBe("SECRET\n");
     });
 
-    test("that fails on a file the turn did not change stops nothing", () => {
+    test("that does not end is killed with its git at the commit's limit, and nothing is committed", async () => {
+      const { repo, git, base, path } = withFilter(UPPER);
+      const pid = join(repo.stateHome, "pid");
+      repo.git("config", "filter.x.clean", `echo $$ > ${shellQuote(pid)}; exec sleep 600`);
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      // A limit that passes before the filter starts ends the same way.
+      await expect(git.commitAll(path, "turn", undefined, undefined, 500)).rejects.toMatchObject({
+        message: expect.stringMatching(/^the commit was killed at its limit of 0\.5s, in git /),
+        cause: "the commit was killed at its limit of 0.5s",
+      });
+      if (existsSync(pid)) {
+        const filter = Number(readFileSync(pid, "utf8"));
+        await waitFor(() => !isAlive(filter), "the filter to be gone");
+      }
+      expect(git.head(path)).toBe(base);
+      expect(existsSync(join(repo.git("-C", path, "rev-parse", "--absolute-git-dir").trim(), "index.lock"))).toBe(
+        false,
+      );
+    });
+
+    test("runs no more once HEAD is the turn's commit: one that then fails would report a turn that is committed as not", async () => {
+      const { repo, git, base, path, inPath } = withFilter(UPPER);
+      const ref = join(repo.dir, ".git", "refs", "heads", BRANCH);
+      repo.git("config", "filter.x.clean", `grep -q ${base} ${shellQuote(ref)} && ${UPPER}`);
+      repo.git("config", "filter.x.required", "true");
+      writeFileSync(join(path, "base.key"), "secret\n");
+      // git reads a file of a later time than the index again whenever it writes the index, whatever the clock says.
+      const later = Date.now() / 1000 + 3600;
+      utimesSync(join(path, "base.key"), later, later);
+
+      await git.commitAll(path, "turn");
+
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
+    });
+
+    test("that leaves a process in a session of its own, holding git's output, does not hold the commit", async () => {
+      const { repo, git, path, inPath } = withFilter(UPPER);
+      const pid = join(repo.stateHome, "pid");
+      const holder = `const { spawn } = require("node:child_process");
+        const child = spawn("sleep", ["600"], { detached: true, stdio: ["ignore", "ignore", 2] });
+        require("node:fs").writeFileSync(process.argv[1], String(child.pid));
+        child.unref();`;
+      const leaves = [process.execPath, "-e", holder, pid].map(shellQuote).join(" ");
+      // On its first start only: each git waits a while for its output to close.
+      repo.git("config", "filter.x.clean", `[ -e ${shellQuote(pid)} ] || ${leaves}; ${UPPER}`);
+      onTestFinished(() => {
+        if (existsSync(pid)) process.kill(Number(readFileSync(pid, "utf8")), "SIGKILL");
+      });
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
+      expect(isAlive(Number(readFileSync(pid, "utf8")))).toBe(true);
+    });
+
+    test("that fails on a file the turn did not change stops nothing", async () => {
       const { git, path, inPath } = withFilter("exit 1");
       writeFileSync(join(path, "a.txt"), "b\n");
 
-      git.commitAll(path, "turn");
+      await git.commitAll(path, "turn");
 
       expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("a.txt\n");
     });
 
-    test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", () => {
+    test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", async () => {
       const { git, path, inPath, stageRaw } = withFilter(UPPER);
       stageRaw("two\nlines.key", "secret\n");
       stageRaw("away.key", "away\n");
@@ -1073,7 +1130,7 @@ describe("commitAll", () => {
       inPath("update-index", "--skip-worktree", "away.key");
       rmSync(join(path, "away.key"));
 
-      git.commitAll(path, "turn");
+      await git.commitAll(path, "turn");
 
       expect(inPath("show", "HEAD:two\nlines.key")).toBe("SECRET\n");
       expect(inPath("show", "HEAD:away.key")).toBe("away\n");
@@ -1108,17 +1165,17 @@ describe("canCommit", () => {
 
 describe("squash", () => {
   /** A worktree with two iteration commits. */
-  function iterated(): Setup & { tip: string } {
+  async function iterated(): Promise<Setup & { tip: string }> {
     const setup = withWorktree();
     writeFileSync(join(setup.path, "a.txt"), "a\n");
-    setup.git.commitAll(setup.path, "pharn-loop: iteration 1 (build)");
+    await setup.git.commitAll(setup.path, "pharn-loop: iteration 1 (build)");
     writeFileSync(join(setup.path, "b.txt"), "b\n");
-    setup.git.commitAll(setup.path, "pharn-loop: iteration 2 (fix)");
+    await setup.git.commitAll(setup.path, "pharn-loop: iteration 2 (fix)");
     return { ...setup, tip: setup.git.head(setup.path) };
   }
 
-  test("leaves one commit on the base with the last iteration's tree, and keeps the iterations under the ref", () => {
-    const { repo, git, base, path, tip } = iterated();
+  test("leaves one commit on the base with the last iteration's tree, and keeps the iterations under the ref", async () => {
+    const { repo, git, base, path, tip } = await iterated();
     const squashed = git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
 
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
@@ -1130,17 +1187,17 @@ describe("squash", () => {
     expect(repo.git("-C", path, "status", "--porcelain")).toBe("");
   });
 
-  test("done again, changes nothing and returns the same commit", () => {
-    const { git, base, path, tip } = iterated();
+  test("done again, changes nothing and returns the same commit", async () => {
+    const { git, base, path, tip } = await iterated();
     const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" };
     const squashed = git.squash(path, request);
     expect(git.squash(path, request)).toBe(squashed);
   });
 
-  test("throws on a branch that moved from the last iteration, leaves it as it is and keeps the iterations", () => {
-    const { repo, git, base, path, tip } = iterated();
+  test("throws on a branch that moved from the last iteration, leaves it as it is and keeps the iterations", async () => {
+    const { repo, git, base, path, tip } = await iterated();
     writeFileSync(join(path, "c.txt"), "c\n");
-    git.commitAll(path, "someone else");
+    await git.commitAll(path, "someone else");
     const moved = git.head(path);
     expect(() => git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow(
       `the branch ${BRANCH} is at ${moved}, not at the run's last commit ${tip}`,
@@ -1149,8 +1206,8 @@ describe("squash", () => {
     expect(repo.git("rev-parse", REF).trim()).toBe(tip);
   });
 
-  test("needs no worktree: it runs from the git directory, with the run's worktree gone", () => {
-    const { repo, git, base, path, tip } = iterated();
+  test("needs no worktree: it runs from the git directory, with the run's worktree gone", async () => {
+    const { repo, git, base, path, tip } = await iterated();
     rmSync(path, { recursive: true, force: true });
     const squashed = git.squash(join(repo.dir, ".git"), { branch: BRANCH, base, tip, ref: REF, message: "m" });
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
@@ -1158,8 +1215,8 @@ describe("squash", () => {
     expect(repo.git("rev-parse", REF).trim()).toBe(tip);
   });
 
-  test("throws on a branch that is gone", () => {
-    const { repo, git, base, path, tip } = iterated();
+  test("throws on a branch that is gone", async () => {
+    const { repo, git, base, path, tip } = await iterated();
     repo.git("-C", path, "checkout", "--quiet", "--detach");
     repo.git("branch", "-D", BRANCH);
     expect(() => git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow("is at no commit");
@@ -1168,13 +1225,13 @@ describe("squash", () => {
 
 describe("isAncestor", () => {
   /** A worktree with two iteration commits on the base, and the repository's git directory. */
-  function twoCommits(): Setup & { gitDir: string; first: string; second: string } {
+  async function twoCommits(): Promise<Setup & { gitDir: string; first: string; second: string }> {
     const setup = withWorktree();
     writeFileSync(join(setup.path, "a.txt"), "a\n");
-    setup.git.commitAll(setup.path, "pharn-loop: iteration 1 (build)");
+    await setup.git.commitAll(setup.path, "pharn-loop: iteration 1 (build)");
     const first = setup.git.head(setup.path);
     writeFileSync(join(setup.path, "b.txt"), "b\n");
-    setup.git.commitAll(setup.path, "pharn-loop: iteration 2 (fix)");
+    await setup.git.commitAll(setup.path, "pharn-loop: iteration 2 (fix)");
     return { ...setup, gitDir: join(setup.repo.dir, ".git"), first, second: setup.git.head(setup.path) };
   }
 
@@ -1183,8 +1240,8 @@ describe("isAncestor", () => {
     return repo.git("commit-tree", `${base}^{tree}`, "-m", "another root").trim();
   }
 
-  test("true for a commit and one made on it, false for one before it and an unrelated root, from the git directory alone", () => {
-    const { repo, git, base, path, gitDir, first, second } = twoCommits();
+  test("true for a commit and one made on it, false for one before it and an unrelated root, from the git directory alone", async () => {
+    const { repo, git, base, path, gitDir, first, second } = await twoCommits();
     rmSync(path, { recursive: true, force: true });
     expect(git.isAncestor(gitDir, base, second)).toBe(true);
     expect(git.isAncestor(gitDir, first, second)).toBe(true);
@@ -1194,8 +1251,8 @@ describe("isAncestor", () => {
     expect(git.isAncestor(gitDir, base, root(repo, base))).toBe(false);
   });
 
-  test("reads the parents each commit records: a grafts file and a replace ref give none other", () => {
-    const { repo, git, base, gitDir, first, second } = twoCommits();
+  test("reads the parents each commit records: a grafts file and a replace ref give none other", async () => {
+    const { repo, git, base, gitDir, first, second } = await twoCommits();
     const other = root(repo, base);
     // The grafts file gives the other root the base as its parent, and the second commit none.
     mkdirSync(join(gitDir, "info"), { recursive: true });
@@ -1213,8 +1270,8 @@ describe("isAncestor", () => {
     expect(git.isAncestor(gitDir, first, second)).toBe(true);
   });
 
-  test("a shallow file that cuts the base off makes it no ancestor; a shallow clone cut at the base keeps it one", () => {
-    const { git, base, gitDir, first, second } = twoCommits();
+  test("a shallow file that cuts the base off makes it no ancestor; a shallow clone cut at the base keeps it one", async () => {
+    const { git, base, gitDir, first, second } = await twoCommits();
     writeFileSync(join(gitDir, "shallow"), `${first}\n`);
     expect(git.isAncestor(gitDir, base, second)).toBe(false);
     expect(git.isAncestor(gitDir, first, second)).toBe(true);
@@ -1222,8 +1279,8 @@ describe("isAncestor", () => {
     expect(git.isAncestor(gitDir, base, second)).toBe(true);
   });
 
-  test("throws with git's message for a commit the repository does not hold", () => {
-    const { git, base, gitDir } = twoCommits();
+  test("throws with git's message for a commit the repository does not hold", async () => {
+    const { git, base, gitDir } = await twoCommits();
     const missing = "0".repeat(40);
     expect(() => git.isAncestor(gitDir, missing, base)).toThrow(
       new RegExp(`^git merge-base --is-ancestor ${missing} ${base} failed: .+`),
@@ -1242,9 +1299,9 @@ describe("deleteBranch", () => {
     expect(repo.git("branch", "--list", BRANCH)).toBe("");
   });
 
-  test("keeps a branch that moved, and throws", () => {
+  test("keeps a branch that moved, and throws", async () => {
     const { repo, git, base, path } = withWorktree();
-    git.commitAll(path, "moved");
+    await git.commitAll(path, "moved");
     const moved = git.head(path);
     git.removeWorktree(repo.dir, path);
     expect(() => git.deleteBranch(repo.dir, BRANCH, base)).toThrow();
@@ -1769,10 +1826,10 @@ describe("what an agent turn can put in place of what the commits record", () =>
     expect(git.changedPaths(repo.dir, base, head, [":(top)"])).toEqual(["a.txt"]);
   });
 
-  test("the squash holds the tree the last iteration records, on the parent it records", () => {
+  test("the squash holds the tree the last iteration records, on the parent it records", async () => {
     const { repo, base, path, git: plain } = withWorktree();
     writeFileSync(join(path, "a.txt"), "judged\n");
-    plain.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await plain.commitAll(path, "pharn-loop: iteration 1 (build)");
     const tip = plain.head(path);
     repo.git("replace", tip, base);
     const grafts = join(repo.dir, ".git", "info", "grafts");
@@ -1828,21 +1885,21 @@ describe("ignoredPaths", () => {
 
 describe("changedPaths", () => {
   /** A repository at a base with `files`, and a second commit made by `change` in its work tree. */
-  function twoCommits(
+  async function twoCommits(
     files: Record<string, string>,
     change: (dir: string, repo: FixtureRepo) => void,
-  ): { repo: FixtureRepo; git: ReturnType<typeof createGit>; base: string; head: string } {
+  ): Promise<{ repo: FixtureRepo; git: ReturnType<typeof createGit>; base: string; head: string }> {
     const repo = createFixtureRepo(files);
     onTestFinished(repo.cleanup);
     const git = createGit(repo.env);
     const base = git.head(repo.dir);
     change(repo.dir, repo);
-    git.commitAll(repo.dir, "change");
+    await git.commitAll(repo.dir, "change");
     return { repo, git, base, head: git.head(repo.dir) };
   }
 
-  test("lists the added, changed and removed paths that match, at any depth with **/, case ignored", () => {
-    const { repo, git, base, head } = twoCommits(
+  test("lists the added, changed and removed paths that match, at any depth with **/, case ignored", async () => {
+    const { repo, git, base, head } = await twoCommits(
       { "vitest.config.ts": "a\n", "pkg/a/JEST.CONFIG.js": "b\n", "gone/tsconfig.json": "{}\n", "src/x.ts": "x\n" },
       (dir, fixture) => {
         writeFileSync(join(dir, "vitest.config.ts"), "changed\n");
@@ -1869,8 +1926,8 @@ describe("changedPaths", () => {
     expect(git.changedPaths(repo.dir, base, head, [":(top,glob,icase)*.ts"])).toEqual(["vitest.config.ts"]);
   });
 
-  test("a rename is both its paths: a file moved out of a pattern and one moved into it are listed", () => {
-    const { repo, git, base, head } = twoCommits(
+  test("a rename is both its paths: a file moved out of a pattern and one moved into it are listed", async () => {
+    const { repo, git, base, head } = await twoCommits(
       { "vitest.config.ts": "same content\n", "x.mjs": "other\n" },
       (dir) => {
         renameSync(join(dir, "vitest.config.ts"), join(dir, "old.ts"));
@@ -1881,22 +1938,22 @@ describe("changedPaths", () => {
     expect(git.changedPaths(repo.dir, base, head, specs).sort()).toEqual(["jest.config.mjs", "vitest.config.ts"]);
   });
 
-  test("reads names with spaces and line breaks whole, and from a subdirectory as from the root", () => {
+  test("reads names with spaces and line breaks whole, and from a subdirectory as from the root", async () => {
     const name = " a b\nc.json";
-    const { repo, git, base, head } = twoCommits({ "sub/keep.txt": "k\n" }, (dir) => {
+    const { repo, git, base, head } = await twoCommits({ "sub/keep.txt": "k\n" }, (dir) => {
       writeFileSync(join(dir, name), "x\n");
     });
     expect(git.changedPaths(join(repo.dir, "sub"), base, head, [":(top,glob,icase)**/*.json"])).toEqual([name]);
     expect(git.changedPaths(repo.dir, base, head, [".pharn/loop.json"])).toEqual([]);
   });
 
-  test("keeps its pathspec magic when the environment asks git to take pathspecs literally", () => {
+  test("keeps its pathspec magic when the environment asks git to take pathspecs literally", async () => {
     const repo = createFixtureRepo({ "vitest.config.ts": "a\n" });
     onTestFinished(repo.cleanup);
     const git = createGit({ ...repo.env, GIT_LITERAL_PATHSPECS: "1" });
     const base = git.head(repo.dir);
     writeFileSync(join(repo.dir, "vitest.config.ts"), "b\n");
-    git.commitAll(repo.dir, "change");
+    await git.commitAll(repo.dir, "change");
     expect(git.changedPaths(repo.dir, base, git.head(repo.dir), [":(top,glob,icase)**/vitest.config.*"])).toEqual([
       "vitest.config.ts",
     ]);
@@ -1908,7 +1965,7 @@ describe("changedPaths", () => {
     { GIT_NOGLOB_PATHSPECS: "1" },
     { GIT_LITERAL_PATHSPECS: "1" },
     { GIT_GLOB_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" },
-  ])("no git call reads a path or pathspec otherwise with %o in the environment", (vars) => {
+  ])("no git call reads a path or pathspec otherwise with %o in the environment", async (vars) => {
     const repo = createFixtureRepo({
       ".gitignore": "ignored.info\n",
       "tracked.info": "old\n",
@@ -1930,7 +1987,7 @@ describe("changedPaths", () => {
     expect(git.ignoredPaths(repo.dir, [":(top,glob,icase)**/*.INFO"])).toEqual(["ignored.info"]);
     const base = git.head(repo.dir);
     writeFileSync(join(repo.dir, "vitest.config.ts"), "b\n");
-    clean.commitAll(repo.dir, "change");
+    await clean.commitAll(repo.dir, "change");
     expect(git.changedPaths(repo.dir, base, git.head(repo.dir), [":(top,glob,icase)**/VITEST.config.*"])).toEqual([
       "vitest.config.ts",
     ]);
@@ -1947,7 +2004,7 @@ describe("changedPaths", () => {
 });
 
 describe("hooks", () => {
-  test("no git call of a run runs a hook, on the index or on its copies, and a run still commits and squashes", () => {
+  test("no git call of a run runs a hook, on the index or on its copies, and a run still commits and squashes", async () => {
     const repo = createFixtureRepo({ "a.txt": "a\n", "b.txt": "b\n", ".gitignore": "report.info\n" });
     onTestFinished(repo.cleanup);
     const hooks = logHooks(repo);
@@ -1970,9 +2027,9 @@ describe("hooks", () => {
     writeFileSync(join(path, "report.info"), "report\n");
     git.tree(path);
     expect(git.treeWithout(path, ["new.txt", "report.info"])).not.toBe(git.tree(path));
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
     writeFileSync(join(path, "c.txt"), "c\n");
-    git.commitAll(path, "pharn-loop: iteration 2 (fix)");
+    await git.commitAll(path, "pharn-loop: iteration 2 (fix)");
     expect(git.isClean(path)).toBe(true);
     const tip = git.head(path);
     const squashed = git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
@@ -1999,17 +2056,17 @@ describe("hooks", () => {
     }
   });
 
-  test("turns off a hook the configuration names after it was made, as a setup command could", () => {
+  test("turns off a hook the configuration names after it was made, as a setup command could", async () => {
     const repo = createFixtureRepo({ "a.txt": "a\n" });
     onTestFinished(repo.cleanup);
     const git = createGit(repo.env);
     const hooks = logHooks(repo);
     writeFileSync(join(repo.dir, "a.txt"), "edited\n");
-    git.commitAll(repo.dir, "change");
+    await git.commitAll(repo.dir, "change");
     expect(hooks.lines()).toEqual([]);
   });
 
-  test("keeps the configuration the environment passes git, and leaves the environment it was given as it was", () => {
+  test("keeps the configuration the environment passes git, and leaves the environment it was given as it was", async () => {
     const repo = createFixtureRepo({ "a.txt": "a\n" });
     onTestFinished(repo.cleanup);
     const hooks = logHooks(repo);
@@ -2021,7 +2078,7 @@ describe("hooks", () => {
     };
     const given = { ...env };
     writeFileSync(join(repo.dir, "a.txt"), "edited\n");
-    createGit(env).commitAll(repo.dir, "change");
+    await createGit(env).commitAll(repo.dir, "change");
     expect(repo.git("log", "-1", "--format=%an").trim()).toBe("From the environment");
     expect(hooks.lines()).toEqual([]);
     expect(env).toEqual(given);
@@ -2053,23 +2110,23 @@ describe("hooks", () => {
     }
   });
 
-  test("turns off the configuration's hooks when the environment points `git config` at another file", () => {
+  test("turns off the configuration's hooks when the environment points `git config` at another file", async () => {
     const repo = createFixtureRepo({ "a.txt": "a\n" });
     onTestFinished(repo.cleanup);
     const git = createGit({ ...repo.env, GIT_CONFIG: devNull });
     const hooks = logHooks(repo);
     writeFileSync(join(repo.dir, "a.txt"), "edited\n");
-    git.commitAll(repo.dir, "change");
+    await git.commitAll(repo.dir, "change");
     expect(hooks.lines()).toEqual([]);
   });
 
-  test("keeps a hook off that the environment's `-c` turns on", () => {
+  test("keeps a hook off that the environment's `-c` turns on", async () => {
     const repo = createFixtureRepo({ "a.txt": "a\n" });
     onTestFinished(repo.cleanup);
     const git = createGit({ ...repo.env, GIT_CONFIG_PARAMETERS: "'hook.log.enabled'='true'" });
     const hooks = logHooks(repo);
     writeFileSync(join(repo.dir, "a.txt"), "edited\n");
-    git.commitAll(repo.dir, "change");
+    await git.commitAll(repo.dir, "change");
     expect(hooks.lines()).toEqual([]);
   });
 
@@ -2097,7 +2154,7 @@ describe("hooks", () => {
     );
   });
 
-  test("runs no hook of the configuration of a repository the agent embedded in the work tree", () => {
+  test("runs no hook of the configuration of a repository the agent embedded in the work tree", async () => {
     const repo = createFixtureRepo({ "a.txt": "a\n" });
     onTestFinished(repo.cleanup);
     const git = createGit(repo.env);
@@ -2122,7 +2179,7 @@ describe("hooks", () => {
     touch();
     git.tree(path);
     touch();
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
     touch();
     expect(git.isClean(path)).toBe(true);
     expect(existsSync(log)).toBe(false);
@@ -2136,7 +2193,7 @@ describe("hooks", () => {
     }
   });
 
-  test("runs no fsmonitor command of a repository the agent embedded in the work tree", () => {
+  test("runs no fsmonitor command of a repository the agent embedded in the work tree", async () => {
     const repo = createFixtureRepo({ "a.txt": "a\n" });
     onTestFinished(repo.cleanup);
     const git = createGit(repo.env);
@@ -2154,7 +2211,7 @@ describe("hooks", () => {
     writeFileSync(join(nested, "n.txt"), "n edited\n");
 
     git.tree(path);
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
     expect(existsSync(marker)).toBe(false);
     // The embedded repository's edit is not committed: the gitlink records its commit only.
     expect(git.isClean(path)).toBe(false);

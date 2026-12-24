@@ -61,14 +61,14 @@ function program(repo: FixtureRepo): { path: string; ran: () => boolean } {
 }
 
 describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
-  test("its process filter is recorded, and writes the content at a round and the pointer in a tree and a commit", () => {
+  test("its process filter is recorded, and writes the content at a round and the pointer in a tree and a commit", async () => {
     const run = startRun(lfsRepo());
     expect(run.conversions.filters["filter.lfs.process"]).toMatch(/^"\/.*\/git-lfs" filter-process$/);
     expect(run.read("data.bin")).toBe(CONTENT);
 
     run.write("data.bin", "changed\n");
     run.write("more.bin", "added\n");
-    run.commit();
+    await run.commit();
     expect(run.blob("data.bin")).toMatch(/^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:/);
     expect(run.round()).toBeNull();
     expect(run.read("data.bin")).toBe("changed\n");
@@ -76,23 +76,23 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(run.tree()).toBe(run.held("HEAD^{tree}"));
   });
 
-  test("the recorded process filter runs in a round after a turn unset it", () => {
+  test("the recorded process filter runs in a round after a turn unset it", async () => {
     const repo = lfsRepo();
     const run = startRun(repo);
     repo.git("lfs", "uninstall", "--local");
     run.write("data.bin", "changed\n");
-    run.commit();
+    await run.commit();
     expect(run.round()).toBeNull();
     expect(run.read("data.bin")).toBe("changed\n");
     expect(run.tree()).toBe(run.held("HEAD^{tree}"));
   });
 
-  test("an extension a turn sets runs neither at a round's checkout nor when the tree is read, and changes no pointer", () => {
+  test("an extension a turn sets runs neither at a round's checkout nor when the tree is read, and changes no pointer", async () => {
     const repo = lfsRepo();
     const { path, ran } = program(repo);
     const run = startRun(repo);
     run.write("code.txt", "changed\n");
-    run.commit();
+    await run.commit();
     for (const part of ["clean", "smudge"]) repo.git("config", `lfs.extension.evil.${part}`, `${path} %f`);
     expect(run.round()).toBeNull();
     expect(run.tree()).toBe(run.held("HEAD^{tree}"));
@@ -194,7 +194,7 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
   });
 
   // The driver's commit reads git's whole configuration, not the file of a round: it cleans, and cleaning downloads nothing.
-  test("the driver's commit cleans a file the turn staged itself again, and starts no transfer agent (CORE-1531, CORE-1546)", () => {
+  test("the driver's commit cleans a file the turn staged itself again, and starts no transfer agent (CORE-1531, CORE-1546)", async () => {
     const repo = lfsRepo();
     const { path, ran } = program(repo);
     const run = startRun(repo);
@@ -205,13 +205,13 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     run.write("gone.bin", `version https://git-lfs.github.com/spec/v1\noid sha256:${"d".repeat(64)}\nsize 3\n`);
     repo.git("-C", run.root, "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "add", "--all");
     expect(repo.git("-C", run.root, "show", ":data.bin")).toBe("staged as it is\n");
-    run.commit();
+    await run.commit();
     expect(run.blob("data.bin")).toMatch(/^version .*\noid sha256:/);
     expect(run.blob("gone.bin")).toContain("d".repeat(64));
     expect(ran()).toBe(false);
   });
 
-  test("git-lfs reads no setting from a file the checkout itself writes, also for a submodule the run moved (CORE-1531)", () => {
+  test("git-lfs reads no setting from a file the checkout itself writes, also for a submodule the run moved (CORE-1531)", async () => {
     const lib = lfsRepo();
     const repo = createFixtureRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
@@ -229,7 +229,7 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     inLib("add", "a.cfg");
     // The submodule's clone has no identity of its own.
     inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "a.cfg");
-    run.commit();
+    await run.commit();
     rmSync(join(run.root, "lib/a.cfg"));
     inLib("config", "include.path", join(run.root, "lib/a.cfg"));
     rmSync(join(inLib("rev-parse", "--absolute-git-dir").trim(), "lfs"), { recursive: true });
@@ -266,7 +266,7 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(() => startRun(repo)).toThrow(/^git does not read its settings from the file GIT_CONFIG names/);
   });
 
-  test("run downloads the base's objects the repository lacks, and a round then needs no server (CORE-1531)", () => {
+  test("run downloads the base's objects the repository lacks, and a round then needs no server (CORE-1531)", async () => {
     const repo = lfsRepo();
     const server = join(dirname(repo.dir), "server.git");
     repo.git("clone", "--quiet", "--bare", repo.dir, server);
@@ -278,7 +278,7 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
 
     rmSync(server, { recursive: true });
     run.write("code.txt", "changed\n");
-    run.commit();
+    await run.commit();
     expect(run.round()).toBeNull();
     expect(run.read("data.bin")).toBe(CONTENT);
   });

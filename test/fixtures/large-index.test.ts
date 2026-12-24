@@ -23,7 +23,7 @@ function largeRepo(files: Readonly<Record<string, string>> = {}): FixtureRepo {
 }
 
 describe("an index whose listings are longer than 1 MiB", () => {
-  test("files marked assume-unchanged, skip-worktree or both at the end of the index are staged and committed", () => {
+  test("files marked assume-unchanged, skip-worktree or both at the end of the index are staged and committed", async () => {
     const repo = largeRepo({ "zz/assumed.txt": "a\n", "zz/both.txt": "b\n", "zz/skipped.txt": "s\n" });
     const git = createGit(repo.env);
     const path = join(repo.stateHome, "worktrees", RUN);
@@ -40,7 +40,7 @@ describe("an index whose listings are longer than 1 MiB", () => {
     writeFileSync(join(path, "zz/skipped.txt"), "s edited\n");
 
     const before = git.tree(path);
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
 
     expect(repo.git("show", `${BRANCH}:zz/assumed.txt`)).toBe("a edited\n");
     expect(repo.git("show", `${BRANCH}:zz/both.txt`)).toBe("b edited\n");
