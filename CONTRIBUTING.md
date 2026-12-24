@@ -41,7 +41,9 @@ assertion, a `.only`, or a loosened test script, runner setting or coverage scop
 warn, even in block mode: a weaker matcher, fewer assertions, an added `process.exit` in a test file,
 a mocked module under test. Read the warnings too. pharn-guard's
 [test-integrity reference](https://github.com/pharn-dev/pharn-guard/blob/v0.18.0/docs/checks/test-integrity.md)
-lists the severity of each finding.
+lists the severity of each finding. Two versions judge here: the CI action, at v0.18.0
+(`.github/workflows/ci.yml`), judges this repository's pull requests, and the version `package.json`
+pins, 0.17.0, judges the runs of the loop, also those in the tests.
 
 If a blocking finding is wrong, a reviewer who is not the PR author applies the `pharn/accepted`
 label; the author does not. Applying the label starts a new CI run, which reads it. The label does
