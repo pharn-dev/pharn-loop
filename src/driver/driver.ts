@@ -281,9 +281,11 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     // A turn that did not finish may have left any change in the work tree, so it cannot be run again or judged. It is
     // recorded as interrupted, so the log shows that it ran.
     completeLog(state, ports);
+    // Its HEAD alone is recorded: reading its tree runs the recorded filters, and one that does not end may be what the
+    // driver was stopped in (CORE-1546).
     const record = interruptedRecord(
       inFlight,
-      readWorkTree(ports, state),
+      readHead(ports, state),
       ports.store.writtenTranscript(state.id, inFlight.seq),
     );
     state = {
@@ -657,9 +659,11 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // A test turn that answered that the task has no behaviour to test, and changed nothing, is not committed either.
     const untestable =
       step.kind === "test" && exitCode === 0 && !timedOut && result.untestable === true && leftAsWas(ports, state);
-    const notCommitted = promptPath === null || asked || untestable ? null : commitTurn(ports, state, step);
+    const notCommitted = promptPath === null || asked || untestable ? null : await commitTurn(ports, state, step);
     const committed = notCommitted === null;
-    const workTree = readWorkTreeAfter(ports, state, step);
+    // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit
+    // to the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
+    const workTree = committed ? readWorkTreeAfter(ports, state, step) : null;
     // What the step left is compared with the base, but for a check, which reads only, a command that did not start,
     // which changed nothing, and an agent turn that asked or was not committed: what it changed of the gate's definition
     // stops the run (S3, E15, E16, E14). A test turn that answered untestable is compared all the same: it may have
@@ -746,7 +750,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       spawnError: "spawnError" in result ? result.spawnError : null,
       interrupted: false,
       durationMs,
-      commit: workTree?.commit ?? null,
+      commit: committed ? (workTree?.commit ?? null) : readHead(ports, state),
       tree: workTree?.tree ?? null,
       startedAt,
       timedOut,
@@ -1269,9 +1273,9 @@ function readOffHistory(ports: Ports, step: Step, from: string, commit: string):
  * Commits the work tree after an agent turn. Gives null, or, when the commit failed, the line a stop shows: the
  * `cause` the port gives with its error, else the error's first line. The whole error goes to the output.
  */
-function commitTurn(ports: Ports, state: RunState, step: Step): string | null {
+async function commitTurn(ports: Ports, state: RunState, step: Step): Promise<string | null> {
   try {
-    ports.commit(
+    await ports.commit(
       state.root,
       `pharn-loop: iteration ${step.iteration} (${step.kind})\n\nPharn-Loop-Run: ${state.id}\n`,
       state.conversions,
@@ -1339,6 +1343,15 @@ function readWorkTree(ports: Pick<Ports, "head" | "tree">, state: RunState): { c
   }
 }
 
+/** HEAD of the work tree, or null when git cannot read it. */
+function readHead(ports: Pick<Ports, "head">, state: RunState): string | null {
+  try {
+    return ports.head(state.root);
+  } catch {
+    return null;
+  }
+}
+
 /** HEAD and the tree id of the work tree after `step`, or null when git cannot read them: why is written to the output. */
 function readWorkTreeAfter(ports: Ports, state: RunState, step: Step): { commit: string; tree: string } | null {
   try {
@@ -1353,11 +1366,7 @@ function readWorkTreeAfter(ports: Ports, state: RunState, step: Step): { commit:
  * The record of a step whose driver was killed during it: no exit code and no duration are known. The transcript the
  * turn wrote before then is kept.
  */
-function interruptedRecord(
-  step: InFlight,
-  workTree: { commit: string; tree: string } | null,
-  transcript: string | null,
-): StepRecord {
+function interruptedRecord(step: InFlight, commit: string | null, transcript: string | null): StepRecord {
   return {
     kind: step.kind,
     iteration: step.iteration,
@@ -1368,8 +1377,8 @@ function interruptedRecord(
     spawnError: null,
     interrupted: true,
     durationMs: null,
-    commit: workTree?.commit ?? null,
-    tree: workTree?.tree ?? null,
+    commit,
+    tree: null,
     startedAt: step.startedAt,
     timedOut: false,
     usage: null,

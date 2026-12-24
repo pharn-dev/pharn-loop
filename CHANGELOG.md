@@ -168,15 +168,19 @@ All notable changes to pharn-loop are recorded here. The format follows
 - The stop of a turn that the driver cannot commit now says why, in `status` too, such as
   `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
+- Ctrl-C, SIGTERM and SIGHUP now reach the git of the driver's commit of a turn and the filter it runs, and both have
+  ended when the driver stops ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). That commit now has a limit of
+  30 minutes: past it, a filter that does not end is killed with its git, and the run stops `terminal (git-error)`, saying
+  that the commit hit its limit. A process that a filter leaves holding git's output open no longer holds the run.
+  `resume` no longer hangs on a run whose driver was stopped while a Git LFS or git-crypt filter did not end, and
+  `clean` then removes that run.
 - A process that a filter leaves running when the driver commits a turn no longer reaches the gate
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). git runs the filters of its configuration at that
   commit, one the turn set or whose script it changed included, after the turn's own processes are killed. A
   process one left running could wait for a gate command to make `dist/`, write the code under test there,
   where no commit holds it, and the run ended green. Each git of that commit now runs in a process group of
   its own, which is killed once it ends. Filters run at the commit as before, but with no terminal: one that
-  asks for a passphrase on it fails there. Ctrl-C no longer reaches that git, which goes on with the command it
-  runs, for good when its filter does not end
-  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). Not covered: a process started in a
+  asks for a passphrase on it fails there. Not covered: a process started in a
   process group or session of its own, by a filter or by the turn
   ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
 - The driver's own git no longer fetches in a gate round, which ran a program a turn could choose
