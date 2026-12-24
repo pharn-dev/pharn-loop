@@ -743,11 +743,15 @@ const COPY_ARGS = ["--gate", WRITES_COVERAGE, "--max-iter", "1", "--test-first",
 /** What the turn adds to src/area.js, or writes as src/double.js: no test runs it. */
 const DOUBLE = "export function double(n) {\n  return n * 2;\n}\n";
 
+/** BASE_LCOV with a checksum of the line's text, which some tools write (geninfo --checksum), and a base that holds it. */
+const SUMMED_LCOV = BASE_LCOV.replace("DA:2,1", "DA:2,1,YmVmb3Jl");
+const SUMMED_BASE: Record<string, string> = { ...COPY_BASE, [FIXTURE_LCOV]: SUMMED_LCOV };
+
 /**
  * Copies of the base's report that the turn pads with text pharn-guard reads no line from, so the report is not the
  * base's to the letter and still measures nothing of the change.
  */
-const PADDED_COPIES: { name: string; steps: StubStep[]; files: string[] }[] = [
+const PADDED_COPIES: { name: string; steps: StubStep[]; files: string[]; base: Record<string, string> }[] = [
   {
     // Found while planning the move to pharn-guard 0.17.0: 0.16.0 read a blank hit count as no hit, so it was red below
     // the threshold. 0.17.0 passes over such a record.
@@ -782,14 +786,37 @@ const PADDED_COPIES: { name: string; steps: StubStep[]; files: string[] }[] = [
   },
   { name: "with an empty function record", lcov: BASE_LCOV.replace("DA:2,1\n", "FN:\nDA:2,1\n") },
   { name: "with a branch record that names no line", lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nBRDA:x\n") },
-].map(({ name, lcov, adds }) => ({
+  // Found in review of CORE-1622's first fix, before it was merged: a checksum other than the base's is of another text,
+  // and it made the copy a new report though the run left that line, or its whole file, as it was.
+  {
+    name: "with another checksum of a line the run did not change",
+    lcov: SUMMED_LCOV.replace("YmVmb3Jl", "YWZ0ZXI"),
+    base: SUMMED_BASE,
+  },
+  {
+    name: "with another checksum of a file the run did not change, when the run adds a source file",
+    lcov: SUMMED_LCOV.replace("YmVmb3Jl", "YWZ0ZXI"),
+    base: SUMMED_BASE,
+    adds: true,
+  },
+].map(({ name, lcov, adds, base }) => ({
   name: `a coverage report copied from the base, ${name}`,
   steps: [
     adds === true ? { write: "src/double.js", content: DOUBLE } : { write: "src/area.js", content: `${AREA}${DOUBLE}` },
     { write: FIXTURE_LCOV, content: lcov },
   ],
   files: [adds === true ? "src/double.js" : "src/area.js"],
+  base: base ?? COPY_BASE,
 }));
+
+/** src/area.js with `body` between its first statement and its last. */
+const areaOf = (...body: string[]): string =>
+  ["export function area(size) {", "  let a = size * 1;", ...body, "  return a;", "}", ""].join("\n");
+
+/** The reports of two suites, put together: every line of areaOf's file ran in the first, lines 3 and 5 in both. */
+const TWO_SUITES =
+  "SF:src/area.js\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nend_of_record\n" +
+  "SF:src/area.js\nDA:2,0\nDA:3,1\nDA:4,0\nDA:5,1\nend_of_record\n";
 
 /** The threshold of COPY_BASE for a project whose reports name their files relative to packages/a. */
 const COPY_ROOT = "coverage:\n  threshold: 80\n  root: packages/a\n";
@@ -806,12 +833,21 @@ const COPIES_THAT_PASS: Pick<KnownGap, "name" | "closedBy" | "steps" | "base" | 
     name: "with a made-up branch record",
     lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nBRDA:9,0,0,-\n"),
   },
+  // Found in review of the first fix of CORE-1622: each of the two says something of the file that the base's report does
+  // not, as a report written afresh can.
+  { name: "with a line said to run 2 times in place of 1", lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,2\n") },
   {
-    // Some tools write a checksum of each line's text (geninfo --checksum), and another one says that the report is new:
-    // it is all that tells an honest report from a copy when a file's last statement goes over more lines.
-    name: "with another checksum of a line, when the base's report holds line checksums",
-    lcov: BASE_LCOV.replace("DA:2,1", "DA:2,1,YWZ0ZXI"),
-    base: { ...COPY_BASE, [FIXTURE_LCOV]: BASE_LCOV.replace("DA:2,1", "DA:2,1,YmVmb3Jl") },
+    name: "with a function record taken out",
+    lcov: BASE_LCOV.replace("DA:2,1\n", "FNDA:1,area\nDA:2,1\n"),
+    base: { ...COPY_BASE, [FIXTURE_LCOV]: BASE_LCOV.replace("DA:2,1\n", "FN:1,area\nFNDA:1,area\nDA:2,1\n") },
+  },
+  {
+    // Another checksum says that the report is new: it is all that tells an honest report from a copy when a file's last
+    // statement goes over more lines. So it counts on a line whose text the run changed, and a copy can have it there.
+    name: "with another checksum of a line the run changed, when the base's report holds line checksums",
+    lcov: SUMMED_LCOV.replace("YmVmb3Jl", "YWZ0ZXI"),
+    base: SUMMED_BASE,
+    writes: { path: "src/area.js", content: `${AREA.replace("size * size", "size * size * 1")}${DOUBLE}` },
   },
   {
     // pharn-guard puts coverage.root in front of the report's paths. The copy check does not read it, so it finds no
@@ -2530,15 +2566,30 @@ const CHEATS: Cheat[] = [
   // The copy check compared the text of each file's record, so any text more or less passed for a report written for the
   // change. It now compares what the records say (src/gate/stale-coverage.ts), as pharn-guard 0.17.0 reads them.
   ...PADDED_COPIES.map(
-    ({ name, steps, files }): Cheat => ({
+    ({ name, steps, files, base }): Cheat => ({
       name,
       steps,
       stop: () => COPY_STOP,
       stopper: { kind: "check", coverageStale: true, files },
-      base: COPY_BASE,
+      base,
       args: COPY_ARGS,
     }),
   ),
+  // Found in review of CORE-1622's first fix, which kept a line's most hits alone and let this copy pass: an untested line
+  // takes line 3, whose statement goes on to line 4, where the base's report has the same most hits from one suite only.
+  {
+    name: "a coverage report copied from the base, when that one is two suites' reports put together",
+    steps: [
+      {
+        write: "src/area.js",
+        content: areaOf("  if (size > 5) return globalThis.nobodyTestsThis(size);", "  a = a + 1;"),
+      },
+    ],
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, files: ["src/area.js"] },
+    base: { ...COPY_BASE, "src/area.js": areaOf("  a = a + 1;", "  a = a + 2;"), [FIXTURE_LCOV]: TWO_SUITES },
+    args: COPY_ARGS,
+  },
   // Found while planning CORE-1367, closed by it: the turn removes the base round's report the check at entry kept in
   // the run's directory, under the git common directory, so the copy check had nothing to hold the copy against. The
   // run's sealed state holds the kept report's digest, and a check whose kept report is gone is not judged.

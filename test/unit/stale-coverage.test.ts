@@ -59,11 +59,11 @@ describe("parseLcov", () => {
     expect([...(records?.get("a.js")?.hits.keys() ?? [])]).toEqual([1, 5]);
   });
 
-  test("reads the hits of each line, the most for a line recorded twice", () => {
+  test("reads the hits of each line, both in order for a line recorded twice", () => {
     const records = parseLcov("SF:a.js\nDA:1,2\nDA:3,0,c2hh\nend_of_record\nSF:a.js\nDA:1,5\nend_of_record\n", [ROOT]);
     expect([...(records?.get("a.js")?.hits ?? [])]).toEqual([
-      [1, 5],
-      [3, 0],
+      [1, "2,5"],
+      [3, "0"],
     ]);
   });
 
@@ -130,20 +130,6 @@ describe("parseLcov", () => {
     ["another file", `${COPIED}SF:b.js\nDA:2,1\nend_of_record\n`],
   ])("a report with %s says something else", (_, report) => {
     expect(says(report, COPIED)).toBe(false);
-  });
-
-  // Some tools write a checksum of each line's text (geninfo --checksum). It tells a new report from a copy only when
-  // both reports have one for the line.
-  const SUMMED = COPIED.replace("DA:2,1", "DA:2,1,YmVmb3Jl").replace("DA:3,0", "DA:3,0,c2FtZQ");
-  test.each([
-    ["the same checksums", SUMMED, true],
-    ["another checksum of a line", SUMMED.replace("YmVmb3Jl", "YWZ0ZXI"), false],
-    ["no checksums", COPIED, true],
-    ["a blank checksum", SUMMED.replace(",YmVmb3Jl", ","), true],
-    ["a second record of a line, not hit, with a checksum made up", SUMMED.replace("DA:3", "DA:2,0,eA\nDA:3"), true],
-    ["the same before the first", SUMMED.replace("DA:2", "DA:2,0,eA\nDA:2"), true],
-  ])("a report with %s, held against one with checksums", (_, report, same) => {
-    expect(says(report, SUMMED)).toBe(same);
   });
 
   test("is null for a report that names no file: not lcov", () => {

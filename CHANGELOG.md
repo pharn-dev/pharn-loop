@@ -128,6 +128,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   `git sparse-checkout disable` in a sparse checkout, and commit the result.
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
+- A project whose lcov report is larger than 64 MB can no longer be run
+  ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops `terminal (check-error)`, before any agent
+  turn when the base's own report is that large, and names the size. Such a report was read before when the memory was
+  enough. Have the test command measure fewer files. A real report of 1,312 files is 0.85 MB
+  ([limits](./docs/LIMITS.md#the-driver-today)).
 
 ### Changed
 
@@ -164,17 +169,17 @@ All notable changes to pharn-loop are recorded here. The format follows
 - A coverage report copied from the base no longer passes for one written for the change when it is padded with
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292),
   [CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): a line record with no hit count (`DA:5,`) or a malformed
-  one, a function or branch record that lacks a field (`FN:`, `BRDA:x`), other totals (`LF`, `LH`), a line that is no lcov
+  one, a function or branch record that lacks its number or its count (`FN:`, `BRDA:x`), other totals (`LF`, `LH`), a line that is no lcov
   record, the records in another order, a record written twice, or a second record of a line with no more hits. The check
   compared each file's record as text, and now compares what it says. pharn-guard 0.16.0 read a missing hit count as 0
-  and was red for the first, which 0.17.0 skips; both pass the others. A report whose line checksums differ from the
-  base's is still a new one. Still open: a copy with a function or branch record, a line's checksum or its hits made up,
+  and was red for the first, which 0.17.0 skips; both pass the others. A report with another checksum than
+  the base's for a line whose text the run changed is still a new one. Still open: a copy with a function or branch
+  record, a line's hits or the checksum of a line the run changed made up,
   one that names other files than the base's report, and any copy when the base sets `coverage.root`
   ([limits](./docs/LIMITS.md#the-driver-today)).
-- A very large lcov report no longer ends pharn-loop with a crash for lack of memory where it compares the report with the
-  base's ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). One larger than 64 MB stops the run
-  `terminal (check-error)` with the report's size, before any agent turn when the base's own is that large: have the
-  test command measure less of the project ([limits](./docs/LIMITS.md#the-driver-today)).
+- An lcov report too large for the memory pharn-loop has, or a base's coverage report over 2 GiB, no longer ends
+  pharn-loop with no stop ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops
+  `terminal (check-error)` and says why. The limit is under "Breaking changes".
 - A run is no longer green when git in your repository would show you other code than the gate judged
   ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)). An agent turn could make an honest change and, beside it,
   store other code under the id of a file it delivers, point a replace ref at that file or at the squash, give it another

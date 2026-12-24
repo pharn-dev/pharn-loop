@@ -199,15 +199,17 @@ export function createCheckPort(
     // At entry, the digest of the report kept for later checks: every result from here on carries it to the driver.
     let kept: string | null = null;
     if (request.entry) {
-      const bytes = readFileSync(coverage);
-      // No later round could be held against such a report, so the run ends here, before any agent turn.
-      const large = tooLargeToCompare(bytes);
-      if (large !== null) {
-        const why = `cannot hold a later round's coverage report against the base round's, ${JSON.stringify(request.coverage)}: ${large}`;
+      // No later round could be held against a report too large to compare, or one that cannot be read, such as one over
+      // 2 GiB that is not lcov: the run ends here, before any agent turn.
+      try {
+        const large = tooLargeToCompare(coverage);
+        if (large !== null) throw new Error(large);
+        kept = keepBaseCoverage(coverage, request.baseCoverage);
+      } catch (error) {
+        const why = `cannot hold a later round's coverage report against the base round's, ${JSON.stringify(request.coverage)}: ${messageOf(error)}`;
         request.output(`pharn-loop: ${why}\n`);
         return notJudged(why);
       }
-      kept = keepBaseCoverage(bytes, request.baseCoverage);
     }
     const done = (result: CheckResult): CheckResult => (kept === null ? result : { ...result, keptCoverage: kept });
     if (!request.entry) {
@@ -668,10 +670,11 @@ export function failsForNoChangeOnly(path: string): boolean {
 }
 
 /**
- * Keeps a copy of the base round's coverage report, `bytes`, in `kept`, readable by the run's user only: what
+ * Keeps a copy of the base round's coverage report, at `coverage`, in `kept`, readable by the run's user only: what
  * `staleCoverage` holds a later round's report against. Returns the SHA-256 digest of the bytes it wrote, as hex.
  */
-function keepBaseCoverage(bytes: Buffer, kept: string): string {
+function keepBaseCoverage(coverage: string, kept: string): string {
+  const bytes = readFileSync(coverage);
   writeFileSync(kept, bytes, { mode: FILE_MODE });
   chmodSync(kept, FILE_MODE);
   return createHash("sha256").update(bytes).digest("hex");

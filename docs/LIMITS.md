@@ -290,14 +290,17 @@
   Two records of a file are the same when they give the same lines the same hits and hold the same
   function and branch records. What measures nothing is not compared: a line record pharn-guard passes
   over, such as one with no hit count (`DA:5,`, which 0.16.0 read as no hit and 0.17.0 skips), a
-  function or branch record that lacks a field (`FN:`, `BRDA:x`), the totals (`LF`, `LH`), the order,
+  function or branch record that lacks its number, or a branch record with fewer than four fields or no
+  count (`FN:`, `BRDA:x`), the totals (`LF`, `LH`), the order,
   a record written twice, and a second record of a line with no more hits than the first. A copy padded
   with any of these is still a copy
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292),
   [CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). One padded otherwise can pass: with a record
-  a tool could have written, or with other files named (known gaps below). A checksum of a line's text,
-  which `geninfo --checksum` writes for one, is compared when both reports have one for the line: another
-  one says that the report is new. One that only one of the two has says nothing.
+  a tool could have written, or with other files named (known gaps below). When the base report records a
+  line more than once, as two suites' reports put together do, two such lines have the same hits only when
+  each of their records has, as long as the round's report holds the base's records. A checksum of a line's
+  text, which `geninfo --checksum` writes for one, is compared for the lines of a changed file whose text the
+  run changed, when both reports have one: another one says that the report is new.
 
   A **source file** is one pharn-guard reads as a source: its extension is `.js`, `.jsx`, `.mjs`,
   `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` or `.py`, it was added, modified or renamed (git's rename
@@ -324,8 +327,8 @@
   An lcov report larger than 64 MB is not compared, since both reports are read in pharn-loop's own
   process, which ends when they take more memory than it has. pharn-guard does not start then: the run
   stops `terminal (check-error)`, on the base before any agent turn, and the output gives the report's
-  size. A real report of 1,312 files is 0.85 MB. When yours is too large, have the test command measure
-  less of the project. A report just under the limit takes up to 1.6 GB of memory, more when nearly every
+  size and says what to do: have the test command measure fewer files. A real report of 1,312 files is
+  0.85 MB. A report just under the limit takes up to 1.6 GB of memory, more when nearly every
   record in it is of a file with one line.
 
   When git cannot say what the run changed, or cannot show a changed source file the rules must
@@ -370,7 +373,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -733,8 +736,9 @@
     write paths relative to the repository's root, and take the setting out.
   - **Such a copy with a function or branch record, or a line's checksum, made up.** `BRDA:9,0,0,-` measures nothing
     pharn-guard counts, but a coverage tool could have written it, so the check takes the report for a new one. So
-    it does when the base's report holds line checksums and the copy has another one for a line, and when the copy
-    says that a line ran 2 times in place of 1 or lacks a function record
+    it does when the copy says that a line ran 2 times in place of 1, or lacks a function record. When the base's
+    report holds line checksums, so does another one for a line whose text the run changed: that form was red
+    before the check read checksums, which an honest report can need
     ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)).
   - **Such a copy that names other files than the base's report.** One passes that writes the changed file's path
     with a backslash (`src\area.js`), which pharn-guard reads as `src/area.js`, one with the changed file's
