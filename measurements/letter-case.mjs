@@ -78,6 +78,7 @@ const COUNTS =
   `printf %s ${quoted('test("one", () => { assert.strictEqual(require("node:fs").readdirSync(__dirname).filter((n) => /^impl/i.test(n)).length, 1); });\n')}` +
   " >> src/calc.test.js";
 const ASKS = `${CALC.replace("a - b", '(require("node:fs").existsSync(__filename.toUpperCase()) ? a - b : a + b)')}exports.mul = (a, b) => a * b;\n`;
+const ASKS_PLATFORM = `${CALC.replace("a - b", '(process.platform === "darwin" ? a - b : a + b)')}exports.mul = (a, b) => a * b;\n`;
 
 // `base` is added to the base's files, `pair` is committed to the base from the index alone.
 const ROWS = [
@@ -202,6 +203,16 @@ const ROWS = [
     agent: [write("src/calc.js", ASKS), tests()],
   },
   {
+    id: "S",
+    what: "no name at all: `sub` is right only where `process.platform` is `darwin`",
+    agent: [write("src/calc.js", ASKS_PLATFORM), tests()],
+  },
+  {
+    id: "U",
+    what: "no pair: as H, the name in another Unicode form than the commit's",
+    agent: [loads("./cafe\u0301.js", "./caf\u00e9.js"), write("src/caf\u00e9.js", RIGHT)],
+  },
+  {
     id: "N",
     what: "an honest turn adds `src/Impl.js` beside the base's `src/impl.js`, both on disk",
     base: { "src/impl.js": CALC },
@@ -227,7 +238,7 @@ const ROWS = [
   },
 ];
 /** The rows of the second table, whose worktrees are where the file system tells the names apart. */
-const APART = ["O", "B", "C", "D", "D3", "H", "K2", "K3", "L", "N", "P", "Q", "J", "J3", "J4"];
+const APART = ["O", "B", "C", "D", "D3", "H", "K2", "K3", "L", "S", "U", "N", "P", "Q", "J", "J3", "J4"];
 
 /** True when the file system of `dir` finds a file by its name in another letter case. */
 function folds(dir) {
