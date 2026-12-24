@@ -43,6 +43,11 @@ export interface RepositoryPlaces {
   gitDir: string;
   /** What `git worktree list` names, the main worktree first. */
   worktrees: readonly { path: string; bare: boolean }[];
+  /**
+   * The directories from the one the command runs in up that hold a `.git`, whatever that is: a superproject, or a
+   * checkout whose files name another repository there. Only what looks for a git gives them (CORE-1536).
+   */
+  above?: readonly string[];
 }
 
 /** The worktree of run `id`. */
@@ -54,8 +59,8 @@ export function worktreePath(env: NodeJS.ProcessEnv, commonDir: string, id: stri
 /**
  * Why `run` does not put a run's worktree at `path`, or null when it may: `path` is in, or once created would be in,
  * the checkout, its git directory, or a worktree of `repo.worktrees`, what `git worktree list` names, the main one
- * first. A bare repository it lists is no work tree and is not guarded, nor is a worktree whose directory cannot be
- * read (gone, or on a file system that is not mounted). The part of `path` that exists is resolved, symbolic links
+ * first. A bare repository it lists is no work tree and is not guarded, nor is a worktree whose directory is gone, as
+ * on a file system that is not mounted. The part of `path` that exists is resolved, symbolic links
  * included, and each directory from there up to the root is compared with those by device and inode, so a path that
  * differs only in case on a case-insensitive file system, or that reaches a directory by another name (a macOS
  * firmlink), is in it too. The innermost of them names the refusal, and the checkout before the git directory before
@@ -85,7 +90,9 @@ export function placeRefusal(env: NodeJS.ProcessEnv, path: string, repo: Reposit
 /**
  * The innermost directory of `repo` that `path` is in, or would be in once created, or null when it is in none, as
  * `placeRefusal` says: the part of `path` that exists is resolved, and it and each directory above it is compared with
- * them by device and inode.
+ * them by device and inode. A directory of `repo` that is there and cannot be looked at, whatever the error, such as one
+ * a sandbox hides or one on a network share that does not answer, is compared by its name in the directory above it: a
+ * program in it can still start (CORE-1536).
  */
 export function guardOf(path: string, repo: RepositoryPlaces): { dir: string; label: string } | null {
   const guarded = [
@@ -94,6 +101,7 @@ export function guardOf(path: string, repo: RepositoryPlaces): { dir: string; la
     ...repo.worktrees.flatMap((worktree, index) =>
       worktree.bare ? [] : [{ dir: worktree.path, label: index === 0 ? "the main worktree" : "the worktree" }],
     ),
+    ...(repo.above ?? []).map((dir) => ({ dir, label: "a checkout above this directory," })),
   ].flatMap((entry) => {
     const id = identity(entry.dir);
     return id === null ? [] : [{ ...entry, id }];
@@ -102,8 +110,15 @@ export function guardOf(path: string, repo: RepositoryPlaces): { dir: string; la
     const id = identity(at);
     const inside = guarded.find((entry) => entry.id === id);
     if (inside !== undefined) return inside;
-    if (dirname(at) === at) return null;
+    if (dirname(at) === at) break;
   }
+  // The real path of what is in a directory that cannot be looked at cannot be read either: `path` as it is spelled can.
+  for (let at = resolve(path); dirname(at) !== at; at = dirname(at)) {
+    const id = nameIn(at);
+    const inside = guarded.find((entry) => entry.id === id);
+    if (inside !== undefined) return inside;
+  }
+  return null;
 }
 
 /**
@@ -123,18 +138,27 @@ function existingRealPath(path: string): string {
 }
 
 /**
- * The device and inode of what is at `path`, symbolic links followed: one directory has one, whatever its name. Null
- * when nothing is there or it cannot be read, as a worktree whose directory was removed or is not mounted.
+ * The device and inode of what is at `path`, symbolic links followed: one directory has one, whatever its name. Null when
+ * nothing is there, as for a worktree whose directory was removed or is not mounted, and `nameIn` when it cannot be looked
+ * at for any other reason: a turn can write a worktree record that names any path, and no command may stop at one.
  */
 function identity(path: string): string | null {
   try {
     const stat = statSync(path, { bigint: true });
     return `${stat.dev}:${stat.ino}`;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "EACCES") return null;
-    throw error;
+    const { code } = error as NodeJS.ErrnoException;
+    return code === "ENOENT" || code === "ENOTDIR" ? null : nameIn(path);
   }
+}
+
+/**
+ * What stands for a `path` that cannot be looked at: its name in the directory above it, which `stat` never answers. Names
+ * that differ in case only, or in their Unicode form, count as one: whether the file system tells them apart is not known.
+ */
+function nameIn(path: string): string {
+  const above = dirname(path);
+  return above === path ? path : `${identity(above) ?? above}/${basename(path).normalize("NFC").toLowerCase()}`;
 }
 
 /** The path without symbolic links, so one repository has one key whichever way it is reached; as given when it is gone. */
