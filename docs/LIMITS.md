@@ -1691,14 +1691,20 @@
   stops nothing, unless the time of such a file, as the turn left it, is still to come. Not covered: a file
   delivered as it is with no filter failing, and one committed inside a submodule (known gaps of the cheat
   set, above). SIGINT
-  (Ctrl-C), SIGTERM or SIGHUP to the driver meanwhile is passed on to that git and its filter, which are killed
-  5 seconds later if they have not ended, and `resume` stops the run `terminal (interrupted-agent-turn)`.
+  (Ctrl-C), SIGTERM or SIGHUP to the driver meanwhile is passed on to that git and its filter. git ends at it,
+  and what still runs of the filter is killed then, within milliseconds: a filter gets no time to clean up after
+  itself. A git that does not end is killed 5 seconds later, or at a second signal. `resume` stops the run
+  `terminal (interrupted-agent-turn)`.
   The whole commit has a limit of 30 minutes, chosen, not measured, and no option changes it: past it, git and
-  the filter are killed, and the run stops `terminal (git-error)` with `not committed: the commit was killed at
-  its limit of 1800s`. In a large commit that is about 900 changed files behind a filter that takes 1 s for each
-  and is not `required`, since it cleans each one twice, and about 1,800 when it is. A file written in the second
-  before the commit was cleaned up to 4 times. A process a filter leaves in a session of its own that
-  holds git's error output open holds each git for 2 seconds, not the run. A driver killed with SIGKILL
+  the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
+  killed at its limit of 1800s`. In a large commit that is about 900 changed files behind a filter that takes 1 s
+  for each and is not `required`, since it cleans each one twice, and about 1,800 when it is. A file written in the
+  second before the commit was cleaned up to 3 times. A process a filter leaves in a session of its own that
+  holds git's error output open holds each git for 2 seconds, not the run. The limit and the signals are the
+  commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
+  tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
+  there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
+  ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
   them. End them yourself. The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
@@ -2126,8 +2132,10 @@
   process group or session of their own are not killed, and can change the work tree while the gate runs: one left by a
   turn that exits by itself, one whose parent had ended before the time limit, as a daemon's has, and one
   a filter starts at that commit. The agent
-  runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it, and
-  a driver killed with SIGKILL leaves it running, so `resume` waits for it to end.
+  runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it. A
+  signal that arrives in the last tenth of a millisecond or so of any step can be lost, since Node gives no way to
+  close that window: send it again. A driver killed with SIGKILL leaves the agent running, so `resume` waits
+  for it to end.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your
   environment. The setup command has no time limit at entry, so a hung one holds the run until you
   kill it; after a turn it has one (above). It runs in a process group of its own, as a gate command

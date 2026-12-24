@@ -160,6 +160,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   ended when the driver stops ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). That commit now has a limit of
   30 minutes: past it, a filter that does not end is killed with its git, and the run stops `terminal (git-error)`, saying
   that the commit hit its limit. A process that a filter leaves holding git's output open no longer holds the run.
+  `resume` no longer hangs on a run whose driver was stopped while a Git LFS or git-crypt filter did not end, and
+  `clean` then removes that run.
 - A process that a filter leaves running when the driver commits a turn no longer reaches the gate
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). git runs the filters of its configuration at that
   commit, one the turn set or whose script it changed included, after the turn's own processes are killed. A
