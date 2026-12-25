@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import { constants } from "node:os";
 import type { Writable } from "node:stream";
-import { setImmediate as nextTurn } from "node:timers/promises";
-import type { ProcessResult } from "./driver/ports.js";
+import { setImmediate as nextTurn, setTimeout as wait } from "node:timers/promises";
+import type { LeftRunning, ProcessResult } from "./driver/ports.js";
+import { besideOthers, closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
 import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js";
 
 // Starts the processes of a run: the gate and setup commands, the agent and the gits of a turn's commit. Every process
@@ -26,7 +27,10 @@ import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js
 // too, killed once the process exits: what one leaves running in the background cannot write after the driver's checks
 // of it. So does each git of the driver's commit of a turn that may start a filter, but its process id is not recorded:
 // a driver killed with SIGKILL leaves it running, and a resume does not wait for it.
-const HOLD = 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec "$@"';
+const HOLDS = {
+  3: 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec "$@"',
+  4: 'IFS= read -r go <&4 && [ "$go" = go ] || exit 125; exec 4<&-; exec "$@"',
+} as const;
 
 /** How long a process group killed at its time limit, or by a signal to the driver, gets before SIGKILL. */
 export const KILL_GRACE_MS = 5_000;
@@ -71,6 +75,8 @@ export interface ProcessSpec {
   timeoutMs?: number | null;
   /** Runs the process in a process group of its own, killed after the process exits. */
   ownGroup?: boolean;
+  /** The mark the process and all it starts get, by which what it leaves running is told: none by default. */
+  mark?: Mark;
   /** The hold on the signals that stop the driver which this process shares with others; one of its own by default. */
   signals?: SignalHold;
   graceMs?: number;
@@ -129,6 +135,8 @@ export type ProcessOutcome = ProcessResult & {
   timedOut: boolean;
   /** The transcript, or null when none was written. */
   transcript: string | null;
+  /** What a step may have left running, beside which nothing may go on: left out for none. */
+  left?: LeftRunning;
 };
 
 /** Starts the process `spec` describes and resolves when it has ended. */
@@ -163,13 +171,16 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     };
 
     // By its path: an `sh` that an agent turn puts in a directory of the PATH would otherwise play the check (CORE-1282).
-    const child = spawn("/bin/sh", ["-c", HOLD, "sh", ...spec.argv], {
+    // The mark's file goes to the program as descriptor 3, so the shell waits on the next one then.
+    const { mark } = spec;
+    const holdAt = mark === undefined ? 3 : 4;
+    const child = spawn("/bin/sh", ["-c", HOLDS[holdAt], "sh", ...(mark?.prefix ?? []), ...spec.argv], {
       cwd: spec.cwd,
       env: spec.env,
-      stdio: [spec.stdin, spec.stdout ?? "pipe", "pipe", "pipe"],
+      stdio: [spec.stdin, spec.stdout ?? "pipe", "pipe", ...(mark === undefined ? [] : [mark.file]), "pipe"],
       detached: ownGroup,
     });
-    const hold = child.stdio[3] as Writable;
+    const hold = child.stdio[holdAt] as Writable;
     // The shell may be gone before it reads "go": its exit is reported by "exit".
     hold.on("error", () => {});
 
@@ -240,7 +251,10 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       // A process killed by a signal has no exit code. It is reported as a shell would: 128 plus the signal number.
       const exitCode = code ?? 128 + (signal ? constants.signals[signal] : 0);
       lines?.end();
-      letGo(() => resolve({ exitCode, timedOut, transcript: spec.transcript ?? null }));
+      const settle = (): void => letGo(() => resolve({ exitCode, timedOut, transcript: spec.transcript ?? null }));
+      // What was killed with the group is not what a look by the mark is for.
+      if (mark === undefined || child.pid === undefined) settle();
+      else void groupGone(child.pid).then(settle);
     };
     /** Settles once the signals are given back, or at once under a hold that goes on after this process. */
     const letGo = (settle: () => void): void => {
@@ -329,6 +343,53 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       if (exit !== null) finish();
     });
   });
+}
+
+/** A process of a step: one in a process group of its own, whose every descendant is looked for once it has ended. */
+export interface StepSpec extends Omit<ProcessSpec, "ownGroup" | "mark" | "signals"> {
+  /** What the process is, for a message: "the agent", "the setup command". */
+  who: string;
+  /** Receives what is said of the processes it left running. */
+  say: (text: string) => void;
+}
+
+/**
+ * Runs the process of a step as runProcess does, with a mark that all it starts gets, and once it has ended ends what it
+ * left running in another process group or session, whoever its parent is by then (left-running.ts). What still runs then,
+ * and may be the step's, is in `left`: the caller decides what the step's result is worth.
+ */
+export async function runStep({ who, say, ...spec }: StepSpec): Promise<ProcessOutcome> {
+  let mark: Mark;
+  try {
+    mark = await newMark();
+  } catch (error) {
+    return { spawnError: `cannot mark the processes of ${who}: ${messageOf(error)}`, ...noOutput() };
+  }
+  const signals = holdSignals();
+  signals.cleanups.add(() => killLeft(mark));
+  try {
+    const outcome = await besideOthers(runProcess({ ...spec, ownGroup: true, mark, signals }));
+    if ("spawnError" in outcome) return outcome;
+    const left = await endLeftOf(mark, who, say);
+    return left === null ? outcome : { ...outcome, left };
+  } finally {
+    await signals.release();
+    closeMark(mark);
+  }
+}
+
+/** How long a killed process group gets to be gone: one whose processes nobody reaps never is. */
+const GONE_MS = 500;
+
+/** Waits until no process is left in the group that `leader` led, each of which got SIGKILL. */
+async function groupGone(leader: number): Promise<void> {
+  for (const until = performance.now() + GONE_MS; performance.now() < until; await wait(5)) {
+    try {
+      process.kill(-leader, 0);
+    } catch {
+      return;
+    }
+  }
 }
 
 function noOutput(): { timedOut: false; transcript: null } {

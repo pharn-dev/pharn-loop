@@ -1,6 +1,6 @@
 import { closeSync, openSync } from "node:fs";
 import type { AgentPort, AgentResult } from "../driver/ports.js";
-import { runProcess } from "../process.js";
+import { runStep } from "../process.js";
 import {
   type Adapter,
   type AgentOutput,
@@ -80,9 +80,11 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
         return failed(`cannot read the prompt: ${error instanceof Error ? error.message : String(error)}`);
       }
       const reader = adapter.reader === null ? null : adapter.reader();
-      let started: ReturnType<typeof runProcess>;
+      let outcome: Awaited<ReturnType<typeof runStep>>;
       try {
-        started = runProcess({
+        outcome = await runStep({
+          who: "the agent",
+          say: request.output,
           argv: adapter.argv({
             command: request.command,
             promptPath: request.promptPath,
@@ -105,13 +107,10 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
                   if (event !== null) reader.event(event);
                 },
           timeoutMs: request.timeoutMs,
-          ownGroup: true,
         });
       } finally {
-        // The process was spawned when runProcess returned, and has its own copy of the descriptor.
         closeSync(stdin);
       }
-      const outcome = await started;
       if ("spawnError" in outcome) return failed(outcome.spawnError);
       const { finalMessage, usage } = reader === null ? NOTHING_READ : reader.result();
       return {
@@ -122,6 +121,8 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
         untestable: untestableOf(finalMessage, replySchema),
         usage,
         transcriptPath: outcome.transcript,
+        // The turn is paid for: how it ended is kept, for a run that goes on once none of it runs any more.
+        ...(outcome.left !== undefined && { left: outcome.left }),
       };
     },
   };
@@ -154,7 +155,9 @@ async function readVersion(
   output: (chunk: string) => void,
 ): Promise<VersionRead> {
   const lines: (string | null)[] = [];
-  const outcome = await runProcess({
+  const outcome = await runStep({
+    who: JSON.stringify(requirement.argv.join(" ")),
+    say: output,
     argv: requirement.argv,
     cwd,
     env,
@@ -171,8 +174,9 @@ async function readVersion(
     },
     maxLineChars: VERSION_LINE_CHARS,
     timeoutMs: VERSION_TIMEOUT_MS,
-    ownGroup: true,
   });
+  const { left } = outcome;
+  if (left !== undefined) return { outcome: { spawnError: left.why, timedOut: false, transcript: null }, lines };
   return { outcome, lines };
 }
 

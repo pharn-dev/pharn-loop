@@ -57,6 +57,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     round: [],
     driverPid: 4242,
     driverStart: null,
+    stepMark: 6,
     inFlight: null,
     steps: [],
     stop: null,

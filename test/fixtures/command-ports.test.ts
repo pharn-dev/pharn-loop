@@ -13,6 +13,7 @@ import { startRun } from "../../src/driver/driver.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { fixturePorts, hostSandbox, readRunLog } from "../support/driver-harness.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+import { letEndSoon } from "../support/let-end.js";
 import { waitFor } from "../support/wait.js";
 
 const ports = createCommandPorts(isolatedGitEnv());
@@ -159,6 +160,53 @@ describe("the gate", () => {
     expect(outcome).toEqual({ exitCode: 0, timedOut: false, tail: "" });
     await waitFor(() => !isAlive(pid));
   });
+
+  test.each([
+    ["the setup command", true],
+    ["the gate command", false],
+  ])(
+    "%s: what it leaves in a session of its own is ended, or its result does not count",
+    async (who, setup) => {
+      const starts = (dir: string, how: string): string => `${how}; until [ -s pid ]; do sleep 0.02; done; cd ${dir}`;
+      const pidIn = (dir: string): number => {
+        const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
+        onTestFinished(() => {
+          if (isAlive(pid)) process.kill(pid, "SIGKILL");
+        });
+        return pid;
+      };
+      const perl = `perl -e 'use POSIX; exit if fork; setsid; open my $f, ">", "pid"; print $f $$; close $f; exec "sleep", "60"' > /dev/null 2>&1`;
+      const own = scratch();
+      let said = "";
+      const output = (text: string): void => {
+        said += text;
+      };
+      const ended = await ports.gate.run({
+        ...request(starts(own, perl), own, 60_000),
+        setup,
+        output,
+        tailBytes: 1_000,
+      });
+      expect(ended).toEqual({ exitCode: 0, timedOut: false, tail: "" });
+      // Said to the person, and not in what the next prompt can hold.
+      expect(said).toContain(`pharn-loop: ended what ${who} left running: ${pidIn(own)} (`);
+      // Without what shows whose it is. The wait for it is shortened from here on only: the result above has to count, also
+      // when a test of another file leaves such a process just then.
+      letEndSoon();
+      const other = scratch();
+      const drops = `(ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec 3<&-; ${perl})`;
+      const lost = await ports.gate.run({ ...request(starts(other, drops), other, 60_000), setup });
+      const why = expect.stringContaining(`it cannot tell whether ${who} left these running, `);
+      const processes = expect.arrayContaining([expect.objectContaining({ pid: pidIn(other) })]);
+      expect(lost).toEqual({ spawnError: why, timedOut: false, tail: "", left: { why, processes } });
+      // Killed at its limit too: that is kept beside it.
+      const late = scratch();
+      const slow = await ports.gate.run({ ...request(`${starts(late, drops)}; exec sleep 60`, late, 3_000), setup });
+      expect(slow).toMatchObject({ spawnError: why, timedOut: true, left: { why } });
+      expect(slow.left?.processes).toContainEqual(expect.objectContaining({ pid: pidIn(late) }));
+    },
+    90_000,
+  );
 
   test("endGroup kills what is left in the process group of a leader that has ended, and nothing while a process has the leader's id", async () => {
     const dir = scratch();

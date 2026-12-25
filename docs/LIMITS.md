@@ -216,9 +216,7 @@
   `--coverage` and `--junit`, and their keys, refuse that path, in any case, even with the strict
   policy off: the check would write the policy over the report, hand it to pharn-guard as the
   report, and remove it.
-  A process that a turn left running, outside the driver's kill, can rewrite the file while the check
-  reads it: the same limit as a process that changes the work tree during the gate
-  (below). A driver killed during the check leaves the file; `resume` does not count it as a change
+  A process that a service outside the run starts can rewrite the file while the check reads it (item on what a step leaves running, below). A driver killed during the check leaves the file; `resume` does not count it as a change
   and replaces it. Only `strictTestIntegrity: false` in `.pharn/loop.json` at the base turns the
   policy off: no option of the command line does, and the run's own copy is not read. The summary
   then says `test integrity: block; strict policy off: strictTestIntegrity is false in
@@ -373,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -428,8 +426,12 @@
   ignores, once the round after `answer` moved that file beside the worktree. So is code that a process a filter left running wrote where
   git ignores it, once a gate command had made its directory: the driver kills that process when git ends,
   unless the driver is killed with SIGKILL meanwhile, and then the run is not judged
-  ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), or the process is in a session of its own (known gap
-  [CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). So is code that a clean filter the turn sets in the git
+  ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)),
+  or the process is in a session of its own: then it is ended too, or the run stops
+  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). Where that process was started by node, as one that a turn or a clean filter
+  starts so, the code is red on Linux, and on macOS the run stops `terminal (agent-failed)`
+  or `(git-error)`, or `run` refuses to start. So does one that gives the driver's own marked process another mark
+  and takes that for its own, on Linux too: the run stops `terminal (git-error)`. So is code that a clean filter the turn sets in the git
   directory of a checked-out submodule writes there, which the driver's own read of the round's tree ran.
   `ident`,
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
@@ -635,22 +637,23 @@
     name, such as `node`, can do the same ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). Look
     at that directory before you start another run or answer. `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
-  - **Code that a process in a process group or session of its own writes where git ignores it, while the
-    gate runs.** An agent turn that exits by itself, a filter when the driver commits the turn, or a program
-    an earlier run's turn left in git's configuration when the next `run` starts, can
-    start such a process. No kill of the turn's, the commit's or the driver's group reaches it. It can wait for a gate
-    command to make `dist/` and write there the code the tests load, which no commit holds. A file git
-    does not ignore that it leaves changed while the gate commands run stops the run instead, since the
-    round's tree is compared with the commit and after each gate command; what it puts back in time, or
-    writes while the check runs, is not seen (the items on what a gate command writes and on the strict
-    policy file). Closing it needs a way to find or contain such a process
-    ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
-  - **The same code, written by a process that an earlier start of `run` named and refused to start beside.**
-    `run` ends what its first gits left running in its process group when it can show that they started it. When
-    such a process took off what shows it, `run` names it and refuses to start (item on such programs below). It
-    keeps no note of that: a second start finds the process there before its first git, or is in another process
-    group, and goes on beside it ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). So end the process
-    that the message names before you start again.
+  - **Code that a process an earlier start of `run` named and refused to start beside writes where git ignores it,
+    while the gate runs.** `run` ends what its first gits left running when it can show that they started it. When
+    such a process took off what shows it, `run` names it and refuses to start. It keeps no note of that: a second
+    start finds the process there before its first git, and goes on beside it: a job of yours that ran
+    before looks the same, on macOS any one started with `nice`, and to refuse would stop every run beside it. Whether it
+    stays so is to be decided ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). So end the
+    process that the message names before you start again.
+  - **The same code, written by a process that took the mark of another run's steps for its own while that run goes
+    on.** What a step of another pharn-loop leaves is that run's to end, so it does not stop yours. A process can
+    always be nicer, or lower its limit on file locks, to the value the other run gives its steps (item on what a step
+    leaves running, below). It has to be one that such a run gives: a value the turn makes up stops the run. Whether it stays so is to be decided ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing the system shows tells the two apart then, and to stop would have what one run leaves stop every
+    other run on the machine.
+  - **The same code, written on Linux by a chain of processes that each start the next and end within a millisecond or
+    two.** Linux lists the ids of the processes first and each is read after, so a look sees none of the chain, after any
+    step. Whether it stays so is to be decided
+    ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing there shows all of them at one moment, as `ps` does on macOS, where such a chain stops
+    the run. A namespace of process ids around each step would close it.
   - **The same code, where another sandbox on macOS hides the processes of the machine from `run`.** `run` then
     says that it cannot look for what git left running, and goes on
     ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)).
@@ -841,7 +844,7 @@
     does a shallow clone cut at the base or before it. When git cannot say, pharn-guard runs and
     fails on its own.
   - Not covered: what the git directory takes from your repository, its objects and `shallow` (below);
-    and a process an agent turn or a gate command left running, which runs as your user and can write
+    and a process that a service outside the run starts (item on what a step leaves running, below), which can write
     to the temporary directory while the check reads it. The directory is removed as far as it can
     be: one that cannot be, such as one a process left running still writes to, stays in the
     temporary directory, named `pharn-loop-git-` and six characters, and the check keeps its result.
@@ -935,7 +938,7 @@
   - root, a changed system clock or edited inodes: the times of what changed in the work tree are
     forged. GitHub-hosted runners give passwordless `sudo`. Only a gate that cannot write the work
     tree closes these;
-  - a process a command leaves running in its own session: what it writes while a later gate
+  - a process that a service outside the run starts (item on what a step leaves running, below): what it writes while a gate
     command runs is named as written by that command, and a change it leaves between two commands
     by the next one's comparison, but what it writes and puts back between two commands, while the
     check runs, or during the next agent turn, which commits it as the turn's, is not;
@@ -1230,9 +1233,8 @@
     turn can change by writing outside the worktree, such as in your home directory
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); a git that the setup command or a gate
     command starts, which runs the filters of your configuration as it would for you, and has git-lfs
-    download an object as it would for you; a process a turn, or its
-    filter when the driver commits the turn, started in a process group or session of its own
-    ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); the
+    download an object as it would for you; a process that a service outside the run
+    starts (item on what a step leaves running, below); the
     files a checked-out submodule holds beside those of its commit (next paragraph); and a setup command
     that checks files out again. How each kind of project ends is [measured](../measurements/checkout-conversions.md).
 
@@ -1343,10 +1345,10 @@
       directory or `.git/worktrees` is a symbolic link, when its `commondir` names another git directory than your
       repository's, or when another file system is mounted at `modules/` or in one of them. It stops too when
       the name of a submodule is not UTF-8.
-    - A process a turn left running can put a link in the place of one of these directories while a round writes
-      it, and the round then goes on in the directory the link names: in a repository of yours it deleted the
-      index and the hooks, and the commits stayed. Such a process runs as you, so it can delete those files
-      itself ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+    - A process that runs beside a round can put a link in the place of one of these directories while the round
+      writes it, and the round then goes on in the directory the link names: in a repository of yours it deleted the
+      index and the hooks, and the commits stayed. What a step leaves is ended or stops the run before the next round (item on what a
+      step leaves running, below), but a service outside the run can start one. It runs as you, so it can delete those files itself.
     - It takes at most 0.12 s a round for one submodule and 1.5 s for 50 on the machine it was measured on
       ([measured](../measurements/setup-submodule-programs.md)).
     - Not covered: a git directory elsewhere that the setup command itself gives a submodule at entry, which
@@ -1383,13 +1385,12 @@
     what its new worktree holds beside the base to such a directory too, before its first step (item on fetches
     below).
   - Not covered: a file outside the worktree, in the directories above it, the home directory or the
-    git directory, and what a process in a process group or session of its own (known gaps above) writes after the removal
-    ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); code the
+    git directory, and what a process that a service outside the run starts writes after the removal
+    (item on what a step leaves running, below); code the
     setup command runs that the comparison with the base does not reach (below,
     [measured](../measurements/setup-turn-code.md)): a file a script names by a path it computes, a
     file that a file inside a submodule names when that submodule is not checked out where `run` starts, a dependency from a registry or a git remote with an
-    install script, which needs the network, and a process the setup command starts in a session of its
-    own, which writes after the driver's checks ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
+    install script, which needs the network ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
     runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
     they read a build's output (known gaps above); a program that your global configuration names, which a turn that can write your home directory can change
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); and the test command after the test turn, which
@@ -1602,8 +1603,8 @@
       (`--separate-git-dir`); your home directory
       ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); a program that git looks up on the `PATH`
       ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)); what a hook or a setting that a command writes for a later git of its own
-      does before the command ends; and what a process left running writes after the comparison
-      ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). husky, lefthook and pre-commit themselves were not run for
+      does before the command ends; and what a process that a service outside the run starts writes after the comparison
+      (item on what a step leaves running, below). husky, lefthook and pre-commit themselves were not run for
       this: husky by the files its install writes.
     - Each comparison takes about 60 ms: two after each agent turn, one after each setup command, two after each gate
       command. A repository whose configuration names 20,000 branches that track another takes about 0.8 s for each.
@@ -1718,9 +1719,8 @@
   that ends the round, and the commands after it do not run: the run stops
   `blocked-at-entry (base-unmeasured)`, or `base-red` when a command before it was red. Later it is
   red, and the fix turn is told it timed out. A run is never green on an unmeasured command. What a gate command leaves
-  running in its group is killed when it exits. A process it started in a session of its own is
-  outside the group: it is killed at the time limit while it still has its parent, and
-  not when the command exits by itself.
+  running in its group is killed when it exits, and what it left in another group or session is ended
+  or stops the run (item on what a step leaves running, below).
 - **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
   words, without the task, its criteria, the commands and what was red, stay within 1,024 bytes;
   the largest [measured](../measurements/prompt-size.md) 952. No agent run has shown yet whether
@@ -1884,7 +1884,8 @@
   the first step, and what a round's checkout writes is compared with the commit (the item on
   rounds that start from the turn's commit alone, above). Each git of that commit runs in a session,
   and so a process group, of its own, and what a filter leaves running in that group is killed once that
-  git ends ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So a filter has no terminal
+  git ends ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), and in another one before the commit is made
+  (item on what a step leaves running, below). So a filter has no terminal
   there: one that asks for a passphrase on it fails. A filter that fails on a file the run changed
   stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the stop names the file: git
   alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean a changed
@@ -1913,7 +1914,7 @@
   attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
   not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
   the log names the commit. A process a filter leaves in a session of its own that
-  holds git's error output open holds each git for 2 seconds, not the run. The limit and the signals are the
+  holds git's error output open holds each git for 2 seconds, and is ended after the last. The limit and the signals are the
   commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
   tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
   there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
@@ -2076,41 +2077,41 @@
     start of the next `run`**, which reads the base and makes its worktree with that configuration and a git
     that may fetch, as a partial clone needs. What it did there does not reach the gate
     ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). Once the worktree is made, `run`:
-    - ends what those gits left running in `run`'s own process group, and names each by its id, its command and
-      its start. It sends a signal to a process only when it can show that one of these gits started it. Each of them
+    - ends what those gits left running, in whatever process group or session, and names each by its id, its command and
+      its start, as after every step (item on what a step leaves running, below). It sends a signal to a process only when it can show that one of these gits started it. Each of them
       starts with a mark, which what it starts gets too:
-      - on macOS a nice value 6 above `run`'s, which nothing lowers again without root, and a file with no name, open
+      - on macOS a nice value at least 6 above `run`'s and above 0, which nothing lowers again without root, and a file with no name, open
         as descriptor 3. A process that holds the file is git's. One that is less nice is not.
-      - on Linux a limit on file locks that is this run's own number, which nothing raises again without root and the
+      - on Linux a limit on file locks that is this step's own number, which nothing raises again without root and the
         kernel does not enforce. A process with that number is git's. One with no limit is not.
-        Tested on Ubuntu 26.04, not on 24.04 or another Linux. `run` tries the mark on a process of its own first.
-        Where it does not hold there, `run` ends nothing and refuses beside each new process whose parent has ended.
+        Tested on Ubuntu 26.04, not on another Linux.
+
+      `run` tries the mark on a process of its own first, and does not start where it does not hold.
 
       What is git's gets SIGTERM, and SIGKILL when it still runs a second after that. So the daemon of
       `git credential-cache` ends when a fetch of this `run` started it, and git asks for that password again.
-    - refuses to start, names the process and sends it no signal, when one that started in the group meanwhile is not
-      told, and it, or another such one, is there for a second: on macOS one at least as nice as those gits that is not
+    - refuses to start, names the process and sends it no signal, when one that started meanwhile is not
+      told, and it, or another such one, is there for a minute: on macOS one at least as nice as those gits that is not
       shown to hold the file, on Linux one with another limit. That is a program that took the mark off, a program that Python
       or node started for git, since both close such a file, or on macOS one of a chain of processes that each start the
       next and end at once: `ps` shows it, and `lsof`, which shows the file, does not. End what is not yours, and start again.
-    - can refuse so for a process of yours too, and sends that one no signal either. It is one that started in `run`'s
-      process group after `run` did and before its worktree was made, though not while `run -` waited for the task, whose
+    - can refuse so for a process of yours too, and sends that one no signal either. It is one of yours that
+      started after `run` did and before its worktree was made, though not while `run -` waited for the task, whose
       parent has ended, and which:
       - on macOS is 6 or more nicer than `run`, such as a job a script starts with `nice -n 10`;
-      - on macOS is as nice as `run`, when `run` itself was started at nice 20, as in `nice -n 20 ./ci.sh`: no value is
-        higher, so every such job looks like git's;
-      - in a sandbox on macOS that refuses to make a process nicer, is any at all;
-      - on Linux has a limit on file locks that `run` does not have, or is any at all where the shell cannot set that limit;
-      - was left by the gits of another `run` in the same group.
+      - on Linux has a limit on file locks that `run` does not have. There its parent need not have ended when that is in
+        another session.
     - leaves alone each process that lacks the mark, whether its parent still runs or not. Tested in one process group
       with `run`: a job a script starts meanwhile, what the program that writes the task of `run -` leaves running, a second
       `run`, a server that a target of `make -j` leaves, and the `tee` of a block at the end of a pipe in zsh. By reasoning
-      alone: the same in a container where process 1 is in `run`'s group.
+      alone: the same in a container where process 1 is in `run`'s group. Leaves alone too a job of launchd, such as
+      Spotlight's, and what a step of another pharn-loop started.
     - keeps the first gits in your process group: in one of their own Ctrl-C would not reach a fetch, and `ssh` could
       not ask for a passphrase on the terminal.
     - says that it cannot look, and goes on, where the processes cannot be read: in a sandbox on macOS that hides them
-      (known gap above), and, by reasoning alone, where `lsof` is missing or takes over 10 s, as beside a network mount
-      that does not answer. In a sandbox that only refuses to start `ps`, as Seatbelt does with a profile that allows
+      (known gap above). By reasoning alone, where `lsof` is missing or takes over 10 s, as beside a network mount that
+      does not answer, it refuses beside what it finds, since nothing shows whose it is. Once it could read them, a look that
+      cannot refuses to start. In a sandbox that only refuses to start `ps`, as Seatbelt does with a profile that allows
       everything, it looks as anywhere else, but does not see the chain above.
     - copies the base again from its objects' content, and refuses to start when the configuration or the
       `package.json` it read is not what that copy holds: such a program can also change the first copy, a file of the
@@ -2133,15 +2134,14 @@
     - This takes as long as a round's copy and checkout
       ([measured](../measurements/run-start.md)).
 
-    Not covered: a process in a process group or session of its own, or one that a git of another command or of a
-    `run` that did not start left ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); a process that took the
-    mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. After a
+    Not covered: a process that a git of another command left, or one that a service started for git; a process that
+    took the mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. After a
     run of an agent you do not trust, read `.git/config`, the files it includes, `.git/hooks` and the directory `core.hooksPath` names before you start another.
 
     By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux the
     chain above, which a listing of `/proc` can miss, since it shows each process at another moment and nothing
     there shows all at one: `run` then says nothing of it; and a process that took the mark off and that another in
-    `run`'s group takes in as its child. A new process that gets the id of one of git's between the reading and the
+    `run`'s session takes in as its child. A new process that gets the id of one of git's between the reading and the
     signal, a few milliseconds, would get the signal.
 
     Ctrl-C while `run` starts, before it prints the run's id, leaves its worktree, its branch and its lock, and a copy
@@ -2188,7 +2188,7 @@
       run stops, and git you run reads it. The stop does not say how to repair it
       ([CORE-1385](https://linear.app/pharn-dev/issue/CORE-1385)). A run that stops after its check passed
       keeps its turns' commits on its branch, not squashed;
-    - a process an agent turn or a gate command left running can write between the copy and the
+    - a process that a service outside the run starts can write between the copy and the
       read.
 - **Take a green run by the id of its squash.** The commit whose id the summary prints after `squash:` holds
   the tree the gate judged. Its id is the hash of its content, and a git that receives objects by a push, a
@@ -2271,7 +2271,7 @@
     repository; an object stored under another's id in the repository of a submodule, the run's copy or your
     checkout's, from which a push still sends what the ids name; an object of the history before the base; the files
     inside a tree or commit that your own replace ref leads to; git's global configuration and your shell's variables;
-    what a process a turn left running writes ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and
+    what a process that a service outside the run starts writes (item on what a step leaves running, below), and
     everything written after the look. A false reverse index or bitmap of a pack shows no other code: a push or a
     clone then fails.
 - **The git that judges a run is found once, and never in the run's worktree.** A relative entry of
@@ -2557,26 +2557,87 @@
 - **An agent turn has a time limit**, `--agent-timeout` minutes (60 by default, at most 35791, the
   longest delay Node's timer can wait). Past it, the turn's
   process group gets SIGTERM, then SIGKILL 5 seconds later, and so does every process it started outside
-  the group that still has its parent. What the first such turn of a run left is
+  the group that still has its parent. What had none is ended or stops the run after that, as when a turn exits (next item). What the first such turn of a run left is
   committed and judged by the gate like any other turn, so a run can end green on a turn that was
   killed, and the fix turn after a red one is not told that the turn before it was. The second, in a
   row or not, stops the run `terminal (agent-timeout)`. When a turn exits, whatever it left running in its group is killed,
   and so is what a filter leaves running in git's group when the driver then commits the turn, unless the driver is
-  killed with SIGKILL meanwhile. Three kinds of process in a
-  process group or session of their own are not killed, and can change the work tree while the gate runs: one left by a
-  turn that exits by itself, one whose parent had ended before the time limit, as a daemon's has, and one
-  a filter starts at that commit. The agent
+  killed with SIGKILL meanwhile. The agent
   runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it. A
   signal that arrives in the last tenth of a millisecond or so of any step can be lost, since Node gives no way to
   close that window: send it again. A driver killed with SIGKILL leaves the agent running, so `resume` waits
   for it to end.
+- **What a step leaves running is ended, or stops the run**, in whatever process group or session it is and whoever its
+  parent is by then ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A step is an agent turn, the setup command, a gate command, the check or the driver's commit
+  of a turn. Each starts with the mark that the first gits of `run` have (item on fetches, above), and once it has ended
+  the driver looks at every process of the machine:
+  - What is shown to be the step's gets SIGTERM, and SIGKILL when it still runs a second later. The output names it, and
+    the run goes on. On Linux that is what the step started and did not lower its own limit, so nearly everything an
+    honest step leaves. On macOS it is what still holds the step's file, such as a daemon that a shell or perl started.
+  - What the mark does not tell from a process of yours gets no signal. It is given a minute to end by itself: the
+    `git gc` that git can start after a commit took 25 s here in a repository of 220 MB. Then the step's result does not
+    count and the run stops: `terminal (agent-failed)` after an agent turn, `terminal (git-error)` at the driver's commit,
+    `terminal (gate-error)` after a gate command or a later setup command, `blocked-at-entry (setup-failed)` after the first
+    setup command, and `terminal (check-error)` after the check. So does one that is the step's and that the system does not
+    let the driver end, as a process of root's. The output, `status` and the summary name each by its id, its command and its
+    start, and say what to do.
+  - **On macOS a process that node or Python starts in a session of its own during an agent turn stops the run**, since both
+    close the step's file for what they start. On Linux the same process is ended and the run goes on. The turn is paid for
+    and not lost: its commit is on the run's branch, and once each process named that is not yours has ended,
+    `pharn-loop resume <id>` goes on from there with the gate, without the turn again. While one still runs, `resume`
+    refuses and names it. After any other step start the run again: only an agent turn is gone on from.
+  - The first setup command and the commands at entry are no exception, and stop the run before any model is paid. **A
+    service that a command starts on purpose is ended, or stops the run**: `pg_ctl start`, `redis-server --daemonize yes`, a
+    dev server, the daemon of Gradle or Nx. To end it once does not help where the command starts it each time: start it
+    before the run, have the command not start it, or start it in the gate command that needs it and stop it there. By
+    reasoning alone, `docker compose up -d` leaves no process of the step's: the daemon that runs the containers is not one.
+  - An ordinary turn of Claude Code 2.1.346 and Codex 0.170.0 leaves nothing, and a job their shell left in the background
+    is ended ([measured](../measurements/left-running.md) on macOS, with a stand-in for the model). Not measured: their MCP
+    servers, hooks and plugins, a template command, and either of them on Linux.
+  - **Runs that go on side by side do not stop each other.** On macOS each driver gives its steps a nice value that no
+    other driver on the machine gives: it keeps a process of its own, `pharn-loop-mark` in a list of processes, whose
+    command line says that value, and takes another when it finds its own there. What a step of another run left is so told
+    from this one's, also after that run has ended, when it was there for 5 seconds before. On Linux each driver has numbers
+    of its own. There are 15 values for drivers at nice 0, 10 at nice 5 and one at nice 19: of more drivers at once than that
+    two share one, and then what a step of one started can stop the other. So can what a driver killed with SIGKILL left.
+  - A step that ends the driver's own `pharn-loop-mark` process, changes its nice value or its limit, or has another process
+    take its id does not count, and nor does any step after it. No step counts either when that process
+    was ended before the driver first looked. No process gets a signal for that. Each look holds the
+    process with that id to be the driver's child, in its process group, with the start, the command line and the value it had.
+  - **A run does not start where its steps cannot be marked**, and says why before any model is paid: at nice 20 on macOS,
+    where no process can be nicer (at 19 and below it starts), in a sandbox that refuses to make a process nicer, and on
+    Linux where the limit on file locks is below 2^41 already or `/bin/sh` cannot set it. `resume` and `answer` refuse the same way.
+  - On macOS a step runs at a nice value at least 6 above the driver's and above 0, or at 20, so it gets less of a processor that other
+    work wants too. On Linux its limit on file locks is a number over 2^40, and the kernel does not enforce that limit: with
+    a limit of one, three locks are taken on Ubuntu 26.04.
+  - **On macOS a job of yours can stop the run**: one started with `nice` at 6 or more, counted from the driver's value, while a step runs,
+    whose shell has ended, and that is no job of launchd. It gets no signal. After an agent turn wait for it, and resume.
+  - The look at what the last check left comes before the driver makes the commit a green run delivers and before it looks
+    at what git shows of it (item on taking a green run by the id of its squash, above): with a process still there that
+    may be a step's, there is no such commit, and the run's branch stays at the turn's.
+  - A signal that stops the driver (SIGINT, SIGTERM, SIGHUP) first ends what the step in flight is shown to have left. After a
+    driver killed with SIGKILL, `resume` looks for what started since the step in flight did and has a mark that driver can
+    have given, which the run's state records, whatever nice value or limit `resume` itself has. When it can no longer look,
+    it takes nothing for gone, and refuses or stops as if something ran. It sends it no signal. When the step was an agent turn the run stops
+    `terminal (interrupted-agent-turn)` and names it, else `resume` refuses while it runs.
+  - Not covered: on Linux a chain of processes that each start the next and end within a millisecond or two, after any step,
+    a known gap that the cheat fixture set holds. Linux lists the ids of the processes first and each is read after, so a
+    look sees none of the chain. It would take a namespace of process ids around each step.
+  - Not covered: a process that a service outside the run starts for a step, such as launchd, `systemd --user`, cron, a
+    container daemon or a tmux server that ran before, since it is no process of the step's (`--sandbox`,
+    [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); root, also through a `sudo` with no password, as on GitHub-hosted
+    runners, which can take the mark off; and a sandbox on macOS that hides the machine's processes (known gap above): the
+    output then says once that it cannot look, and the run goes on.
+  - Tested on macOS 27 and on Ubuntu 26.04 only. By reasoning alone: another Linux, a container, also one whose process 1 is
+    in the driver's process group, a Linux desktop, where `systemd --user` takes in a process whose parent ended, and root.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your
   environment. The setup command has no time limit at entry, so a hung one holds the run until you
   kill it; after a turn it has one (above). It runs in a process group of its own, as a gate command
   does: what it leaves running when it exits is killed, at entry too, so a service it starts in the
   background is not there for the gate commands. Start such a service before the run
-  ([CORE-1361](https://linear.app/pharn-dev/issue/CORE-1361)). A process it starts in a session of its
-  own is not killed. A driver killed with SIGKILL kills nothing: `resume` first kills what is left in
+  ([CORE-1361](https://linear.app/pharn-dev/issue/CORE-1361)). One that puts itself in a session of its
+  own, as `pg_ctl start` and `redis-server --daemonize yes` do, is ended too, or stops the run (item above). A driver killed
+  with SIGKILL kills nothing: `resume` first kills what is left in
   the process group of the step in flight once that step's process has ended. It kills nothing while
   a process has the group's id, nor where the process list cannot be read.
 - **Usage is what the agent reports.** Claude Code and Codex report tokens, and Claude Code a cost

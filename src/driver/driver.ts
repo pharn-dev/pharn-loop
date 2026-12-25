@@ -19,6 +19,7 @@ import {
   type FileStats,
   type GateResult,
   iterationsRef,
+  type LeftRunning,
   type ObjectCopy,
   type Ports,
   type Shown,
@@ -42,7 +43,7 @@ import {
   type TestCounts,
   type TestFirstMode,
 } from "./state.js";
-import { stopReason } from "./stops.js";
+import { type StopReason, stopReason } from "./stops.js";
 import { tailText } from "./tail.js";
 
 // The driver: it runs the state machine until a stop, one step at a time. Every step goes through the same four
@@ -243,6 +244,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     round: [],
     driverPid: ports.selfPid,
     driverStart: ports.processStart(ports.selfPid),
+    stepMark: await ports.stepMark(),
     inFlight: null,
     steps: [],
     stop: null,
@@ -275,6 +277,7 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   } catch (error) {
     return { kind: "refused", reason: `cannot read its state: ${message(error)}` };
   }
+  if (state.stop?.goesOn !== undefined) return resumeAfterLeft(state, ports);
   if (state.stop !== null) {
     // A driver killed after recording the stop and before its last log line leaves the log one line short, and one
     // killed after recording a green stop may not have squashed it.
@@ -298,7 +301,7 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
   const changed = await settingsRefusal(state, ports);
   if (changed !== null) return { kind: "refused", reason: changed };
-  const self = { driverPid: ports.selfPid, driverStart: ports.processStart(ports.selfPid) };
+  const self = await driverOf(ports);
 
   // A step in flight with no process id never ran: its command waits until its id is recorded. It is run again.
   if (inFlight !== null && isInterruptedTurn(inFlight)) {
@@ -312,19 +315,27 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
       readHead(ports, state),
       ports.store.writtenTranscript(state.id, inFlight.seq),
     );
+    // Nothing runs after it, but the next run would start beside what it left, and take it for a person's.
+    const left = await leftBy(state, inFlight, ports);
     state = {
       ...state,
       ...self,
       inFlight: null,
       phase: "stopped",
       steps: [...state.steps, record],
-      stop: stopReason("interrupted-agent-turn", stepName(inFlight)),
+      stop: withLeft(stopReason("interrupted-agent-turn", stepName(inFlight)), left),
     };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
     return { kind: "stopped", state, ran: true };
   }
 
+  // What the step's process started outside its group outlives the kill above, and would run beside the steps that follow
+  // (CORE-1533).
+  if (inFlight !== null && inFlight.pid !== null) {
+    const left = await leftBy(state, inFlight, ports);
+    if (left !== null) return { kind: "refused", reason: beforeResume(left) };
+  }
   // Asked before anything is written: a refused resume leaves the run as it was, to go on once the agent is updated.
   const unsupported = await agentRefusal(state, ports);
   if (unsupported !== null) return { kind: "refused", reason: unsupported };
@@ -336,6 +347,71 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   state = { ...state, ...self, inFlight: keptInFlight };
   ports.store.write(state);
   return { kind: "stopped", state: await drive(state, ports, setAside), ran: true };
+}
+
+/** What `step`, of the driver of `state`, which is gone, may have left running, or null. */
+const leftBy = (
+  state: RunState,
+  step: InFlight | StepRecord,
+  ports: Pick<Ports, "leftSince">,
+): Promise<LeftRunning | null> =>
+  ports.leftSince({ since: step.startedAt, step: `its step ${stepName(step)}`, mark: state.stepMark });
+
+/** What a refused resume says of what still runs. */
+const beforeResume = (left: LeftRunning): string => `${left.why}, then resume the run, or start a new one`;
+
+/** `stop` with what may still run beside it, and, with `says`, why that stopped the run where the stop has no other why. */
+function withLeft(stop: StopReason, left: LeftRunning | null, says = true): StopReason {
+  if (left === null) return stop;
+  const why = stop.why ?? (says ? left.why : undefined);
+  return {
+    ...stop,
+    ...(why !== undefined && { why }),
+    ...(left.processes.length > 0 && { left: left.processes }),
+  };
+}
+
+/** What a turn and then the gits of its commit left, with why the commit says it cannot go on beside that. */
+function bothLeft(turn: LeftRunning | null, commit: LeftRunning | null): LeftRunning | null {
+  if (turn === null || commit === null) return commit ?? turn;
+  const known = new Set(turn.processes.map(({ pid, start }) => `${pid} ${start}`));
+  const others = commit.processes.filter(({ pid, start }) => !known.has(`${pid} ${start}`));
+  return { why: commit.why, processes: [...turn.processes, ...others] };
+}
+
+/** What names this driver in the state: its process, and what tells its steps' processes. */
+const driverOf = async (
+  ports: Pick<Ports, "selfPid" | "processStart" | "stepMark">,
+): Promise<Pick<RunState, "driverPid" | "driverStart" | "stepMark">> => ({
+  driverPid: ports.selfPid,
+  driverStart: ports.processStart(ports.selfPid),
+  stepMark: await ports.stepMark(),
+});
+
+/**
+ * Goes on with a run that stopped on what an agent turn may have left running, once none of that runs any more. The turn
+ * is not run again: how it ended is recorded, its work is committed, and the next round starts from that commit alone.
+ */
+async function resumeAfterLeft(stopped: RunState, ports: Ports): Promise<ResumeResult> {
+  const { stop } = stopped;
+  const turn = stopped.steps.at(-1);
+  if (stop?.goesOn === undefined || turn === undefined)
+    throw new Error(`run ${stopped.id} did not stop on what a turn left`);
+  const state: RunState = { ...stopped, stop: null, phase: stop.goesOn };
+  const blocked = resumeBlocker(state, ports);
+  if (blocked !== null) return { kind: "refused", reason: blocked.reason };
+  const left = await leftBy(state, turn, ports);
+  if (left !== null) return { kind: "refused", reason: beforeResume(left) };
+  // After that one: what the turn left could have changed a hook until it ended.
+  const changed = await settingsRefusal(state, ports);
+  if (changed !== null) return { kind: "refused", reason: changed };
+  const unsupported = await agentRefusal(state, ports);
+  if (unsupported !== null) return { kind: "refused", reason: unsupported };
+  const setAside = mayHoldOthersFiles(state, ports);
+  completeLog(state, ports);
+  const goesOn = { ...state, ...(await driverOf(ports)) };
+  ports.store.write(goesOn);
+  return { kind: "stopped", state: await drive(goesOn, ports, setAside), ran: true };
 }
 
 /**
@@ -380,8 +456,7 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
   completeLog(state, ports);
   state = {
     ...withAnswers(state, text),
-    driverPid: ports.selfPid,
-    driverStart: ports.processStart(ports.selfPid),
+    ...(await driverOf(ports)),
   };
   ports.store.write(state);
   return { kind: "stopped", state: await drive(state, ports, setAside), ran: true };
@@ -769,19 +844,23 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // A build turn that replied with questions and left HEAD and the work tree as the last step did asked instead of
     // building: it is not committed. Any other turn is, and its questions are dropped.
     const questions = result.questions ?? null;
-    const asked = step.kind === "build" && exitCode === 0 && !timedOut && questions !== null && leftAsWas(ports, state);
+    // While something may run that a turn left, nobody is asked: `answer` would go on beside it.
+    let left = result.left ?? null;
+    const alone = left === null && exitCode === 0 && !timedOut;
+    const asked = step.kind === "build" && alone && questions !== null && leftAsWas(ports, state);
     // A test turn that answered that the task has no behaviour to test, and changed nothing, is not committed either.
-    const untestable =
-      step.kind === "test" && exitCode === 0 && !timedOut && result.untestable === true && leftAsWas(ports, state);
+    const untestable = step.kind === "test" && alone && result.untestable === true && leftAsWas(ports, state);
     // The hooks and git settings are compared before the turn is committed: the commit runs the filters they name, and one
     // that the turn set could put them back (CORE-1577). A turn that changed one is not committed. One that asked is not
     // stopped for it here: the summary names the change, and `answer` refuses.
     const leaves = step.kind === "test" ? "nothing" : "hooks";
-    const left = promptPath === null ? [] : await readSettingChanges(ports, state, step, leaves);
-    const held = left === "unreadable" || (left.length > 0 && !asked);
-    const notCommitted =
+    const altered = promptPath === null ? [] : await readSettingChanges(ports, state, step, leaves);
+    const held = altered === "unreadable" || (altered.length > 0 && !asked);
+    const uncommitted =
       promptPath === null || asked || untestable || held ? null : await commitTurn(ports, state, step, programs);
-    const committed = notCommitted === null && !held;
+    const notCommitted = uncommitted?.why ?? null;
+    const committed = uncommitted === null && !held;
+    left = bothLeft(left, uncommitted?.left ?? null);
     // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit
     // to the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
     const workTree = committed ? readWorkTreeAfter(ports, state, step) : null;
@@ -808,7 +887,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // After the commit of a turn, which may have run a script of the turn's by a filter that was there, once more.
     const settingChanges =
       held || asked
-        ? left
+        ? altered
         : ran && !isCheck
           ? await readSettingChanges(ports, state, step, promptPath === null ? "nothing" : leaves)
           : [];
@@ -948,12 +1027,23 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             unrecordedSubmodules: submodules?.unrecorded ?? [],
             notCheckedOut: submodules?.notCheckedOut ?? [],
           });
+    // What a step may have left would run beside the next one, and beside the delivery. After an agent turn that did not
+    // stop the run otherwise, how the run goes on is kept with the stop: a resume does, once none of it runs any more.
+    const beside: RunState =
+      left === null || after.stop !== null
+        ? // The stop of a turn that could not be committed says why in its step already.
+          { ...after, stop: after.stop === null ? null : withLeft(after.stop, left, notCommitted === null) }
+        : {
+            ...after,
+            phase: "stopped",
+            stop: { ...withLeft(stopReason("agent-failed", stepName(step)), left), goesOn: after.phase },
+          };
     const look =
-      after.stop?.stop === "green" && workTree !== null ? await deliverable(ports, state, step, workTree) : null;
+      beside.stop?.stop === "green" && workTree !== null ? await deliverable(ports, state, step, workTree) : null;
     if (look !== null && "commit" in look) seen = look.commit;
     // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
     const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
-    const ended = look !== null && "stop" in look ? stopRun(state, "git-error", look.stop, look.why) : after;
+    const ended = look !== null && "stop" in look ? stopRun(state, "git-error", look.stop, look.why) : beside;
     state = {
       ...ended,
       ...kept,
@@ -1600,7 +1690,7 @@ async function commitTurn(
   state: RunState,
   step: Step,
   programs: ReadonlyMap<string, string>,
-): Promise<string | null> {
+): Promise<{ why: string; left?: LeftRunning } | null> {
   try {
     await ports.commit(
       state.root,
@@ -1612,7 +1702,9 @@ async function commitTurn(
     return null;
   } catch (error) {
     ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${message(error)}\n`);
-    return oneLine(error);
+    // The port gives what still runs with the error, when that is why.
+    const left = error instanceof Error && "left" in error ? (error.left as LeftRunning) : undefined;
+    return { why: oneLine(error), ...(left !== undefined && { left }) };
   }
 }
 

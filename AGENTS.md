@@ -60,8 +60,9 @@ and reads `status`.
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,
-  `left-running.ts` marks the first gits of a `run`, which run in the driver's own group, and ends what
-  they left there: only what that mark shows to be theirs,
+  `left-running.ts` marks each step, and the first gits of a `run`, and looks at every process of the machine
+  once it has ended: what the mark shows to be the step's is ended, and what it does not tell from a
+  person's is named and stops the run,
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
   each in a process group of its own that is killed once it exits, and kills what a killed driver's
   step left in its group,

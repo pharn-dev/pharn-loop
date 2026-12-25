@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { isAlive } from "../../src/command-ports.js";
 import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
 import { clearJunit, readJunit } from "../../src/gate/junit.js";
 import {
@@ -35,6 +36,7 @@ import {
 } from "../../src/gate/pharn-guard.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { letEndSoon } from "../support/let-end.js";
 
 const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
 
@@ -862,6 +864,42 @@ describe("the check port", () => {
     // It printed nothing: no report is named, and no empty file is left.
     expect(result).toMatchObject({ report: null });
     expect(existsSync(reportPath)).toBe(false);
+  });
+
+  test("a check past its time limit that leaves a process which is not told says both", async () => {
+    letEndSoon();
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const [dir, file] = [scratchDir(), "left"];
+    const drops = "ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec 3<&-";
+    const starts = `use POSIX; exit if fork; setsid; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "60"`;
+    const script = `${drops}; perl -e '${starts}' "$1" > /dev/null 2>&1; exec sleep 60`;
+    const result = await createCheckPort(
+      repo.env,
+      ["/bin/sh", "-c", script, "sh", join(dir, file)],
+      join(repo.dir, ".git"),
+    ).run({
+      base,
+      coverage: "lcov.info",
+      junit: [],
+      policy: null,
+      cwd: repo.dir,
+      output: () => {},
+      onStart: () => {},
+      reportPath: join(scratchDir(), "report.json"),
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
+      baseCoverageDigest: null,
+      timeoutMs: 3_000,
+    });
+    const pid = Number(readFileSync(join(dir, file), "utf8"));
+    onTestFinished(() => {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    expect(result).toMatchObject({
+      spawnError: expect.stringContaining("the check left these running"),
+      timedOut: true,
+    });
+    expect(result.left?.processes).toContainEqual(expect.objectContaining({ pid }));
   });
 
   test("the shell that starts pharn-guard is not one the PATH names", async () => {

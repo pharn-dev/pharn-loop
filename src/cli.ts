@@ -114,7 +114,18 @@ import {
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
-import { closeMark, endLeft, fewOf, forget, type GitMark, newMark } from "./left-running.js";
+import {
+  cannotTell,
+  closeMark,
+  endLeft,
+  fewOf,
+  forget,
+  leftSince,
+  type Mark,
+  markProblem,
+  newMark,
+  stepMark,
+} from "./left-running.js";
 import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
 import { copyRepositoryObjects } from "./objects.js";
 import {
@@ -532,6 +543,9 @@ async function run(
   repositoryOf(io, context);
 
   // Before the first git: startAlone tells by it what a program of git's configuration left running.
+  // Refused here, before any step, and so before any model is paid.
+  const unmarked = await stepsProblem();
+  if (unmarked !== null) return refuse(io, unmarked);
   const mark = await newMark();
   try {
     return await runMarked(source.source, cli, acceptHost, io, context, mark);
@@ -547,7 +561,7 @@ async function runMarked(
   acceptHost: boolean,
   io: Io,
   context: Context,
-  mark: GitMark,
+  mark: Mark,
 ): Promise<number> {
   // It may fetch: in a partial clone the base is read, and the worktree made, before any agent turn of this run. A
   // program that an earlier run's turn left in the repository's configuration runs then all the same, and startAlone
@@ -652,7 +666,7 @@ interface RunBase {
   commonDir: string;
   base: string;
   trees: ObjectCopy;
-  mark: GitMark;
+  mark: Mark;
 }
 
 /** The rest of `run`: reads the base from its copy, makes the run and drives it. `run` removes the copy at the latest. */
@@ -776,7 +790,11 @@ async function runFrom(
   const read = await readTask(source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
   if ("error" in read) return usageError(io, read.error);
   if (waits) {
-    forget(from.mark);
+    try {
+      forget(from.mark);
+    } catch (error) {
+      return refuse(io, `cannot start from the base ${base} alone: ${escapeControlCharacters(messageOf(error))}`);
+    }
     const trees = await baseTrees(git, context.env, root, commonDir, base);
     if ("refusal" in trees) return refuse(io, trees.refusal);
     from.trees = trees;
@@ -1473,6 +1491,8 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       const mismatch = pharnGuardMismatch(context);
       if (mismatch !== null) return refuse(io, `cannot resume run ${id}: ${mismatch}`);
     }
+    const unmarked = await stepsProblem();
+    if (unmarked !== null) return refuse(io, `cannot resume run ${id}: ${unmarked}`);
     const runsGit = theRunsGit(store, id, context, places);
     if (typeof runsGit === "string") return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(runsGit)}`);
     const unsandboxed = runsSandboxRefusal(store, id, root, false);
@@ -1537,6 +1557,8 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
     }
     const mismatch = pharnGuardMismatch(context);
     if (mismatch !== null) return refuse(io, `cannot answer run ${id}: ${mismatch}`);
+    const unmarked = await stepsProblem();
+    if (unmarked !== null) return refuse(io, `cannot answer run ${id}: ${unmarked}`);
     const runsGit = theRunsGit(store, id, context, places);
     if (typeof runsGit === "string") return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(runsGit)}`);
     const unsandboxed = runsSandboxRefusal(store, id, root, true);
@@ -1704,9 +1726,18 @@ function runsSandboxRefusal(store: Store, id: string, root: string, whenStopped:
   } catch {
     return null;
   }
-  if (state.gateSandbox === null || (state.stop !== null && !whenStopped)) return null;
+  if (state.gateSandbox === null || (!mayGoOn(state) && !whenStopped)) return null;
   const problem = sandboxProblem(state.gateSandbox, root);
   return problem === null ? null : sandboxRefusal(problem);
+}
+
+/** True for a run that has not stopped, and for one that a resume goes on with once what a turn left has ended. */
+const mayGoOn = ({ stop }: RunState): boolean => stop === null || stop.goesOn !== undefined;
+
+/** Why no run can start or go on here, or null: nothing would tell what a step leaves running from a person's process. */
+async function stepsProblem(): Promise<string | null> {
+  const why = await markProblem();
+  return why === null ? null : `what a step leaves running could not be told from your own processes here: ${why}`;
 }
 
 /** The check run `id` started with, or null when its state cannot be read: the driver then says why. */
@@ -1725,7 +1756,7 @@ function startedChecker(store: Store, id: string): Checker | null {
 function runningChecker(store: Store, id: string): Checker | null {
   try {
     const state = store.read(id);
-    return state.stop === null ? state.checker : null;
+    return mayGoOn(state) ? state.checker : null;
   } catch {
     return null;
   }
@@ -2095,7 +2126,7 @@ function realPathOf(path: string): string {
  */
 function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
   const env = worktreeEnv(context.env);
-  const git = createGit(env);
+  const git = createGit(env, { say: io.stderr });
   return {
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
@@ -2143,6 +2174,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     isAlive,
     processStart,
     endGroup,
+    leftSince,
+    stepMark,
     selfPid: process.pid,
     output: io.stderr,
   };
@@ -2601,19 +2634,20 @@ const sayOfPrograms = (io: Io, commonDir: string, what: string): void =>
 
 /**
  * Ends what the gits of `mark` left running and names it, or says that nothing here can look for it. Throws when something
- * else started in the driver's process group meanwhile that the mark does not tell from it: that is named, and stays.
+ * else started meanwhile that the mark does not tell from it: that is named, and stays.
  */
-async function endLeftOf(io: Io, commonDir: string, mark: GitMark): Promise<void> {
+async function endLeftOf(io: Io, commonDir: string, mark: Mark): Promise<void> {
   const say = (what: string): void => sayOfPrograms(io, commonDir, what);
   const left = await endLeft(mark);
   if (left === null) return say("cannot look for what git left running: the processes here cannot be read");
   if (left.ended.length > 0) say(`ended what git left running: ${fewOf(left.ended)}`);
+  if (left.denied !== undefined) {
+    throw new Error(
+      `the system does not let it end what git left running: ${fewOf(left.denied)}; ${startsPrograms(commonDir)}`,
+    );
+  }
   if (left.notTold.length === 0) return;
-  throw new Error(
-    "it cannot tell whether git left these running, which started in its process group meanwhile: " +
-      `${fewOf(left.notTold)}. It ended none of them: end each that is not yours, then start the run again; ` +
-      startsPrograms(commonDir),
-  );
+  throw new Error(`${cannotTell("git", left.notTold)}, then start the run again; ${startsPrograms(commonDir)}`);
 }
 
 /**
@@ -2693,7 +2727,22 @@ function questionLines(state: RunState): string {
 function stopLine(state: RunState): string {
   const stop = state.stop;
   if (stop === null) return "stop: none\n";
-  return `stop: ${stop.stop} (${stop.cause}): ${stopText(state)}\n`;
+  return `stop: ${stop.stop} (${stop.cause}): ${stopText(state)}\n${leftLines(state)}`;
+}
+
+/** Each process that the stop names as one a step may have left, and what a person does about them. Nothing for none. */
+function leftLines({ id, stop }: RunState): string {
+  if (stop?.left === undefined && stop?.goesOn === undefined) return "";
+  const named = (stop.left ?? []).map(({ pid, start, command }) => {
+    const said = [command === "" ? "no command line" : command, ...(start === "" ? [] : [`started ${start}`])];
+    return `still running when it stopped: ${pid} (${escapeControlCharacters(said.join(", "))})\n`;
+  });
+  const then =
+    stop.goesOn === undefined
+      ? "start the run again. If a command starts it each time, start it before the run or have the command end it"
+      : `run pharn-loop resume ${id}, which goes on from the turn: its commit is on the run's branch`;
+  const ends = stop.left === undefined ? "what the turn left running" : "each of these that is not yours";
+  return `${named.join("")}go on: end ${ends}, then ${then}\n`;
 }
 
 /** Where the run stopped, and why the driver could not go on there when it recorded that, as text. */

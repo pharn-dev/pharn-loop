@@ -20,6 +20,7 @@ import {
   WRITES_FEATURE,
 } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { endsSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -98,8 +99,12 @@ const startsJob = (pids: string, command = "sleep 60"): string =>
 const until = (condition: string): string =>
   `n=0; until ${condition} || [ $n -ge 1500 ]; do sleep 0.02; n=$((n + 1)); done`;
 
-/** What is not told from git's: on macOS a job that is as nice, on Linux one with a limit on file locks of its own. */
-const LIKE_GITS = "sh -c 'ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec nice -n 10 sleep 60'";
+/**
+ * What is not told from git's: on macOS a job that is as nice, at the last value a driver takes for its steps, since what
+ * another driver's have is told. On Linux one with a limit on file locks of its own.
+ */
+const LIKE_GITS =
+  "sh -c 'ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; [ -e /proc ] || renice 20 -p $$ > /dev/null; exec sleep 60'";
 
 /** Closes what `run` tells git's processes by, and takes the limit down on Linux: the rest stays. */
 const DROPS_THE_PROOF = "exec 3<&-; ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null";
@@ -131,7 +136,7 @@ function jobsBeside(repo: FixtureRepo) {
 }
 
 /** What `run` says of a process it cannot tell from git's, up to the first one's id. */
-const NOT_TOLD = "it cannot tell whether git left these running, which started in its process group meanwhile: ";
+const NOT_TOLD = "it cannot tell whether git left these running, which started meanwhile: ";
 
 test("a process such a program leaves running is ended and named, also one that ignores SIGTERM, and a job the person's script starts meanwhile stays", async () => {
   const repo = smudging(":");
@@ -150,7 +155,7 @@ test("a job that is not told from git's is named and stays, and run refuses and 
   const repo = smudging(":");
   const jobs = jobsBeside(repo);
   jobs.meanwhile(startsJob(jobs.left));
-  const ran = await runBinary(ARGV, repo, repo.env, jobs.once(startsJob(jobs.theirs, LIKE_GITS)));
+  const ran = await runBinary(ARGV, repo, endsSoon(repo.env), jobs.once(startsJob(jobs.theirs, LIKE_GITS)));
   expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
   expect(ran.stderr).toContain(`${NOT_TOLD}${jobs.pids(jobs.theirs)[0]} (`);
   expect(ran.stderr).toContain(`ended what git left running: ${jobs.pids(jobs.left)[0]} (sleep 60, started `);
@@ -164,7 +169,7 @@ test("a program that closes what run tells it by is named and gets no signal, an
   const jobs = jobsBeside(repo);
   repo.git("config", "filter.x.smudge", `cat; (${DROPS_THE_PROOF}; ${startsJob(jobs.left)})`);
   for (const at of [0, 1]) {
-    const ran = await runBinary(ARGV, repo);
+    const ran = await runBinary(ARGV, repo, endsSoon(repo.env));
     expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
     expect(ran.stderr).toContain(`${NOT_TOLD}${jobs.pids(jobs.left)[at]} (`);
     expect(ran.stderr).toContain(readConfig(repo));

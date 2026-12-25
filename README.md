@@ -135,8 +135,8 @@ from the run's worktree, those git ignores included, and the setup command (`--s
 first. A package the agent installed and did not record, or a module it wrote where git ignores it,
 is gone, so the round is red, as a new clone would be; [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today)
 says what this does not cover. So `--setup` must be a command that can run
-again: `createdb app || true`, not `createdb app`. What it leaves running in the background is
-killed once it exits, so start a service the gate needs, such as a database, before the run.
+again: `createdb app || true`, not `createdb app`. What it leaves running, a daemon it starts on purpose too, is
+ended once it exits, or stops the run and is named, so start a service the gate needs, such as a database, before the run.
 
 A gate command judges the files the agent's turn committed, which a green run delivers. One that
 changes or writes a file git does not ignore, even when it puts the bytes back before it exits, such

@@ -54,13 +54,13 @@ import {
   transportSettings,
 } from "./conversions.js";
 import { CHECK_TIMEOUT_MS } from "./driver/gate-timeout.js";
-import type { SquashRequest } from "./driver/ports.js";
+import type { LeftRunning, SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
-import type { GitMark } from "./left-running.js";
+import { besideOthers, closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
@@ -941,9 +941,9 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
 
 /** Under this key an environment tells spawnGit the mark of its gits. It is no variable's name: no process gets it. */
 const MARK = Symbol("mark");
-type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: GitMark | undefined };
+type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: Mark | undefined };
 
-const marking = (mark: GitMark | undefined): MarkedEnv => (mark === undefined ? {} : { [MARK]: mark });
+const marking = (mark: Mark | undefined): MarkedEnv => (mark === undefined ? {} : { [MARK]: mark });
 
 /** The program and the arguments of a git call: gitProgram, DRIVER_CONFIG, NAMES_APART where `cwd` needs it, `args`. */
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
@@ -994,6 +994,13 @@ function indexRecord(path: string, mode: string, id: string): Buffer {
   return Buffer.concat([Buffer.from(`${mode} ${id}\t`), pathBytes(path)]);
 }
 
+/** A turn is not committed while a program that git started for its commit may still run: `left` says which. */
+class LeftRunningError extends Error {
+  constructor(readonly left: LeftRunning) {
+    super(left.why, { cause: left.why });
+  }
+}
+
 /** The most of a git's standard error that the error of a failed one holds, in bytes: its end. */
 const SAID_BYTES = 64 * 1024;
 
@@ -1011,8 +1018,17 @@ async function runGit(
     deadline,
     limitMs,
     signals,
+    mark,
     what = "the commit",
-  }: { env: NodeJS.ProcessEnv; deadline: number; limitMs: number; signals: SignalHold; what?: string },
+  }: {
+    env: NodeJS.ProcessEnv;
+    deadline: number;
+    limitMs: number;
+    signals: SignalHold;
+    /** For the gits of a turn's commit: one that only reads the configuration starts no program, and leaves nothing. */
+    mark?: Mark;
+    what?: string;
+  },
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-git-"));
   const fds: number[] = [];
@@ -1042,6 +1058,7 @@ async function runGit(
       onStart: () => {},
       ownGroup: true,
       signals,
+      ...(mark !== undefined && { mark }),
       timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
     });
     if (ended.timedOut) {
@@ -2036,7 +2053,9 @@ interface CreateGit {
   fetches?: boolean;
   copyLimitMs?: number;
   /** What each git here starts with, so that what it leaves running can be told (left-running.ts). */
-  mark?: GitMark;
+  mark?: Mark;
+  /** Receives what is said of the processes that the gits of a turn's commit left running. */
+  say?: (text: string) => void;
 }
 
 /**
@@ -2052,7 +2071,7 @@ interface CreateGit {
  */
 export function createGit(
   inherited: NodeJS.ProcessEnv,
-  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS, mark }: CreateGit = {},
+  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS, mark, say = () => {} }: CreateGit = {},
 ): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
@@ -3883,29 +3902,47 @@ export function createGit(
       // reads a file or writes the index may start one. So each of them goes through runGit, all under one limit: what a
       // filter leaves running is killed before the round, as what the turn itself left is (CORE-1379, CORE-1546).
       const deadline = performance.now() + limitMs;
+      // What one leaves in another process group or session is told by a mark they share (CORE-1533).
+      const mark = await newMark();
       // Between two of them too, a signal stops the driver.
       const signals = holdSignals();
-      const run: RunStaging = (call, from = quiet) => runGit(cwd, call, { env: from, deadline, limitMs, signals });
+      signals.cleanups.add(() => killLeft(mark));
+      const run: RunStaging = (call, from = quiet) =>
+        runGit(cwd, call, { env: from, deadline, limitMs, signals, mark });
       try {
-        const listing = programListing(cwd, quiet);
-        const settled = await stageTurn(cwd, before, quiet, cleaningFilters(listing), run);
-        const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
-        const theirs = [...cleanPrograms(listing)].filter(
-          ([name, program]) => !recorded.has(name) && (programs === undefined || programs.get(name) === program),
-        );
-        const names = new Set(theirs.map(([name]) => name));
-        const alone = await cleanedAlone(cwd, before, quiet, names, filters, run, signals);
-        if (alone.length > 0) await run({ args: ["update-index", "-z", "--index-info"], input: records(alone) });
-        const last = programListing(cwd, quiet);
-        const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
-        if (!settled && configRecords(last).some(leftOff)) await settleIndex(cwd, run);
+        const ends = () => endLeftOf(mark, "a program git started for the turn's commit", say);
+        let last: string;
+        try {
+          const listing = programListing(cwd, quiet);
+          const settled = await besideOthers(stageTurn(cwd, before, quiet, cleaningFilters(listing), run));
+          const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
+          const theirs = [...cleanPrograms(listing)].filter(
+            ([name, program]) => !recorded.has(name) && (programs === undefined || programs.get(name) === program),
+          );
+          const names = new Set(theirs.map(([name]) => name));
+          const alone = await cleanedAlone(cwd, before, quiet, names, filters, run, signals);
+          if (alone.length > 0) await run({ args: ["update-index", "-z", "--index-info"], input: records(alone) });
+          last = programListing(cwd, quiet);
+          const leftOff = ({ key }: { key: string }): boolean =>
+            filterKey(key) !== null && !Object.hasOwn(filters, key);
+          if (!settled && configRecords(last).some(leftOff)) await settleIndex(cwd, run);
+        } catch (error) {
+          // Why git failed stays what the error says. What still runs goes with it, for the stop to name.
+          const left = await ends();
+          throw left !== null && error instanceof Error ? Object.assign(error, { left }) : error;
+        }
+        const left = await ends();
+        // Before the commit, so that HEAD stays where it was.
+        if (left !== null) throw new LeftRunningError(left);
         // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
         // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
-        // that was put back once more, to compare it.
+        // that was put back once more, to compare it. A process that one leaves is not among those the last look saw, so the
+        // look at the end of the next step finds it, and that step does not count.
         const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
         await run({ args: commit }, withSettings(quiet, filterSettings(last, filters)));
       } finally {
         await signals.release();
+        closeMark(mark);
       }
     },
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {

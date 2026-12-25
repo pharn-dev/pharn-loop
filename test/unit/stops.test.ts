@@ -10,6 +10,13 @@ const MOVED = "2222222222222222222222222222222222222222";
 /** A build turn that asked a question and changed no file. */
 const ASKED = sampleStep({ kind: "build", iteration: 1, questions: ["Which route?"] });
 
+/** A run stopped after a build turn that left something running, whose stop also holds `more`. */
+const left = (more: Record<string, unknown>): Record<string, unknown> => ({
+  phase: "stopped",
+  stop: { stop: "terminal", cause: "agent-failed", step: "build (iteration 1)", why: "it cannot tell", ...more },
+  steps: [sampleStep({ kind: "build", iteration: 1 })],
+});
+
 const USAGE = { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 0, costUsd: 0.5 };
 
 describe("the closed lists", () => {
@@ -119,6 +126,9 @@ describe("validateState", () => {
   });
 
   test("accepts the digest of the coverage report the check at entry kept (CORE-1367)", () => {
+    const process = { pid: 7, start: "Thu Dec 24 16:57:15 2026", command: "sleep 60" };
+    const beside = sampleState(left({ left: [process], goesOn: "gate" }) as Parameters<typeof sampleState>[0]);
+    expect(validateState(beside)).toEqual(beside);
     const kept = sampleState({ baseCoverage: "0123456789abcdef".repeat(4) });
     expect(validateState(kept)).toEqual(kept);
   });
@@ -161,87 +171,104 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 30/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 30/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 30/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 30/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 30/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 30/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 31/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 31/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 31/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 31/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 31/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 31/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 30/,
+      /version is 10, not 31/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 30/,
+      /version is 11, not 31/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 30/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 31/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 30/,
+      /version is 13, not 31/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 30/,
+      /version is 14, not 31/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 30/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 31/],
     [
       "version 16, from before a step recorded the files a gate command changed",
       { version: 16 },
-      /version is 16, not 30/,
+      /version is 16, not 31/,
     ],
     [
       "version 17, from before a run compared submodules with the commit that records them",
       { version: 17 },
-      /version is 17, not 30/,
+      /version is 17, not 31/,
     ],
     [
       "version 18, from before a step recorded the files a gate command wrote and put back",
       { version: 18 },
-      /version is 18, not 30/,
+      /version is 18, not 31/,
     ],
-    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 30/],
+    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 31/],
     [
       "version 20, from before a run recorded the submodules that are not checked out",
       { version: 20 },
-      /version is 20, not 30/,
+      /version is 20, not 31/,
     ],
-    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 30/],
-    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 30/],
+    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 31/],
+    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 31/],
     [
       "version 23, from before a run kept the digest of the base round's coverage report",
       { version: 23 },
-      /version is 23, not 30/,
+      /version is 23, not 31/,
     ],
-    ["version 24, from before a run recorded the filters of its base", { version: 24 }, /version is 24, not 30/],
+    ["version 24, from before a run recorded the filters of its base", { version: 24 }, /version is 24, not 31/],
     [
       "version 25, from before a run recorded the submodules whose files are not as committed",
       { version: 25 },
-      /version is 25, not 30/,
+      /version is 25, not 31/,
     ],
     [
       "version 26, from before a run recorded what a sparse submodule leaves out",
       { version: 26 },
-      /version is 26, not 30/,
+      /version is 26, not 31/,
     ],
     [
       "version 27, from before a run recorded the submodules where git tracks other files than their commits hold",
       { version: 27 },
-      /version is 27, not 30/,
+      /version is 27, not 31/,
     ],
     [
       "version 28, from before a run recorded the person's replace refs, which says what to do with the run",
       { version: 28 },
-      /version is 28, not 30: the pharn-loop that started the run can go on with it or clean it, or remove it by hand/,
+      /version is 28, not 31: the pharn-loop that started the run can go on with it or clean it, or remove it by hand/,
     ],
     [
       "version 29, from before a run recorded the repository's hooks and git settings",
       { version: 29 },
-      /version is 29, not 30/,
+      /version is 29, not 31: the pharn-loop that started the run can go on with it or clean it, or remove it by hand/,
+    ],
+    ["version 30, from before a run recorded what its steps are marked with", { version: 30 }, /version is 30, not 31/],
+    ["no mark of its steps", { stepMark: undefined }, /stepMark is not a whole number/],
+    ["a mark that is no whole number", { stepMark: 6.5 }, /stepMark is not a whole number/],
+    ["a list of processes a step left with none", left({ left: [] }), /stop\.left is not a list of processes/],
+    ["a process a step left with no id", left({ left: [{ pid: 0, start: "", command: "" }] }), /stop\.left\[0\]\.pid/],
+    ["one with no command", left({ left: [{ pid: 7, start: "" }] }), /stop\.left\[0\]\.command is not a text/],
+    ["a stop that goes on at no phase after a turn", left({ goesOn: "check" }), /stop\.goesOn is not a phase/],
+    [
+      "one that goes on, of a cause that is not the turn's",
+      left({ goesOn: "gate", stop: "terminal", cause: "gate-error" }),
+      /stop\.goesOn is not a phase/,
+    ],
+    [
+      "one that goes on after a step that is no agent turn",
+      { ...left({ goesOn: "gate" }), steps: [sampleStep({ kind: "gate" })] },
+      /stop\.goesOn is set, and the last step is not an agent turn/,
     ],
     ["no conversions", { conversions: undefined }, /conversions is not an object/],
     ["conversions with no filters", { conversions: { files: {}, keys: {} } }, /conversions\.filters is not an object/],
