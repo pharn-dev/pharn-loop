@@ -238,6 +238,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   record, a line's hits or the checksum of a line the run changed made up,
   one that names other files than the base's report, and any copy when the base sets `coverage.root`
   ([limits](./docs/LIMITS.md#the-driver-today)).
+  Of these, the copy with a made-up checksum on a line the run changed was stopped before this change and passes
+  now: a report with another checksum for such a line is what an honest run writes, and the check no longer takes
+  it for a copy.
 - An lcov report too large for the memory pharn-loop has, or a base's coverage report over 2 GiB, no longer ends
   pharn-loop with no stop ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops
   `terminal (check-error)` and says why. The limit is under "Breaking changes".
