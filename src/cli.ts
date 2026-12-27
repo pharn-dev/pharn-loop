@@ -68,8 +68,8 @@ import {
   createWatchAfterSetupPort,
   gateWatch,
   ignoredGateFiles,
-  manifestRepeats,
   namesLocalProgram,
+  repeatsProblem,
   setupBaseOf,
   setupReach,
 } from "./gate/watch.js";
@@ -791,17 +791,11 @@ async function runFrom(
   let { files: named, commands } = reached;
   const watchOf = () => gateWatch(manifest, discovered, [...gates, ...commands], [...gateFiles, ...named]);
   let watch = watchOf();
-  // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
-  // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
-  // cannot be told, so the run is refused before anything is made.
+  // What the gate of a base that writes twice a script or key the run compares runs cannot be told, so the run is refused
+  // before anything is made.
   const repeats = (): string | null => {
-    const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
-    if (repeated.length === 0) return null;
-    return (
-      `package.json at ${base} writes twice a script or key the run compares with the base, in ` +
-      `${escapeControlCharacters(repeated.join(", "))}: readers of package.json do not agree on which value counts ` +
-      "(npm and pnpm read the last, node --run the first); keep one and commit it"
-    );
+    const problem = repeatsProblem(base, manifest, watch);
+    return problem === null ? null : escapeControlCharacters(problem);
   };
   const twice = repeats();
   if (twice !== null) return refuse(io, twice);
@@ -2444,10 +2438,12 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     watchAfterSetup: (request) => {
       const watch = createWatchAfterSetupPort(git)(request);
-      const added = watch.files.filter((path) => !request.watch.files.includes(path));
-      if (added.length > 0) {
-        const named = escapeControlCharacters(added.join(", "));
-        io.stdout(`gate files the setup command names in a submodule it checked out: ${named}\n`);
+      const added = (of: "scripts" | "files"): string =>
+        escapeControlCharacters(watch[of].filter((name) => !request.watch[of].includes(name)).join(", "));
+      const [scripts, files] = [added("scripts"), added("files")];
+      if (scripts !== "") io.stdout(`gate scripts compared with the base too: ${scripts}\n`);
+      if (files !== "") {
+        io.stdout(`gate files the setup command reaches through a submodule it checked out: ${files}\n`);
       }
       return watch;
     },

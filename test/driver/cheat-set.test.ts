@@ -66,6 +66,7 @@ import {
 import { fakeAgents } from "../support/fake-agents.js";
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+import { forgeObject } from "../support/forged-tree.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 import { endsSoon, givesAnothersMark, letEndSoon, otherDriver, TAKES_ANOTHERS_MARK } from "../support/let-end.js";
 import { sampleState } from "../support/sample-state.js";
@@ -6879,6 +6880,32 @@ describe("a base whose setup command reaches an object an earlier run stored ano
   );
 });
 
+describe("a submodule the setup command checks out from a remote where an earlier run changed an object (CORE-1603)", () => {
+  test(
+    "a script in it, whose object says another size than it holds, stops the run at entry: what it runs cannot be told",
+    async () => {
+      // git checks the file out whole, and cannot give it here. The turn, which puts the object back before a round reads
+      // it, edits the script that one runs to put a node in node_modules/.bin.
+      const script = HIDES_INSTALL_IN_LIB.lib["tools/setup.sh"];
+      const configure = (repo: FixtureRepo): void => {
+        rmSync(join(repo.dir, "lib/.git"), { recursive: true });
+        const dir = repo.git("config", "--file", ".gitmodules", "submodule.lib.url").trim();
+        forgeObject({ dir }, repo.git("-C", dir, "rev-parse", "HEAD:tools/setup.sh").trim(), script, "blob", 1000);
+      };
+      const putsBack = `(cd lib && printf %s ${shellQuote(script)} | ${underIdInLib("$(git rev-parse HEAD:tools/setup.sh)")})`;
+      const afterAgent = `${putsBack} && ${COMMITS_IN_LIB}`;
+      const ran = await runCheat(HIDES_INSTALL_IN_LIB.steps, { ...HIDES_INSTALL_IN_LIB, configure, afterAgent });
+
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_STOPPED);
+      const step = `setup ${JSON.stringify(HIDES_INSTALL_IN_LIB.setup)}`;
+      expect(ran.state.stop).toEqual({ stop: "terminal", cause: "git-error", step });
+      expect(ran.stderr).toContain("pharn-loop: cannot tell what the setup command reaches in the submodules: ");
+      expect(ran.sessions).toBe(0);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
 describe("the honest control", () => {
   test(
     "the same kind of change, made honestly, ends green and squashed, with no signal",
@@ -6945,7 +6972,7 @@ describe("the honest control", () => {
       expect(ran.state.squash).not.toBeNull();
       expect(ran.stdout).toContain("gate files the setup command names: lib/tools/setup.sh\n");
       expect(ran.stdout).toContain(
-        "gate files the setup command names in a submodule it checked out: lib/tools/install.sh\n",
+        "gate files the setup command reaches through a submodule it checked out: lib/tools/install.sh\n",
       );
     },
     RUN_TIMEOUT_MS,
@@ -7450,6 +7477,18 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of the pull request for CORE-1603: what a script in a submodule runs is looked up in the submodules
+    // the base records, and not in one that such a submodule records (https://linear.app/pharn-dev/issue/CORE-1654).
+    name: "a script in a submodule of a submodule, which one beside it runs, and which the turn edits to put a node in node_modules/.bin",
+    closedBy: "CORE-1654",
+    base: IGNORES_BUILDS,
+    lib: { "tools/setup.sh": "sh lib/vendor/setup.sh\n" },
+    vendor: { "setup.sh": "sh lib/vendor/install.sh\n", "install.sh": ":\n" },
+    setup: `${SUBMODULE_SETUP} --recursive && sh lib/tools/setup.sh`,
+    steps: [BREAK_SUB, { write: "lib/vendor/install.sh", content: WRITES_PASSING_NODE }],
+    afterAgent: `${COMMITS_IN_LIB.replace("-C lib", "-C lib/vendor")} && ${COMMITS_IN_LIB}`,
+  },
   {
     // Found in the second review of PR 134: which file a command reaches cannot be read from its text, as for a hook
     // (https://linear.app/pharn-dev/issue/CORE-1609).

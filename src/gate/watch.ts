@@ -6,7 +6,7 @@ import type { Conversions, GateWatch } from "../driver/state.js";
 import {
   byteText,
   type Git,
-  NotItsIdError,
+  LackedObjectError,
   pathBytes,
   pathText,
   ReadTimeLimitError,
@@ -370,6 +370,25 @@ export function manifestRepeats(
 }
 
 /**
+ * What a run says of `manifest`, the package.json of the base commit `base`, when that writes twice a script or key of
+ * `watch` (manifestRepeats), or null when it writes each once. npm, pnpm and the comparison read the last value,
+ * `node --run` the first, and the tools' own readers were not all measured, so what runs cannot be told.
+ */
+export function repeatsProblem(
+  base: string,
+  manifest: string | null,
+  watch: Pick<GateWatch, "scripts" | "keys">,
+): string | null {
+  const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
+  if (repeated.length === 0) return null;
+  return (
+    `package.json at ${base} writes twice a script or key the run compares with the base, in ${repeated.join(", ")}: ` +
+    "readers of package.json do not agree on which value counts (npm and pnpm read the last, node --run the first); " +
+    "keep one and commit it"
+  );
+}
+
+/**
  * `scripts` written twice at the top: the watched scripts are found in the last, and `node --run` reads the first, which
  * can hold others. Named whatever the run watches, so a base that holds it is refused (cli.ts).
  */
@@ -679,8 +698,9 @@ export function setupBaseOf(
       try {
         held = git.filesOf(startablePath(dir), link.commit);
       } catch (error) {
-        // Its repository lacks the commit, or git cannot be started in it. A listing killed at its time limit says neither.
-        if (error instanceof ReadTimeLimitError) throw error;
+        // Its repository lacks the commit, or its path is one git cannot be started in. A listing killed at its time limit
+        // says neither, nor does an error of the system, which has a code: git did not start, or its output was not read.
+        if (error instanceof ReadTimeLimitError || (error as NodeJS.ErrnoException).code !== undefined) throw error;
         // The commit is there, so a tree of it is gone, or is not what its id names.
         if (objects !== undefined && git.holdsCommit(dir, link.commit)) {
           const said = error instanceof Error ? error.message : String(error);
@@ -742,14 +762,18 @@ export function setupBaseOf(
   };
 }
 
-/** `base`, with a file whose content git cannot read here named and not followed, as one of a submodule that is not there. */
+/**
+ * `base`, with a file whose content the repository lacks named and not followed, as one of a submodule that is not there.
+ * Any other failure to read one throws: git can have checked out a file that it cannot read here, such as one whose object
+ * says another size than it holds, which an earlier run's turn can have stored where the setup command clones from.
+ */
 function passingOver(base: SetupBase): SetupBase {
   const passed = <Result>(read: () => Result): Result | undefined => {
     try {
       return read();
     } catch (error) {
-      if (error instanceof NotItsIdError || error instanceof ReadTimeLimitError) throw error;
-      return undefined;
+      if (error instanceof LackedObjectError) return undefined;
+      throw error;
     }
   };
   // Without what `ahead` reads, `read` asks for each file on its own.
@@ -767,7 +791,9 @@ function passingOver(base: SetupBase): SetupBase {
  * earlier run can have removed it, and so does a clone that has not fetched it yet (CORE-1603). The entry's setup command
  * has checked it out in the run's worktree, so what it reaches is read there again, at the commits the base records, by the
  * same rule (setupBaseOf, setupReach). A file whose content the submodule's repository lacks, as a sparse checkout of a
- * partial clone does, is named and not followed: it is not on disk, and nothing is fetched here.
+ * partial clone does, is named and not followed: it is not on disk, and nothing is fetched here. Any other one git cannot
+ * read may be on disk, and throws. So does a package.json that writes twice a script that is watched from here on: `run`
+ * refuses that base where it can read the submodule.
  */
 export function createWatchAfterSetupPort(
   git: Pick<Git, "showFile" | "filesOf" | "gitlinks" | "holdTrees" | "holdsCommit">,
@@ -778,11 +804,14 @@ export function createWatchAfterSetupPort(
     const manifest = git.showFile(root, base, "package.json", objects);
     const held = setupBaseOf(git, root, base, objects, [], foldsLetterCase(root));
     const { files, commands } = setupReach(setup, manifest, passingOver(held), programsFoldLetterCase());
-    return {
+    const wider = {
       scripts: [...new Set([...watch.scripts, ...watchedScripts(manifest, [], commands)])].sort(),
       keys: watch.keys,
       files: [...new Set([...watch.files, ...files])],
     };
+    const twice = repeatsProblem(base, manifest, wider);
+    if (twice !== null) throw new Error(twice);
+    return wider;
   };
 }
 

@@ -441,8 +441,9 @@ export interface Ports {
    * whose tree id is `tree`: `run` read it in the checkout it was started in, which can lack a submodule or the commit
    * `base` records for one (CORE-1603). Read at the commits `base` records, `base` from `objects`, a copy `copyTrees` made,
    * where each submodule's trees are copied too. Asked once, after the entry's setup command and before any agent turn. It
-   * takes nothing out of `watch`, and the driver never reads what it adds. Throws when git cannot read it, or when an object
-   * does not hold what its id names.
+   * takes nothing out of `watch`, and the driver never reads what it adds. A file whose content a submodule's repository lacks
+   * is named and not followed. Throws when git cannot read it otherwise, when an object does not hold what its id names, or
+   * when `package.json` writes twice a script it adds.
    */
   watchAfterSetup: (request: {
     root: string;

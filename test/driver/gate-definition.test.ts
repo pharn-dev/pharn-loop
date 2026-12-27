@@ -759,9 +759,10 @@ describe("the driver", () => {
   });
 
   test("a setup command that changes a script it reaches in a submodule the checkout does not hold stops at entry (CORE-1603)", async () => {
-    const lib = createFixtureRepo({ "setup.sh": "echo : >> lib/install.sh\nsh lib/install.sh\n", "install.sh": ":\n" });
+    const setsUp = "false && npm run hooks\necho : >> lib/install.sh\nsh lib/install.sh\n";
+    const lib = createFixtureRepo({ "setup.sh": setsUp, "install.sh": ":\n" });
     onTestFinished(lib.cleanup);
-    const repo = newRepo();
+    const repo = newRepo({ "package.json": manifest({ ...SCRIPTS, hooks: "sh hooks.sh" }), "hooks.sh": ":\n" });
     repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib.dir, "lib");
     repo.git("commit", "--quiet", "--message", "lib");
     repo.git("submodule", "--quiet", "deinit", "--force", "lib");
@@ -779,7 +780,10 @@ describe("the driver", () => {
       cause: "gate-changed-at-entry",
       step: `setup ${JSON.stringify(setup)}: file "lib/install.sh" changed from the base`,
     });
-    expect(stdout).toContain("gate files the setup command names in a submodule it checked out: lib/install.sh\n");
+    expect(stdout).toContain(
+      "gate scripts compared with the base too: hooks, posthooks, prehooks\n" +
+        "gate files the setup command reaches through a submodule it checked out: hooks.sh, lib/install.sh\n",
+    );
   });
 
   test("asks the port after every step but the check, with the work tree's tree, and the ignored files from the build", async () => {

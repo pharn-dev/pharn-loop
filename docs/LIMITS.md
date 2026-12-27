@@ -724,6 +724,11 @@
     script runs `tools/local.sh` only if it is there and the base has no `tools`, a turn can add `tools` as a link
     to a directory that holds a `local.sh`. Until it is closed, name such a file by its own path, or list that
     path and the name of the link in `gateFiles` ([CORE-1632](https://linear.app/pharn-dev/issue/CORE-1632)).
+  - **A file that a setup script in a submodule of a submodule names.** The setup command runs
+    `lib/tools/setup.sh`, which runs `lib/vendor/setup.sh`, which runs `lib/vendor/install.sh`, and `vendor` is a
+    submodule of `lib`: a turn that edits the last one stops nothing. The run looks a name up in the submodules
+    the base records, and not in those that they record. Until it is closed, list such a file in `gateFiles` by its path
+    from the root ([CORE-1654](https://linear.app/pharn-dev/issue/CORE-1654)).
   - **The scripts and settings of the root `package.json`, when git holds that file in another letter case**, on
     macOS. npm finds a `Package.json` there, but the run looks for `package.json` by its exact letters and takes the
     base for one with no scripts. So it compares neither the scripts that the gate and the setup command run nor the
@@ -1423,7 +1428,8 @@
     setup command runs that the comparison with the base does not reach (below,
     [measured](../measurements/setup-turn-code.md)): a file a script names by a path it computes, a
     file that a file inside a submodule names when neither the checkout `run` starts in nor the entry's setup command
-    has the commit the base records for it, a dependency from a registry or a git remote with an
+    has the commit the base records for it, what a file inside a submodule of a submodule names, and such a file itself
+    unless a text runs it (known gap above), a dependency from a registry or a git remote with an
     install script, which needs the network ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
     runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
     they read a build's output (known gaps above); a program that your global configuration names, which a turn that can write your home directory can change
@@ -1446,7 +1452,8 @@
   written, with escapes not decoded. A run without `--gate` refuses a `package.json` that writes
   `scripts`, or a script it takes, twice, and `init` then leaves the gate to fill in. Any run
   refuses a base whose `package.json` writes `scripts`, or a script or key it compares (below),
-  twice, before anything is made for it. A script whose only key is written with escapes is missing
+  twice, before anything is made for it, or at entry when only a submodule that your checkout lacks leads to that script
+  (below). A script whose only key is written with escapes is missing
   for `node --run`, so a gate command that runs it fails, which is red and not green.
 - **A run that changes how the gate runs stops.** After every step but the check (the setup
   command, each entry and gate command, and each agent turn once it is committed) the driver
@@ -1565,10 +1572,12 @@
     whatever it holds, and is not followed yet. Once the entry's setup command has ended well, before any gate command
     and any agent turn, the driver reads what it reaches again, in the submodules it checked out in the run's worktree,
     at the commits the base records ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)): what it finds there is
-    compared from that command on, and printed as `gate files the setup command names in a submodule it checked out:`. So
+    compared from that command on, and printed as `gate files the setup command reaches through a submodule it checked out:`. So
     a setup command that changes such a file stops the run at entry, as in a checkout that holds the submodule. It
-    fetches nothing: a file that a sparse partial clone lacks there is named and not followed. It takes 0.3 to 0.6 s, once,
-    in a project whose setup command checks a submodule out ([measured](../measurements/object-copy.md)). A submodule whose clone holds that commit and whose files git cannot
+    fetches nothing: a file that a sparse partial clone lacks there is named and not followed. When git fails to
+    read one there for another reason, the run stops `terminal (git-error)`. So it does, naming the script, when what it
+    finds there names a script that the root `package.json` writes twice. It takes 0.3 to 0.6 s, once, in a project whose setup command
+    reaches one submodule, and about 0.3 s more for each further one ([measured](../measurements/object-copy.md)). A submodule whose clone holds that commit and whose files git cannot
     list refuses the run: one with a damaged tree does, and so does a clone made with `--filter=tree:0` that lacks
     its trees when its remote does not answer. It is compared inside the checked-out submodule. A `package.json` and a
     lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
