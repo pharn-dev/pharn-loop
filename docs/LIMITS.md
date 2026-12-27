@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty-six, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -497,7 +497,9 @@
   the true one, makes the setup command red, and so does a file that a hook the turn names in your global
   configuration writes there before that command stages one of that name where there is none; the round's own checkout of a submodule the turn moves does not write such a file, so the
   tests that load it are red. A submodule inside one the turn moves is not checked out by the round, whatever
-  `submodule.recurse` the turn set there, so the tests run without it. A file of the commit that the setup command leaves off the disk again, marked
+  `submodule.recurse` the turn set there, so the tests run without it. Nor does that checkout read `lfs.fetchexclude`,
+  `lfs.fetchinclude` or `lfs.skipdownloaderrors` in the submodule's own configuration, so code that works only on the
+  pointer of a file in Git LFS there is red ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)). A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
   set, or in a checked-out submodule through a hook the turn names in your global configuration, makes the
   setup command red, so the run stops at its cap. So does a file of a submodule the setup command made
@@ -715,6 +717,11 @@
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
     the repository stops the run (below). `--sandbox`
+    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
+  - **Code that works only on the pointer of a file in Git LFS, when the turn sets `lfs.fetchexclude` in your global
+    configuration.** git-lfs then leaves the pointer in place of the content in each round, as it would for you, and a
+    clone elsewhere gets the content. So do `lfs.fetchinclude` and `lfs.skipdownloaderrors`. In the repository's
+    configuration they stop the run (below). `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **A file the setup command reaches through a link to its directory.** The run looks a name up by its path and
     follows no link on the way. When the base holds `scripts` as a link to `tools`, `sh scripts/prepare.sh` runs
@@ -1158,7 +1165,11 @@
        before, in a temporary directory that goes once the call ends. That file holds an empty `lfs.url`,
        and `lfs.storage`, `lfs.fetchinclude`, `lfs.fetchexclude`, `lfs.skipdownloaderrors` and
        `core.sharedRepository` as git's configuration sets them then, the `fetch` ones and
-       `skipdownloaderrors` also as the commit's own `.lfsconfig` does. So git-lfs knows no extension,
+       `skipdownloaderrors` also as the commit's own `.lfsconfig` does: a clone reads that file too, so what it
+       leaves as a pointer is one in the gate as well, also when the turn wrote the setting there, which the diff
+       shows. In a submodule the run moved, these three do not count as the submodule's own configuration sets them:
+       a turn can write it, and the round takes it out right after its checkout
+       ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)). So git-lfs knows no extension,
        server, transfer agent, `ssh` or credential helper, also when a file that the checkout itself writes
        names one, and downloads no object. The driver asks git each time whether it reads that file, and
        stops the run when it does not.
@@ -1183,13 +1194,17 @@
          `resume` from another shell;
        - a turn commits a pointer without its content, such as with `GIT_LFS_SKIP_SMUDGE=1` in the agent's
          shell, or restores an old version with `git show <commit>:a.bin > a.bin`;
-       - the setup command checks a submodule out with `GIT_LFS_SKIP_SMUDGE=1`, and the run moves it. That
+       - the setup command checks a submodule out with `GIT_LFS_SKIP_SMUDGE=1`, or sets `lfs.fetchexclude` in the
+         submodule's own configuration, and the run moves it. That
          clone is the setup command's: what you fetch in your repository does not reach it;
        - the run moves a submodule whose `lfs.storage` is relative, at the round after (the item on
          `pharn-loop-left-*` below).
 
        In the second and third case, `git lfs fetch --all` in the repository before a new run avoids the
-       stop: it gets the objects of every commit there, when your server has them. Where
+       stop: it gets the objects of every commit there, when your server has them. In a submodule whose
+       setup command leaves the objects out, commit the same `lfs.fetchexclude` in the submodule's `.lfsconfig`, or set
+       it in your global configuration: the round then leaves these files as pointers, as your setup command does. Or have
+       the setup command fetch them, with `git -C <submodule> lfs pull`. Where
        `filter.lfs.required` is not `true`, or `lfs.skipdownloaderrors` is, the pointer's text is left
        instead, and the gate runs on that.
     2. **Every file of the commit is read back after the checkout**: its bytes, a symbolic link's
