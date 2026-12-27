@@ -50,8 +50,16 @@ holds of the file the filter converts.
 | A3 | a file committed with CRLF line ends before `* text` was | green | refused at `run`: git would record the file otherwise |
 | R1 | real Git LFS, `git lfs install --local` | cap (iteration-cap), 2 red gate rounds | green, `data.bin` as the base |
 | R2 | real git-crypt, `git-crypt init` | refused at `run`: the filter fails | green, `secret.txt` as the base |
+| R3 | real git-crypt, a secret the base holds in plaintext, a setup command that unlocks once, a turn that changes nothing | not measured | green, `secret.txt` encrypted anew |
+| R4 | the same, a turn that only has git encrypt the secret, and commits | not measured | green, `secret.txt` encrypted anew |
+| R5 | the same, a turn that changes the code | not measured | green, `secret.txt` encrypted anew |
+| R6 | the same, a gate that reads the secret | not measured | cap (iteration-cap), 2 red gate rounds |
+| R7 | R5, with `git-crypt unlock` alone as the setup command | not measured | cap (iteration-cap) |
+| R8 | R5, with git-crypt unlocked in the checkout before `run`, and no setup command | not measured | refused at `run`: git would record the file otherwise |
+| R9 | R5, with `git-crypt init`, once, as the setup command, then `pharn-loop clean` | not measured | green, `secret.txt` encrypted anew, no key left |
+| R10 | the same, with `git-crypt export-key` in the run's worktree before `clean` | not measured | green, `secret.txt` encrypted anew, the exported key decrypts it |
 
-- **The filters are stand-ins but for R1 and R2** (`test/support/fake-lfs.mjs` and `fake-crypt.mjs`). R1 and R2 ran the
+- **The filters are stand-ins but for R1 to R10** (`test/support/fake-lfs.mjs` and `fake-crypt.mjs`). R1 and R2 ran the
   real git-lfs 3.8.1 and git-crypt 0.8.0 on 2026-12-22, on the same system, and end as L1 and G1 do. They are skipped
   where the program is not installed. The git-crypt stand-in does what git-crypt's source
   (`commands.cpp`) says of the key's place, of encrypting what is already encrypted, and of the key's versions.
@@ -60,6 +68,11 @@ holds of the file the filter converts.
 - **A5** was added for [CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532), and measured on 2026-12-24. Its "Before"
   is `main` at d4a2c67: the driver's commit cleaned the file, so the turn did not count as one that changed nothing. The
   turn gives the file another time, so that git reads it again whichever second it was checked out in.
+- **R3 to R10** were added for [CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620), and measured on 2026-12-27 with
+  git-crypt 0.8.0. A round checks the secret out encrypted, since the setup command set git-crypt up after the run
+  recorded its filters, so R6 is red. In R7 git-crypt refuses to unlock again after the agent turn, in a work tree it
+  takes for changed, so the setup command fails. In R9 git-crypt wrote its new key in the git directory of the run's
+  worktree, the only place that held it, and `clean` removes that directory. R10 reads the secret in a fresh clone.
 - **X5 before**: the real pharn-guard may be red on an empty change. The driver's own check (E12), which
   runs before it, did not see that the change was empty.
 - **A3 before**: whether such a run stopped at a round depended on the times of its files.
