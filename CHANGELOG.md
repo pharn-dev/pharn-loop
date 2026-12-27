@@ -176,6 +176,19 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- On macOS an agent turn could change a script that the setup command runs, and put a program in place of the gate's, when
+  the setup command or its script named a file in another letter case than git holds, or npm as `NPM`
+  ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): the run did not watch what that file runs, and ended green.
+  It now finds the file as the file system does, in another Unicode form too, and the stop is
+  `needs-person (gate-command-changed)`. A word of such a script that is a file's name in other letters, such as `license`
+  for `LICENSE` or `version` for `VERSION`, now names that file as well, where the file system does not tell letter case
+  apart: a turn that edits it stops for a person. Not covered yet: a root `package.json` that git holds as
+  `Package.json` ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)), and a file reached through a link to its
+  directory ([CORE-1632](https://linear.app/pharn-dev/issue/CORE-1632)).
+- On macOS an agent turn could add a gate file that the run did not see, by writing its name with a long s for an `s` or a
+  Kelvin sign for a `k`, such as `viteſt.config.ts` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)): macOS
+  opens it as `vitest.config.ts`. The default list, `gateFiles`, the files the setup command reaches and each
+  `package.json` that an install reads now count such a name. The run stops `needs-person (gate-command-changed)`.
 - A program in the `node_modules/.bin` of the checkout, or of a directory above it, which `npx` puts first on the
   `PATH`, no longer stands in for another one of a run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)),
   except where a gate command runs `npm run` ([limits](./docs/LIMITS.md#the-driver-today)). A
@@ -333,11 +346,17 @@ All notable changes to pharn-loop are recorded here. The format follows
   when a turn changes a file it covers. A project with a broken filter that is not `required` stops once a turn changes a
   file it covers, and goes on while none does. A file the agent changed and staged or committed itself is cleaned again
   whatever its filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
-  is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. The
-  commit takes about twice as long for changed files behind a filter that is not `required`: 3.8 s in place of 1.8 s for 300
-  files with `tr`, on macOS. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
-  staged file it leaves off the disk, and a file it commits inside a submodule
-  ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+  is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. Not
+  covered: a filter the turn unsets, makes print what it reads or takes off the file, a staged file it leaves off the
+  disk, and a file it commits inside a submodule ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- A `required` clean filter that does not work in the run's worktree, such as one whose program is in an ignored `.venv`, no
+  longer stops a run whose turns left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)). Whether it
+  did depended on the clock. One that fails on a file a turn changed still stops the run, and the stop names the file, also
+  when the program is not there. So does one that fails on a file a turn put under it and did not change, `required` or
+  not: a secret put under git-crypt could be delivered in plaintext, with an attribute that says it is encrypted, also when
+  the turn had committed it encrypted. A file a turn puts under a filter that works is now always delivered converted; that
+  depended on the clock too. The driver has git clean each file once, and after such a stop the index of the run's worktree is
+  as the turn left it.
 - With `core.splitIndex` and `index.skipHash` both on, which `feature.manyFiles` turns on in part, the driver's commit of a
   turn no longer deletes every file of the base ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). git loses an
   index it splits in two files then, and a run could end green on that commit. Where both were set before the run, `run`

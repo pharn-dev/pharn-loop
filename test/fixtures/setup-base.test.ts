@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { setupBaseOf, setupReach } from "../../src/gate/watch.js";
+import { gateFileMatcher, setupBaseOf, setupReach } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 import { type PartialClone, partialClone } from "../support/partial-clone.js";
@@ -158,6 +158,102 @@ describe("what an install as the setup command reaches", () => {
     expect(read("one")).toEqual({ files: ["one/setup.sh", "two/other.sh", "two/setup.sh"], unread: ["one"] });
     rmSync(join(repo.dir, "one"), { recursive: true });
     expect(read()).toEqual(read("one"));
+  });
+});
+
+describe("the file of the base that a name finds", () => {
+  const LIB = { "Tools/x.sh": "sh Tools/y.sh\n" };
+  /** What `run` reads of HEAD in `repo`, with letter case folded or not, and its submodules `hidden`. */
+  const baseOf = (repo: FixtureRepo, folds: boolean, ...hidden: string[]) =>
+    setupBaseOf(createGit(repo.env), repo.dir, "HEAD", undefined, hidden, folds);
+
+  test("is one in another letter case only where the file system folds it, and one in another Unicode form everywhere", () => {
+    const repo = newRepo({ "tools/make.js": "// make\n", "caf\u00e9.sh": ":\n" });
+    const [folded, exact] = [baseOf(repo, true), baseOf(repo, false)];
+    expect(folded.nameOf?.("Tools/Make.JS")).toBe("tools/make.js");
+    expect(folded.read("Tools/Make.JS")).toBe("// make\n");
+    expect(folded.nameOf?.("CAFE\u0301.sh")).toBe("caf\u00e9.sh");
+    expect(exact.nameOf?.("Tools/Make.JS")).toBe("Tools/Make.JS");
+    expect(exact.read("Tools/Make.JS")).toBeNull();
+    for (const base of [folded, exact]) {
+      expect(base.nameOf?.("cafe\u0301.sh")).toBe("caf\u00e9.sh");
+      expect(base.read("cafe\u0301.sh")).toBe(":\n");
+      expect(base.nameOf?.("tools/other.js")).toBe("tools/other.js");
+      expect(base.read("tools/other.js")).toBeNull();
+    }
+  });
+
+  test("is the one of its exact name where the base holds two that differ in letter case", () => {
+    const repo = newRepo({ "setup.sh": ":\n" });
+    // From the index alone: the file system may not hold both.
+    const blob = repo.git("rev-parse", "HEAD:setup.sh").trim();
+    repo.git("-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `100644,${blob},Setup.sh`);
+    repo.git("commit", "--quiet", "--message", "a second name");
+    const base = baseOf(repo, true);
+    expect(["Setup.sh", "setup.sh", "SETUP.sh"].map((path) => base.nameOf?.(path))).toEqual([
+      "Setup.sh",
+      "setup.sh",
+      "Setup.sh",
+    ]);
+  });
+
+  test("is in a submodule whose path is in another letter case too, and keeps the asked name in one that cannot be read", () => {
+    const repo = newRepo({ "package.json": "{}\n" });
+    mkdirSync(join(repo.dir, "vendor"));
+    repo.git("clone", "--quiet", newRepo(LIB).dir, "vendor/lib");
+    repo.git("-c", "advice.addEmbeddedRepo=false", "add", "vendor/lib");
+    repo.git("commit", "--quiet", "--message", "a submodule");
+    const base = baseOf(repo, true);
+    expect(base.nameOf?.("Vendor/LIB/tools/X.sh")).toBe("vendor/lib/Tools/x.sh");
+    expect(base.read("Vendor/LIB/tools/X.sh")).toBe(LIB["Tools/x.sh"]);
+    expect(base.nameOf?.("Vendor/LIB/none.sh")).toBe("Vendor/LIB/none.sh");
+    expect(baseOf(repo, false).nameOf?.("Vendor/LIB/tools/X.sh")).toBe("Vendor/LIB/tools/X.sh");
+    const hidden = baseOf(repo, true, "vendor/lib");
+    expect(hidden.nameOf?.("Vendor/LIB/tools/X.sh")).toBe("vendor/lib/tools/X.sh");
+    expect(hidden.read("Vendor/LIB/tools/X.sh")).toBeUndefined();
+    expect(hidden.unread()).toEqual(["vendor/lib"]);
+  });
+
+  test("is in the submodule of its exact path where the base records two that differ in letter case", () => {
+    const repo = newRepo({ "package.json": "{}\n" });
+    // From the index alone: the file system may not hold both.
+    const commit = repo.git("rev-parse", "HEAD").trim();
+    for (const path of ["vendor/Lib", "vendor/lib"]) {
+      repo.git("-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `160000,${commit},${path}`);
+    }
+    repo.git("commit", "--quiet", "--message", "two submodules");
+    const base = baseOf(repo, true);
+    expect(["vendor/lib/x.sh", "VENDOR/LIB/x.sh"].map((path) => base.nameOf?.(path))).toEqual([
+      "vendor/lib/x.sh",
+      "vendor/Lib/x.sh",
+    ]);
+  });
+
+  test("stands for the name the text gives too: a turn that adds that one adds a gate file", () => {
+    const guarded = (name: string): string => `[ -f ./${name} ] && sh ./${name}\n`;
+    const repo = newRepo({
+      "caf\u00e9.sh": ":\n",
+      "setup.sh": guarded("cafe\u0301.sh"),
+      "capitals.sh": guarded("CAF\u00c9.sh"),
+    });
+    // Linux tells the two Unicode forms apart, and a file system no name of which tells may tell the two cases apart.
+    for (const [setup, folds, added] of [
+      ["sh setup.sh", false, "cafe\u0301.sh"],
+      ["sh capitals.sh", true, "CAF\u00c9.sh"],
+    ] as const) {
+      const { files } = setupReach(setup, null, baseOf(repo, folds));
+      expect(files).toContain("caf\u00e9.sh");
+      expect([added].filter(gateFileMatcher(files))).toEqual([added]);
+    }
+  });
+
+  test("is read ahead under the name asked for", () => {
+    const repo = newRepo({ "setup.sh": "sh Tools/A.sh\n", "tools/a.sh": "sh tools/B.sh\n", "tools/b.sh": ":\n" });
+    const base = baseOf(repo, true);
+    base.ahead?.(["Setup.sh", "Tools/A.sh"]);
+    expect(base.read("Setup.sh")).toBe("sh Tools/A.sh\n");
+    expect(base.read("Tools/A.sh")).toBe("sh tools/B.sh\n");
+    expect(setupReach("sh Setup.sh", null, base).files).toEqual(["setup.sh", "tools/a.sh", "tools/b.sh"]);
   });
 });
 

@@ -2,7 +2,7 @@
 // gate command runs, at any depth of scripts that call scripts by name, a package.json key of the gate's tools, a gate
 // file, a gate file git ignores, or one of the repository's hooks and git settings. The command line and the driver run in the test process, against fixture
 // repositories, with the stub agent and a fake pharn-guard.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -531,6 +531,35 @@ describe("the setup command", () => {
     expectStoppedAfterBuild(ran, 'file "setup.sh"');
     expect(ran.stdout).toContain("gate files the setup command names: setup.sh\n");
     expect(ran.state.watch.files).toEqual([...DEFAULT_GATE_FILES, "setup.sh"]);
+  });
+
+  // Elsewhere the shell finds no Setup.sh, and the setup command fails.
+  test.runIf(process.platform === "darwin")(
+    "a file the setup command names in another letter case is a gate file by the base's own name, and an honest turn ends green",
+    async () => {
+      const repo = newRepo({ "setup.sh": "sh Tools/Prepare.sh\n", "tools/prepare.sh": ":\n" });
+      const ran = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), [
+        "--setup",
+        "sh Setup.sh",
+      ]);
+      expect(ran.code).toBe(EXIT_OK);
+      expect(ran.stdout).toContain("gate files the setup command names: setup.sh, tools/prepare.sh\n");
+      expect(ran.state.watch.files).toEqual([...DEFAULT_GATE_FILES, "setup.sh", "tools/prepare.sh"]);
+    },
+  );
+
+  test("where no name tells before the worktree is there, the worktree says whether letter case is told apart", async () => {
+    const repo = newRepo({ LICENSE: "x\n", "setup.sh": "# see the license\n" });
+    const folds = existsSync(join(repo.dir, "license"));
+    // A state home that cannot be listed: a name there tells nothing, as on a new volume.
+    chmodSync(repo.stateHome, 0o300);
+    onTestFinished(() => chmodSync(repo.stateHome, 0o700));
+    const ran = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), [
+      "--setup",
+      "sh setup.sh",
+    ]);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.state.watch.files).toEqual([...DEFAULT_GATE_FILES, ...(folds ? ["LICENSE"] : []), "setup.sh"]);
   });
 
   test("a file the setup command does not name stays the turn's to change", async () => {

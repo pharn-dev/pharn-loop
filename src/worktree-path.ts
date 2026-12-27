@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isRunId } from "./driver/run-id.js";
 import { escapeControlCharacters } from "./text.js";
@@ -188,4 +188,45 @@ function safeName(name: string): string {
   out = out.slice(0, 40);
   // A name of dots alone would be `.` or `..` in the path.
   return out === "" || out.replaceAll(".", "") === "" ? "repo" : out;
+}
+
+/**
+ * True when the file system that `path` is on, or would be on once created, takes two names that differ in letter case
+ * alone for one, as macOS's does by default. It is asked for a name that is there, with its letters in the other case: one
+ * in the deepest directory of `path` that exists, or in one above it on the same file system. Nothing is written. True too
+ * when no name there tells, as on a new volume: what a run then compares with its base is more, never less.
+ */
+export function foldsLetterCase(path: string): boolean {
+  try {
+    const top = existingRealPath(path);
+    const { dev } = statSync(top, { bigint: true });
+    for (let dir = top; statSync(dir, { bigint: true }).dev === dev; dir = dirname(dir)) {
+      const names = readdirSync(dir);
+      for (const name of names) {
+        const other = inOtherCase(name);
+        if (other === name) continue;
+        if (names.includes(other)) return false;
+        const found = entry(join(dir, other));
+        // No name of its own, as listed above: the other finds this one. Its inode is not asked: a file put in its place
+        // meanwhile has another.
+        if (found) return true;
+        // Gone since it was listed: it says nothing.
+        if (entry(join(dir, name))) return false;
+      }
+      if (dirname(dir) === dir) break;
+    }
+  } catch {
+    // A directory that cannot be read tells nothing.
+  }
+  return true;
+}
+
+/** `name` with each ASCII letter in its other case. */
+function inOtherCase(name: string): string {
+  return name.replace(/[A-Za-z]/gu, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+}
+
+/** True when there is an entry at `path`, a symbolic link that leads nowhere included. */
+function entry(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 }

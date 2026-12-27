@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, normalize, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { expect } from "vitest";
 import { ACTIONS_VARIABLE, RUNNER_VARIABLE } from "../../src/place.js";
 
@@ -47,13 +47,15 @@ export const NO_HOME = join(devNull, "no-account-home");
  * so their commit signing, hooks or templates cannot change a test, and GIT_* variables inherited from a calling git
  * (a hook, a rebase) cannot point git at another repository. XDG_STATE_HOME names a directory that cannot be created, so
  * a run started with this environment can never put its worktree in the developer's own state home: a fixture
- * repository's `env` sets its own.
+ * repository's `env` sets its own. The PATH has no relative entry: `pnpm exec` puts `./node_modules/.bin` first, and in a
+ * run's worktree that is where a cheat puts a program, so a test would end otherwise than under `pnpm test`.
  */
 export function isolatedGitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (!key.startsWith("GIT_")) env[key] = value;
   }
+  if (env.PATH !== undefined) env.PATH = env.PATH.split(delimiter).filter(isAbsolute).join(delimiter);
   env.GIT_CONFIG_GLOBAL = devNull;
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.XDG_STATE_HOME = join(devNull, "no-state-home");
