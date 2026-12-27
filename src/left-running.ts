@@ -788,10 +788,13 @@ export async function leftSince({
   since,
   step,
   mark,
+  waits,
 }: {
   since: string;
   step: string;
   mark: number;
+  /** Told once, when there is something: it gets up to LET_END to end by itself. */
+  waits?: (processes: readonly string[]) => void;
 }): Promise<LeftRunning | null> {
   const marking = await markingOf();
   // Before any look. lsof says no start, so it would name what ran for days, as Spotlight's jobs do, and once that had
@@ -823,6 +826,10 @@ export async function leftSince({
     });
     left = leftOf(members, new Set(), process.pid);
     if (left.length === 0) return null;
+    if (waits !== undefined) {
+      waits(described(left).map(asText));
+      waits = undefined;
+    }
     if (performance.now() - from > LET_END.ms) {
       const processes = described(left);
       return { why: escapeControlCharacters(cannotTell(step, processes.map(asText))), processes };
@@ -841,6 +848,19 @@ export const unseen = (step: string): LeftRunning => ({
   ),
   processes: [],
 });
+
+/** How far apart two readings of one start can be: Linux counts it back from now each time, and both are cut to the second. */
+const SAME_START_MS = 2_000;
+
+/** Whether two starts, each as LeftProcess has one, can be of one process. One that cannot be read can be of any. */
+export const sameStart = (one: string, other: string): boolean =>
+  !(Math.abs(Date.parse(one) - Date.parse(other)) > SAME_START_MS);
+
+/** Those of `processes`, which a stop names and whose ids are in use, that can still be the ones it named, each as text. */
+export function stillThere(processes: readonly LeftProcess[]): string[] {
+  const now = commandsOf(processes.map(({ pid }) => pid));
+  return processes.filter(({ pid, start }) => sameStart(start, now.get(pid)?.start ?? "")).map(asText);
+}
 
 /** When a process started, in milliseconds since the epoch: NaN when its name does not say it. */
 function startOf({ pid, name }: Seen): number {

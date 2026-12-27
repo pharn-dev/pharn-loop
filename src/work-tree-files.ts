@@ -184,6 +184,42 @@ export function openDirectories(
 }
 
 /**
+ * Runs `act` while each directory below `root`, `root` itself included, that `user`, the run's user, owns and can read and
+ * enter but not write, can be written too, and gives each one still there its mode back. One that cannot be read stays as it
+ * is, and so does what it holds: git reads nothing there either. No symbolic link is followed.
+ */
+export async function withReadOnlyOpened(
+  root: string,
+  act: () => Promise<void>,
+  user: number = process.getuid?.() ?? -1,
+): Promise<void> {
+  const opened: [Buffer, number][] = [];
+  const top = Buffer.from(root);
+  const pending: Buffer[] = [top];
+  try {
+    for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+      const { uid, mode } = lstatSync(dir);
+      if (uid === user && (mode & 0o700) === 0o500) {
+        opened.push([dir, mode & 0o7777]);
+        chmodSync(dir, (mode & 0o7777) | 0o200);
+      }
+      let entries: Dirent<Buffer>[] = [];
+      try {
+        entries = entriesOf(dir, top);
+      } catch {
+        // git cannot read it either.
+      }
+      for (const entry of entries) if (entry.isDirectory()) pending.push(at(dir, entry.name));
+    }
+    await act();
+  } finally {
+    for (const [dir, mode] of opened.reverse()) {
+      if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true) chmodSync(dir, mode);
+    }
+  }
+}
+
+/**
  * Puts back the modes `opened` recorded for the directory `from` and those below it, now moved to `to`, deepest first:
  * a directory set aside keeps the mode it had.
  */

@@ -54,7 +54,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    git directory and read once, here. Without either nothing is made and no agent starts, and the
    driver too refuses such a run before it writes its state. Where it executes, whether it is
    unattended and who accepted the host go into the run's state, `status` and the summary, and
-   nothing reads them again. `run` reads the configuration, `package.json` and what the setup command reaches from a
+   nothing reads them again. Before `run` starts a git that could start a program, it compares the repository's hooks and
+   git settings with what earlier runs kept of them, and refuses while one is not as before such a run, or nothing can say so,
+   until a person says that it is theirs (`pharn-loop git-settings accept`). `run` reads the configuration, `package.json` and what the setup command reaches from a
    copy of the base's commit and trees that git wrote from their content, not as the repository's objects show them,
    which a turn of an earlier run can have written, and refuses a base whose new worktree does not hold what that copy
    says. The driver records the base commit, creates a git worktree and a branch for the run,
@@ -77,10 +79,12 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
    The filters of git's configuration run at that commit, and what one leaves running is ended before the
-   commit is made, or at the commit's limit of 30 minutes. A file the turn left as it was stays in the commit as it
-   was, though a filter would change it, unless the turn put it under that filter or set the filter up. A filter that
-   fails on a file the run changed, or that a turn put under it, stops the run, whether it is `required` or not; one that
-   fails on a file the turn left alone stops nothing, but for Git LFS and git-crypt as recorded.
+   commit is made, or at the commit's limit of 30 minutes. What one writes in the worktree is taken back before the
+   commit, unless git ignores it, it is in a submodule, or the turn changed the same file or put it under a filter. A
+   file the turn left as it was stays in the commit as it was, though a filter would change it, unless the turn put it
+   under that filter or set the filter up. A filter that fails on a file the run changed, or that a turn put under it,
+   stops the run, whether it is `required` or not; one that fails on a file the turn left alone stops nothing, but for Git
+   LFS and git-crypt as recorded.
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
    every other file from the worktree, those git ignores included, checks out every file of the
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
@@ -237,7 +241,9 @@ interface, and a test checks the import boundary.
   worktree holds the only copy of a submodule commit its branch records.
 - **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`. The seal of the state, the
   digest of the bytes pharn-loop wrote last, is in `~/.local/state/pharn-loop/seals/` of the account's home, which an
-  agent's sandbox does not let it write: a state something else rewrote is refused, and nothing reads it.
+  agent's sandbox does not let it write: a state something else rewrote is refused, and nothing reads it. Beside it, from
+  the first agent turn on, a run keeps the hooks and git settings it found, for the next `run`; the file goes only once
+  nothing of the run runs and a whole comparison finds nothing, or a person took what they were shown. `clean` leaves it.
 - **The task text:** in the run's state. It is never committed. Nor are a person's answers to the
   run's questions, kept in the same state.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and

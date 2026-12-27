@@ -121,6 +121,35 @@ describe("the loop", () => {
   });
 });
 
+describe("turns that do nothing, when a clean filter writes a file at the driver's commit (CORE-1613)", () => {
+  test.each([
+    ["the same file each time", "cat; echo planted > planted.txt"],
+    ["another line each time", "cat; echo line >> log.txt"],
+  ])(
+    "stop at the cap, and no commit holds it: %s",
+    async (_name, clean) => {
+      const repo = driverRepo({ "code.txt": "ok\n", "nb.t": "cell\n", ".gitattributes": "*.t filter=x\n" });
+      onTestFinished(repo.cleanup);
+      repo.git("config", "filter.x.clean", clean);
+      // The turn gives the file another time, so that git reads it again whichever second it was checked out in.
+      const agent = `${stubAgentCommand(newScenario({ steps: [] }))} && touch -t 202001010000 nb.t`;
+      const argv = ["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE, "--max-iter", "3"];
+      const { code, stdout } = await runCli(argv, repo);
+      const state = readRunState(repo, printedRunId(stdout));
+
+      expect(code).toBe(EXIT_STOPPED);
+      expect(state.stop).toEqual({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: "fix (iteration 3): the run's commits hold no change from the base",
+      });
+      expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("");
+      // Three turns, each with a commit that waits for the next second of the clock: about 11 s on a laptop.
+    },
+    60_000,
+  );
+});
+
 describe("the input of a fix turn", () => {
   test("holds the red command and the end of its output, and nothing of a green one", async () => {
     const ran = await runTask({ turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, { gates: [GREEN_GATE, RED_GATE] });

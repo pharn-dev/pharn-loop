@@ -366,7 +366,9 @@ describe("answer refuses", () => {
       `cannot answer run ${id}: the repository's hooks or git settings changed since the run recorded them: ` +
         'git hook ".git/hooks/pre-commit": was not there; is a file of 10 bytes, sha256 ',
     );
-    expect(refused.stderr).toContain("Undo the change and try again, or start a new run, which takes them as they are");
+    expect(refused.stderr).toContain(
+      "Undo the change and try again, or start a new run, which asks first about what a turn changed",
+    );
     expect(stateText(repo, id)).toBe(before);
     expect(turnsPlayed(scenarioPath)).toBe(1);
     rmSync(hook);
