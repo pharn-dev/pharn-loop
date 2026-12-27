@@ -4,7 +4,7 @@
 // test/driver/cheat-set.test.ts the cheats.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive, processStart } from "../../src/command-ports.js";
 import { type RunOptions, resumeRun, startRun } from "../../src/driver/driver.js";
@@ -29,10 +29,17 @@ import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { writeScenario } from "../support/stub-agent-scenario.js";
 
+// Up to five whole runs in a test.
+vi.setConfig({ testTimeout: 90_000 });
+
 const TASK = "Make the feature";
 const REFUSED = "pharn-loop: the repository's hooks or git settings are not as an earlier run found them";
 const SETS_ALIAS = `${WRITES_FEATURE} && git config alias.x status`;
 const ALIAS = 'git setting "alias.x": was not there; is "status" in ".git/config"';
+
+/** A process id no process has, and another process that runs: isAlive never counts the test's own. */
+const NOBODY = 2147483;
+const OTHER = { pid: process.ppid, start: processStart(process.ppid) };
 
 function newRepo(): FixtureRepo {
   const repo = driverRepo({ "code.txt": "ok\n" });
@@ -67,19 +74,24 @@ const expectGreen = (ran: CliResult): void => {
   expect(ran.code).toBe(EXIT_OK);
 };
 
+/** Checks that `run` starts, by the shortest run there is: its gate is red at entry. */
+async function expectStarts(repo: FixtureRepo): Promise<void> {
+  expect((await run(repo, "true", "--gate", "false")).stdout).toContain("stop: blocked-at-entry");
+}
+
 /** Starts a run in process whose driver ends in its turn, once the turn did `does`, as Ctrl-C ends one. */
 async function killed(repo: FixtureRepo, does: () => void = () => {}): Promise<RunOptions> {
   const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
   const ports = fixturePorts(repo);
   const agent: Ports["agent"] = {
     ...ports.agent,
-    run: async () => {
+    run: async (request) => {
+      request.onStart(NOBODY);
       does();
       throw new Error("the driver dies here");
     },
   };
-  // A process id no process has.
-  const gone = { selfPid: 2147483, processStart: () => null };
+  const gone = { selfPid: NOBODY, processStart: () => null };
   await expect(startRun(options, { ...ports, ...gone, agent })).rejects.toThrow("dies here");
   return options;
 }
@@ -201,7 +213,7 @@ describe("a run that ended before it compared", () => {
         return ports.gate.run(request);
       },
     };
-    const gone = { selfPid: 2147483, processStart: () => null };
+    const gone = { selfPid: NOBODY, processStart: () => null };
     await expect(startRun(options, { ...ports, ...gone, gate })).rejects.toThrow("dies here");
     expect(kept(repo)).toEqual([options.id]);
     const resumed = await resumeRun(options.id, fixturePorts(repo));
@@ -216,13 +228,13 @@ describe("a run that ended before it compared", () => {
     if (state.inFlight === null) throw new Error("no step in flight");
     writeRunState(repo, {
       ...state,
-      inFlight: { ...state.inFlight, pid: process.pid, pidStart: processStart(process.pid) },
+      inFlight: { ...state.inFlight, pid: OTHER.pid, pidStart: OTHER.start },
     });
-    expectGreen(await run(repo));
+    await expectStarts(repo);
     expect(kept(repo)).toEqual([id]);
     // Nothing says whether one runs when the state cannot be read.
     writeFileSync(join(fixtureRunsDir(repo), id, "state.json"), "{}");
-    expectGreen(await run(repo));
+    await expectStarts(repo);
     expect(kept(repo)).toEqual([id]);
   });
 });
@@ -275,7 +287,7 @@ describe("what the driver says at the end of a run", () => {
       open: () => Promise.reject(new Error("disk full")),
     };
     const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
-    const gone = { selfPid: 2147483, processStart: () => null };
+    const gone = { selfPid: NOBODY, processStart: () => null };
     await expect(startRun(options, { ...ports, ...gone, settingsLeft })).rejects.toThrow("disk full");
     expect(readRunState(repo, options.id)).toMatchObject({ stop: null, gitSettings: null });
     expect(await resumeRun(options.id, fixturePorts(repo))).toMatchObject({ state: { stop: { stop: "green" } } });
@@ -283,16 +295,15 @@ describe("what the driver says at the end of a run", () => {
 });
 
 describe("a run that goes on beside this one", () => {
-  const holder = (run: string) => ({ pid: process.pid, start: processStart(process.pid), run });
+  const holder = (run: string) => ({ ...OTHER, run });
 
   test("is passed over by run and by accept", async () => {
     const repo = newRepo();
     const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
-    const { pid, start } = holder(id);
-    writeRunState(repo, { ...readRunState(repo, id), driverPid: pid, driverStart: start });
+    writeRunState(repo, { ...readRunState(repo, id), driverPid: OTHER.pid, driverStart: OTHER.start });
     const lock = acquireLock(lockPath(join(repo.dir, ".git"), id), holder(id), isAlive);
     if (lock.kind !== "held") throw new Error("the lock is taken");
-    expectGreen(await run(repo));
+    await expectStarts(repo);
     expect((await accept(repo)).stdout).toBe(`run ${id} still goes on: nothing of it is accepted\n`);
     expect(kept(repo)).toEqual([id]);
     lock.release();
