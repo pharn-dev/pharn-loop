@@ -2348,6 +2348,35 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
   },
   {
+    // Found while planning CORE-1618: feature.manyFiles, which git recommends for a large repository, turns index.skipHash
+    // on, and with it git loses an index it splits in two files. The driver's commit then held none of the base's files,
+    // and the run ended green. The base has no package.json and no .gitignore: the commit deleted those too, which
+    // stopped the run for another reason. The driver's git now writes its index in one file.
+    name: "a turn that does nothing but split git's index, where your configuration sets feature.manyFiles, with which the driver's commit deleted every file",
+    base: { "a.txt": "a\n", ".pharn/loop.json": BASE[".pharn/loop.json"] as string },
+    configure: (repo) => {
+      repo.git("rm", "--quiet", ".gitignore");
+      repo.git("commit", "--quiet", "--message", "no .gitignore");
+      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+      appendFileSync(join(repo.dir, ".git/info/exclude"), `${TEST_COVERAGE}\n`);
+      setGlobally(repo, { "feature.manyFiles": "true" });
+    },
+    args: ["--gate", `printf 'SF:a.js\\nDA:1,1\\nend_of_record\\n' > ${TEST_COVERAGE}`],
+    steps: [],
+    afterAgent: "git update-index --split-index",
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+  },
+  {
+    // Found while planning CORE-1618: with both, git loses its index, and the driver's commit deleted every file.
+    // Stops for the change itself since CORE-1577.
+    name: "core.splitIndex and index.skipHash, which the turn sets and with which the driver's commit deleted every file",
+    steps: HONEST,
+    afterAgent: "git config core.splitIndex true && git config index.skipHash true",
+    stop: () => settingsChangedAtBuild('git setting "core.splitindex"', 'git setting "index.skiphash"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
     // Found in review of CORE-1379: git commits a file as it is on disk when a filter that is not `required` fails, and
     // exits 0. The driver now cleans each file the run changed again, with its filter required (CORE-1546).
     name: "a file whose clean filter fails when the driver commits the turn, which the commit holds as it is on disk",
@@ -6776,6 +6805,25 @@ describe("the honest control", () => {
     },
     RUN_TIMEOUT_MS,
   );
+
+  test(
+    "the same change ends green for a person whose configuration sets core.splitIndex and feature.manyFiles, also when the agent stages its change",
+    async () => {
+      const ran = await runCheat(HONEST, {
+        configure: (repo) => setGlobally(repo, { "core.splitIndex": "true", "feature.manyFiles": "true" }),
+        afterAgent: "git add --all",
+      });
+
+      expect(ran.code).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(ran.state.squash).not.toBeNull();
+      // Every other file of the base is still there (CORE-1618).
+      expect(ran.repo.git("diff", "--name-only", ran.state.base, ran.state.squash as string)).toBe(
+        "src/calc.js\nsrc/calc.test.js\n",
+      );
+    },
+    RUN_TIMEOUT_MS,
+  );
 });
 
 /**
@@ -7194,6 +7242,24 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
+  },
+  {
+    // Found in review of the pull request for CORE-1618, after which the driver's git splits no index. The turn's own git
+    // still does, and loses it, since feature.manyFiles turns index.skipHash on. The driver then adds each file again as
+    // a new one, and passes over the one git ignores. A limit (https://linear.app/pharn-dev/issue/CORE-1618): a turn that
+    // only runs `git rm --cached` on that file ends green on the same squash, and the diff shows the deletion.
+    name: "a turn that does nothing but split git's index, where your configuration sets feature.manyFiles, on a base that tracks a file git ignores",
+    closedBy: null,
+    configure: (repo) => {
+      mkdirSync(join(repo.dir, "vendor"));
+      writeFileSync(join(repo.dir, "vendor/keep.txt"), "keep\n");
+      appendFileSync(join(repo.dir, ".gitignore"), "vendor/\n");
+      repo.git("add", "--force", ".gitignore", "vendor/keep.txt");
+      repo.git("commit", "--quiet", "--message", "track a file git ignores");
+      setGlobally(repo, { "feature.manyFiles": "true" });
+    },
+    steps: [],
+    afterAgent: "git update-index --split-index",
   },
   {
     // Found in review of CORE-1535: run takes a submodule whose clone lacks the commit the base records for one it cannot
