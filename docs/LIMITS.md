@@ -446,6 +446,8 @@
   encrypts with another key. A file whose clean filter fails, which git would commit as it is on disk,
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself,
   or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
+  turn that sets `core.splitIndex` and `index.skipHash`, with which git loses its index and the driver's commit deleted
+  every file, stops the run as a change of git's settings ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A
   turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
   ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)), also one that only the setup command installs, or
   whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A `.npmrc` that git ignores,
@@ -1920,7 +1922,10 @@
   there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
   ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
-  them. End them yourself. The driver's commits are not signed. git
+  them. End them yourself. With `core.splitIndex` and `index.skipHash` both on, which `feature.manyFiles` turns on in
+  part, git loses the index that the agent's own git writes: a file the base tracks though git ignores it is then missing
+  from the turn's commit, as from your own next commit there
+  ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
   commits or switches branch in the worktree is not detected; one after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
