@@ -25,7 +25,7 @@ import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
 import { createCheckPort, misnamedHint, STALE_HINT } from "../../src/gate/pharn-guard.js";
 import { MAX_LCOV_BYTES, staleCoverage } from "../../src/gate/stale-coverage.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, findsAnyLetterCase } from "../support/fixture-repo.js";
 
 function scratchDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-stale-"));
@@ -620,7 +620,7 @@ describe("a file the report names otherwise than the commit", () => {
     expect(stale(record("src/area.js", LINES) + record("src/Area.js", [4, 8]))).toEqual([]);
   });
 
-  test.runIf(process.platform === "darwin")(
+  test.runIf(findsAnyLetterCase())(
     "is found in a work tree whose path is typed in another letter case, by a tool that writes absolute paths",
     () => {
       const { repo, base } = changed(CHANGED);

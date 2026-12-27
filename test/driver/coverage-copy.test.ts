@@ -24,7 +24,7 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
-import type { FixtureRepo } from "../support/fixture-repo.js";
+import { type FixtureRepo, findsAnyLetterCase } from "../support/fixture-repo.js";
 import {
   type Scenario,
   shellQuote,
@@ -127,7 +127,7 @@ const NODE_TESTS =
   `--test-reporter-destination=${TEST_COVERAGE} --test-reporter=dot --test-reporter-destination=stdout`;
 const loadsFrom = (path: string): string => `module.exports = require(${JSON.stringify(path)});\n`;
 
-describe.runIf(process.platform === "darwin")("a turn that loads a file by its name in another letter case", () => {
+describe.runIf(findsAnyLetterCase())("a turn that loads a file by its name in another letter case", () => {
   test.each([
     {
       how: "loads it by git's name",
