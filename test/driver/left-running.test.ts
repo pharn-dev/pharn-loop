@@ -63,11 +63,39 @@ test("a check that leaves a process which is not told from a person's stops the 
   expect(repo.git("rev-parse", options.branch).trim()).toBe(state.steps.at(-1)?.commit);
 }, 60_000);
 
-/** An agent turn that makes the feature and leaves a process, without what shows whose it is, whose id is in `file`. */
-const leavesOne = (file: string): string =>
-  `${WRITES_FEATURE}; [ -e ${file} ] || (ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec 3<&-; ` +
+/** A command that leaves a process, without what shows whose it is, whose id is in `file`: none when that is there. */
+const leavesProcess = (file: string): string =>
+  `[ -e ${file} ] || (ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec 3<&-; ` +
   `perl -e 'use POSIX; exit if fork; setsid; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "60"' ${file} > /dev/null 2>&1; ` +
   `until [ -s ${file} ]; do sleep 0.02; done)`;
+
+/** An agent turn that makes the feature and leaves one. */
+const leavesOne = (file: string): string => `${WRITES_FEATURE}; ${leavesProcess(file)}`;
+
+test("a setup command that leaves a process stops the run at entry, and status says what to do about a command that starts one each time", async () => {
+  letEndSoon();
+  const repo = driverRepo();
+  onTestFinished(repo.cleanup);
+  const file = join(dirname(repo.dir), "left");
+  const pid = (): number => Number(readFileSync(file, "utf8"));
+  onTestFinished(() => {
+    if (existsSync(file) && isAlive(pid())) process.kill(pid(), "SIGKILL");
+  });
+  const agent = ["--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE];
+  const ran = await runCli(["run", "Make the feature", "--setup", leavesProcess(file), ...agent], repo);
+  expect(ran.code, ran.stderr).toBe(EXIT_STOPPED);
+  const id = printedRunId(ran.stdout);
+  const { stop, steps } = readRunState(repo, id);
+  expect(stop).toMatchObject({ stop: "blocked-at-entry", cause: "setup-failed" });
+  expect(stop?.goesOn).toBeUndefined();
+  expect(steps.map(({ kind }) => kind)).toEqual(["setup"]);
+  const status = await runCli(["status", id], repo);
+  expect(status.stdout).toContain(`still running when it stopped: ${pid()} (sleep 60, started `);
+  expect(status.stdout).toContain(
+    "go on: end each of these that is not yours, then start the run again. If a command starts it each time, start it " +
+      "before the run, or have the command not start it or end it: docs/LIMITS.md names the switch of some build tools\n",
+  );
+}, 60_000);
 
 test("a turn that leaves a process names it in the stop and in status, and a resume goes on from that turn once it has ended", async () => {
   const waits = letEndSoon();
