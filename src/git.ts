@@ -787,7 +787,8 @@ export interface Git {
    * filter up: `programs`, what `cleanPrograms` gave just before the turn, says which filters were there. Without it each is
    * taken for one that was. Nothing is committed inside a submodule.
    * What a filter leaves running in the process group of its git is killed once that git has ended (CORE-1379). A signal
-   * that stops the driver meanwhile is passed on to that group first (runProcess).
+   * that stops the driver meanwhile is passed on to that group first (runProcess). What a filter that `conversions` does
+   * not record writes in the work tree meanwhile is removed, unless git ignores it (CORE-1613).
    * Rejects, and commits nothing, when a filter fails on a file that differs from `before`, the commit the turn started
    * from, HEAD by default, or that the turn put under it: git would commit the file as it is unless the filter is `required`
    * (CORE-1546, CORE-1614). Rejects too when it has not ended after `limitMs` (COMMIT_TIMEOUT_MS by default): its git and
@@ -2255,10 +2256,22 @@ export function createGit(
     // left out above that moved too, is staged by name, whatever setting hid it: git then compares its HEAD alone, and
     // starts nothing in it. `dirty`, given here, goes before every such setting: a submodule differs when its HEAD is
     // at another commit than the index records, and never for its files, which no commit here holds.
+    // Only a submodule, or what took the place of one: another file differs by now when a filter wrote it meanwhile, and
+    // that is no turn's change (CORE-1613).
     const passedOver: Buffer[] = [];
+    let entry = "";
+    // Each file is `:<mode> <mode> <id> <id> <status>`, then its path.
+    const each = (record: Buffer): void => {
+      if (entry === "") {
+        entry = record.toString("latin1");
+        return;
+      }
+      if (/^:(?:\d+ )?160000 /.test(entry)) passedOver.push(record);
+      entry = "";
+    };
     yield {
-      args: ["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"],
-      read: (fd) => readRecords(fd, (path) => passedOver.push(path)),
+      args: ["diff-files", "--ignore-submodules=dirty", "--raw", "--no-renames", "-z"],
+      read: (fd) => readRecords(fd, each),
     };
     if (passedOver.length > 0) {
       const byName = ["--force", "--pathspec-from-file=-", "--pathspec-file-nul"];
@@ -4257,6 +4270,14 @@ export function createGit(
         const left = await ends();
         // Before the commit, so that HEAD stays where it was.
         if (left !== null) throw new LeftRunningError(left);
+        const off = withSettings(quiet, filterSettings(last, filters));
+        // A filter may have written in the work tree meanwhile, such as a log beside the file it cleans. The index holds none
+        // of it, and no turn wrote it. Left there, it would count as this turn's change, and the next turn's commit would
+        // hold it (CORE-1613). So it goes now: the work tree then holds what the commit will, and what git ignores.
+        if (others.length > 0) {
+          await run({ args: ["clean", "-d", "--force", "--quiet"] }, off);
+          await run({ args: [...CLONE_LINE_ENDS, "checkout-index", "--all", "--force", "--index", "--quiet"] }, off);
+        }
         // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
         // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
         // that was put back once more, to compare it. A process that one leaves is not among those the last look saw, so the
@@ -4264,7 +4285,7 @@ export function createGit(
         const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
         // From here on HEAD may have moved, also when this git fails: the index is then the commit's.
         signals.cleanups.delete(putBack);
-        await run({ args: commit }, withSettings(quiet, filterSettings(last, filters)));
+        await run({ args: commit }, off);
       } catch (error) {
         if (signals.cleanups.has(putBack)) putBack();
         throw error;

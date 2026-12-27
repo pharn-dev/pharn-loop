@@ -453,7 +453,8 @@
   every file, stops the run as a change of git's settings ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A
   turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
   ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)), also one that only the setup command installs, or
-  whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A `.npmrc` that git ignores,
+  whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)), or writes a file in the work tree
+  when the driver commits ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). A `.npmrc` that git ignores,
   which a clean filter of an earlier run's turn writes at the driver's commit, stops the run as a change of the gate. So does
   a lint's configuration that git ignores, which the turn's test writes in a new directory to turn the lint off. A smudge filter the turn sets in your global configuration, which adds
   code to a file of a submodule's commit when the setup command checks it out, makes the setup command red
@@ -773,10 +774,6 @@
     stored in a submodule's repository; and a replace ref on the base that a turn of an earlier run left, which the
     summary names too. Take a green run by the id of its squash (below)
     ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)).
-  - **A turn that does nothing, when a clean filter writes a file beside the one it cleans.** Such a filter runs
-    when the driver commits the turn. The file it writes is then in the work tree and not in the commit, so
-    the turn counts as one that changed something, and the run ends green on an empty squash
-    ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)).
   - **A turn that does nothing, when the setup command sets up git-crypt over a secret the base holds in plaintext.** The
     driver's commit puts back a file that only a filter changed, but never one that git-crypt covers and the
     commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
@@ -1954,7 +1951,10 @@
   and so a process group, of its own, and what a filter leaves running in that group is killed once that
   git ends ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), and in another one before the commit is made
   (item on what a step leaves running, below). So a filter has no terminal
-  there: one that asks for a passphrase on it fails. A filter that fails on a file the run changed,
+  there: one that asks for a passphrase on it fails. What a filter other than Git LFS and git-crypt writes in the run's
+  worktree while the driver commits, such as a log or a cache beside the file it cleans, is removed before the commit,
+  unless git ignores it: no turn wrote it, and a round starts without it
+  ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). A filter that fails on a file the run changed,
   or that a turn put under it, stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the stop names
   the file: git alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean each
   such file once, with its filter required, and stops at the first that fails

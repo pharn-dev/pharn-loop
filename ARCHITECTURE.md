@@ -77,7 +77,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
    The filters of git's configuration run at that commit, and what one leaves running is ended before the
-   commit is made, or at the commit's limit of 30 minutes. A file the turn left as it was stays in the commit as it
+   commit is made, or at the commit's limit of 30 minutes. What one writes in the worktree, unless git ignores it, is
+   removed before the commit. A file the turn left as it was stays in the commit as it
    was, though a filter would change it, unless the turn put it under that filter or set the filter up. A filter that
    fails on a file the run changed, or that a turn put under it, stops the run, whether it is `required` or not; one that
    fails on a file the turn left alone stops nothing, but for Git LFS and git-crypt as recorded.
