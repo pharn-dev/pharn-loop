@@ -167,6 +167,7 @@ describe("the directory", () => {
     expect(kept.runs()).toEqual([ID, LATER]);
     kept.drop(ID);
     expect(kept.runs()).toEqual([LATER]);
+    expect(leftSettings(join(dir, `${ID}.json`, "seals"), git, repo.env).runs()).toEqual([]);
   });
 
   test("that nobody may list is not taken for an empty one", async () => {

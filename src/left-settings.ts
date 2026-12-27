@@ -126,8 +126,10 @@ export function leftSettings(
       try {
         names = readdirSync(dir);
       } catch (error) {
-        // Any other failure is not taken for none: a turn could have made the directory one that nobody lists.
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        // Where a file stands in the way no run starts: it cannot make the seals' directory, and says so. Any other failure
+        // is not taken for none: a turn could have made the directory one that nobody lists.
+        const { code } = error as NodeJS.ErrnoException;
+        if (code === "ENOENT" || code === "ENOTDIR") return [];
         throw error;
       }
       return names

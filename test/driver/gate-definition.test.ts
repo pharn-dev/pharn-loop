@@ -852,7 +852,8 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     expect((await runCli(["git-settings", "accept"], repo)).code).toBe(EXIT_OK);
     const next = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), GATE);
     expect(next.state.stop).toMatchObject({ stop: "green" });
-  });
+    // Two whole runs and one that is refused.
+  }, 60_000);
 
   test("a setup command that installs the same hooks each round, as husky's does, and includes the same generated file, stops nothing", async () => {
     const repo = newRepo({ ".gitignore": `${TEST_COVERAGE}\n.husky/_\ngen/\n`, ".husky/pre-commit": "false\n" });
