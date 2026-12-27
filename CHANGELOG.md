@@ -241,6 +241,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   service outside the run does for a turn or starts, root, on Linux a chain of processes that each start the next and end at once, one that takes
   the mark of another run's steps while that run goes on, and one that a first `run` named and refused and that still runs at
   the second.
+- The next run no longer takes for yours a hook or a git setting that an earlier run's turn left
+  ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `run` names it and refuses, before it makes anything, until you undo it
+  or `pharn-loop git-settings accept` takes it as yours. After a run that was killed, or that stopped for such a change or for
+  something it left running, whatever changed since that run recorded them counts, your own changes too, such as a
+  `git push -u`, and `run` waits up to a minute for what that run left running, and says so. After any other run nothing changes for you. A file `commondir` in the repository's git directory, with which git takes its
+  hooks and settings from elsewhere, stops every command that reads a run until you remove it.
 - An agent turn, or a test, can no longer change what git runs or says in the next setup and gate commands
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git
   ignores, and the gate ran on it; with a `core.whitespace` a gate command's `git diff --check` passed. The run now records the
@@ -265,8 +271,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   - A file a turn takes a clean filter off through git's configuration or `.git/info/attributes`, and a file in Git LFS left as
     its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
     [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
-  - Not covered: what an earlier run left there ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)), a file of the commit that your
-    own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), a ref a gate command compares with
+  - Not covered: what a turn of a run beside this one sets while this one is at its entry
+    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), a file of the commit that your own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), a ref a gate command compares with
     ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)), and a file named in `.git/info/exclude`
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
@@ -354,6 +360,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. Not
   covered: a filter the turn unsets, makes print what it reads or takes off the file, a staged file it leaves off the
   disk, and a file it commits inside a submodule ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- A turn that does nothing no longer counts as a change because a clean filter writes a file, such as a log or a cache,
+  while the driver commits the turn ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). The run could end green on an
+  empty squash, or on what the filter had written. The driver now takes back what a filter wrote in the run's worktree before
+  the commit, unless git ignores it, or the turn changed the same file or put it under a filter. Each git of that commit now
+  also stays in the run's worktree when a filter names another one, such as your checkout, in git's configuration.
 - A `required` clean filter that does not work in the run's worktree, such as one whose program is in an ignored `.venv`, no
   longer stops a run whose turns left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)). Whether it
   did depended on the clock. One that fails on a file a turn changed still stops the run, and the stop names the file, also

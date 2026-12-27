@@ -1035,11 +1035,14 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     onTestFinished(() => {
       if (isAlive(pid)) process.kill(pid, "SIGKILL");
     });
-    expect(readdirSync(temporary).filter((name) => name.startsWith("pharn-loop-index-"))).toHaveLength(1);
+    // The index of that git, and the one by which the commit tells what a filter writes meanwhile (CORE-1613).
+    const made = (): string[] =>
+      readdirSync(temporary).flatMap((name) => /^pharn-loop-(?:index|commit)-/.exec(name) ?? []);
+    expect(made().sort()).toEqual(["pharn-loop-commit-", "pharn-loop-index-"]);
     driver.kill("SIGTERM");
     expect(await exited).toEqual([null, "SIGTERM"]);
     await waitFor(() => !isAlive(pid), "the commit's git to be gone");
-    expect(readdirSync(temporary).filter((name) => name.startsWith("pharn-loop-index-"))).toEqual([]);
+    expect(made()).toEqual([]);
     const resumed = pharnLoop(repo, "resume", id);
     expect(resumed.stdout).toContain("stop: terminal (interrupted-agent-turn): build (iteration 1)\n");
   });
