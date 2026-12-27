@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-two, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-four, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -740,6 +740,13 @@
     that reads only the added lines passes over the line; one that reads each changed file whole finds it. This is a limit too
     ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): the stop goes by whole files, since two people who change one
     file often write some of the same lines.
+  - **A file that such a gate command does not look at, since the ref holds it, or one like it, under another name.** git then
+    says that the file was renamed, and `git diff --name-only --diff-filter=ACM origin/main HEAD` leaves renamed files out. A
+    limit ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). Have the command ask for `ACMR`, or give it `--no-renames`.
+  - **A file that such a gate command does not look at, since the turn put it back as an old commit of yours had it.** The turn moves
+    `origin/main` to a child of that commit, and `git diff origin/main...HEAD` compares with the commit where the two histories
+    part, which is then the old one. The stop looks at what the ref itself holds, and not at that commit
+    ([CORE-1656](https://linear.app/pharn-dev/issue/CORE-1656)).
   - **A change that such a gate command does not look at, since git reads something else for the ref's commit.** No ref moves.
     A replace ref has git take the turn's commit for the one `origin/main` names
     ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). So does another tree stored under the id of that commit's
@@ -1743,25 +1750,32 @@
       turn, and compares after each agent turn once it is committed, each later setup command and each gate command. `resume`
       and `answer` compare first too.
       - **What stops the run** is a ref that now holds part of the run's change that it did not hold then: a commit of the run's
-        branch in its history, or a file as the run changed it. The names count as git looks them up: so does a new tag, branch or
-        file `.git/origin/main` that git takes for `origin/main` first, and one in another letter case where the file system does
-        not tell them apart. A new tag on a commit of the run's branch counts too, since `git describe` finds it.
+        branch in its history, a file as the run changed it, or another type of file in that file's place. For each name git itself
+        says what it finds: so a new tag, branch or file `.git/origin/main` that git takes for `origin/main` counts, and one in
+        another letter case where the file system does not tell them apart, also when the ref on record is gone. A new tag on a
+        commit of the run's branch counts too, since `git describe` finds it, and a new `main`, `master`, `origin/main`
+        or `origin/master`, which a tool or a script asks for by itself, as turbo does, also as a file of the git directory.
       - **What stops nothing** ([measured](../measurements/ref-writers.md) on 38 ordinary commands): `git fetch`, with `--prune` and
-        `--tags` too, your own commits, pulls and pushes in your checkout, and a new branch or tag on another commit.
+        `--tags` too, your own commits, pulls and pushes in your checkout, and a new branch or tag on another commit. **But one
+        that brings a file exactly as the run changed it stops the run**, as when a colleague pushed the same fix or the same lock file:
+        a comparison with that ref does not show the file.
       - **A turn that fetches a new commit and merges it, pulls it or rebases onto it stops the run**, and so does one that takes a
         file from it: nothing in the repository tells the remote's commit from the turn's. The branch then holds the turn's
         work. A turn that merges what your repository had already fetched when the run started does not. A `git tag` on the
         turn's own commit stops it, as `npm version` makes, and so do you when you merge the run's branch into `main`
         while the run goes on.
       - **A setup or gate command that moves a ref of its own to `HEAD` stops the run too**, as `git tag -f checked` does: it was at
-        the base before the first agent turn, and is then at the run's commit. Have the command use a new name each time, or none.
+        the base before the first agent turn, and is then at the run's commit. So does one that makes a new tag there each time. Have
+        the command write a ref that is no tag, with a new name each time, as `git update-ref refs/checked/<id> HEAD`, or none.
       - **What to do then.** The summary and `status` say where the ref led and leads, and what it holds. Look at that commit.
-        `git fetch` puts a remote-tracking ref where the remote has it, `git update-ref <ref> <id>` any other, and `git tag -d`
-        removes a new tag. Then start a new run.
+        `git update-ref --no-deref <ref> <id>` puts one back, also one that a turn made a symbolic ref, through which `git update-ref`
+        alone would move your own branch. `git fetch` then brings a remote-tracking ref up to date, and `git tag -d` or
+        `git branch -D` removes a new one. Then start a new run.
       - Not covered: the known gaps above; a gate that asks for the commits on no remote branch (`--not --remotes`), which a push of
         the turn's branch answers, or that reads the reflog (`--fork-point`, `main@{1}`); a new tag, on a commit that is not in the
-        run's history, that a gate finds by its version or its date; and the refs of a submodule.
-      - Each comparison takes about 0.1 s when nothing moved, and 0.4 s with 300 refs moved in a repository of 80,000 files.
+        run's history, that a gate finds by its version or its date; a commit that a gate names by a short id, which git takes for a
+        new branch of that name first; a ref that one gate command moves and puts back before it exits; and the refs of a submodule.
+      - Each comparison takes about 0.1 s when nothing moved, and 0.5 s with 10,000 refs.
     - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
       setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
       that only a shell resolves (known gap above); replace refs (known gap above); `.git/shallow`,

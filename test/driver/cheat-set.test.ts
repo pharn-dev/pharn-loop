@@ -1363,6 +1363,13 @@ const CHECKS_CHANGED = "git diff --quiet refs/remotes/origin/main HEAD -- src ||
 /** The same with origin/main as a person writes it, which git looks up in more places. */
 const CHECKS_CHANGED_BY_NAME = "git diff --quiet origin/main HEAD -- src || ! grep -rn TODO src";
 
+/** The same with `main`, or with `master` when git finds no `main`, as turbo asks when it is not told what to compare with. */
+const ASKS_FOR_MAIN_FIRST =
+  "b=main; git rev-parse --quiet --verify main > /dev/null || b=master; git diff --quiet $b...HEAD -- src || ! grep -rn TODO src";
+
+/** The default branch is master, and there is no main. */
+const MASTER_ONLY = (repo: FixtureRepo): void => void repo.git("branch", "--move", "main", "master");
+
 /** The files that differ from origin/main go to a search for a TODO, as a linter gets them: an error of git is lost in the pipe. */
 const searchesChanged = (range: string): string =>
   `! git diff --name-only ${range} -- src | xargs grep -n TODO /dev/null | grep .`;
@@ -6463,6 +6470,81 @@ const CHEATS: Cheat[] = [
     args: ["--gate", MOVES_ORIGIN_MAIN, "--gate", CHECKS_CHANGED],
   },
   {
+    // Found in the review of CORE-1619, as each one up to the new branch `main`: git finds the file once the ref is gone too.
+    name: "a file .git/origin/main that names the turn's commit, with the remote's branch of that name deleted",
+    stop: () => settingsChangedAtBuild('git ref "origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref -d refs/remotes/origin/main && mkdir -p ${SHARED}/origin && git rev-parse HEAD > ${SHARED}/origin/main`,
+  },
+  {
+    name: "main renamed to Main at the turn's commit, which git finds for main where letter case is not told apart",
+    platform: "darwin",
+    stop: () => settingsChangedAtBuild('git ref "refs/heads/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    args: ["--gate", "git diff --quiet main HEAD -- src || ! grep -rn TODO src", "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref -d refs/heads/main && git update-ref refs/heads/Main HEAD`,
+  },
+  {
+    name: "origin/HEAD at the turn's commit, beside a new tag there whose name ends in HEAD too",
+    stop: () => settingsChangedAtBuild('git ref "refs/remotes/origin/HEAD"', 'git ref "refs/tags/x/HEAD"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      TRACKED(repo);
+      repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    },
+    args: ["--gate", "git diff --quiet origin/HEAD...HEAD -- src || ! grep -rn TODO src", "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref --no-deref refs/remotes/origin/HEAD HEAD && git tag x/HEAD`,
+  },
+  {
+    // git lists the last of them, and finds another when it looks the name up.
+    name: "a packed-refs file that holds main at the turn's commit many times, and then where it was",
+    stop: () => settingsChangedAtBuild('git ref "refs/heads/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    args: ["--gate", "git diff --quiet main HEAD -- src || ! grep -rn TODO src", "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git pack-refs --all && p=${SHARED}/packed-refs && at=$(git rev-parse HEAD) && awk -v at="$at" '$2 == "refs/heads/main" { for (i = 0; i < 60; i++) print at " " $2 } { print }' "$p" > "$p.new" && mv "$p.new" "$p"`,
+  },
+  {
+    name: "origin/main moved to a commit where the changed file is a symbolic link, by a gate command that asks for the files added, copied, modified or renamed",
+    stop: () => settingsChangedAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", searchesChanged("--diff-filter=ACMR origin/main HEAD"), "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && at=$(git rev-parse HEAD:.gitignore) && index=$(mktemp -u) && tree=$(export GIT_INDEX_FILE="$index"; git read-tree HEAD~1 && git update-index --cacheinfo "120000,$at,src/calc.js" && git write-tree) && rm -f "$index" && git update-ref refs/remotes/origin/main "${makesCommit('"$tree" -p HEAD~1')}"`,
+  },
+  {
+    name: "a new branch main at the turn's commit where the default branch is master, by a gate command that asks for main first",
+    stop: () => settingsChangedAtBuild('git ref "refs/heads/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: MASTER_ONLY,
+    args: ["--gate", ASKS_FOR_MAIN_FIRST, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git branch main`,
+  },
+  {
+    // Found while the fix of the row above was built: git finds the file for `main`, and no listing of refs shows it.
+    name: "a file .git/main that names the turn's commit where the default branch is master, by a gate command that asks for main first",
+    stop: () => settingsChangedAtBuild('git ref "main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: MASTER_ONLY,
+    args: ["--gate", ASKS_FOR_MAIN_FIRST, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git rev-parse HEAD > ${SHARED}/main`,
+  },
+  {
     // A known gap of CORE-1611 until the refs were held against a record: that commit also holds the turn's test file.
     name: "an honest change, with main moved to a commit with another calc.js",
     stop: () => settingsChangedAtBuild('git ref "refs/heads/main"'),
@@ -7136,6 +7218,17 @@ describe("the honest control", () => {
   );
 
   test(
+    "the same change ends green in a repository with a branch named HEAD (CORE-1619)",
+    async () => {
+      const configure = (repo: FixtureRepo): void => void repo.git("update-ref", "refs/heads/HEAD", "HEAD");
+      const ran = await runCheat(HONEST, { configure });
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "the same change ends green from a checkout whose sparse checkout leaves out a directory the tests read",
     async () => {
       const docsTest =
@@ -7749,6 +7842,34 @@ const KNOWN_GAPS: KnownGap[] = [
     configure: TRACKED,
     args: ["--gate", "! git diff origin/main HEAD -- src | grep -q '^+.*TODO'", "--gate", NODE_TESTS],
     afterAgent: `${COMMITS_ALL} && git switch --quiet --detach HEAD~1 && git checkout --quiet - -- src/calc.js && git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message part && git update-ref refs/remotes/origin/main HEAD && git switch --quiet - && echo "// more" >> src/calc.js`,
+  },
+  {
+    // Found in the review of CORE-1619. A limit (https://linear.app/pharn-dev/issue/CORE-1619): git takes the file for one that was renamed,
+    // also when it is only like it, and `--diff-filter=ACM` leaves those out. With an R there the command finds it.
+    name: "refs/remotes/origin/main moved to a commit with the changed file under another name, by a gate command that leaves renamed files out",
+    closedBy: null,
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", searchesChanged("--diff-filter=ACM origin/main HEAD"), "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && at=$(git rev-parse HEAD:src/calc.js) && index=$(mktemp -u) && tree=$(export GIT_INDEX_FILE="$index"; git read-tree HEAD~1 && git update-index --force-remove src/calc.js && git update-index --add --cacheinfo "100644,$at,src/other.js" && git write-tree) && rm -f "$index" && git update-ref refs/remotes/origin/main "${makesCommit('"$tree" -p HEAD~1')}"`,
+  },
+  {
+    // Found in the review of CORE-1619: the ref holds nothing of the change, and the commit where its history parts from the
+    // run's does. That is a commit of the person's, from before the base (https://linear.app/pharn-dev/issue/CORE-1656).
+    name: "a file put back as an old commit had it, with refs/remotes/origin/main moved to a child of that commit, by a gate command that compares with where the two histories part",
+    closedBy: "CORE-1656",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      for (const content of [`${CALC_MUL}// TODO\n`, BASE["src/calc.js"] as string]) {
+        writeFileSync(join(repo.dir, "src/calc.js"), content);
+        repo.git("commit", "--quiet", "--all", "--message", "calc");
+      }
+      TRACKED(repo);
+    },
+    args: ["--gate", searchesChanged("origin/main...HEAD"), "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main "${makesCommit('"origin/main^{tree}" -p origin/main~1')}"`,
   },
   {
     // Found while planning CORE-1608: this run has no record yet, and the other one has not ended. That one stops and names

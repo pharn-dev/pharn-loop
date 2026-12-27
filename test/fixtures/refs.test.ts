@@ -146,6 +146,15 @@ describe("a ref that holds part of the run's change", () => {
     expect(says).toEqual([holdsCommit("origin/main", base, own)]);
   });
 
+  test("a file of the git directory, where the ref on record is gone", async () => {
+    const says = await found(() => {
+      repo.git("update-ref", "-d", MAIN);
+      inGit("origin/main", `${own}\n`);
+    });
+    expect(repo.git("rev-parse", "origin/main").trim()).toBe(own);
+    expect(says).toEqual([holdsCommit("origin/main", base, own)]);
+  });
+
   test("a file of the worktree's own git directory, which git there takes for a tag in capitals first", async () => {
     const says = await found(() => inGit("worktrees/tree/RELEASE", `${own}\n`));
     expect(repo.git("-C", tree, "rev-parse", "RELEASE").trim()).toBe(own);
@@ -163,6 +172,57 @@ describe("a ref that holds part of the run's change", () => {
       repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/x");
     });
     expect(says).toEqual([holdsCommit("refs/remotes/origin/HEAD", base, own)]);
+  });
+
+  test("a remote's HEAD that leads to no branch, beside a new tag whose name ends the same", async () => {
+    const says = await found(() => {
+      repo.git("update-ref", "--no-deref", "refs/remotes/origin/HEAD", own);
+      repo.git("tag", "x/HEAD", own);
+    });
+    expect(says).toEqual([
+      holdsCommit("refs/remotes/origin/HEAD", base, own),
+      holdsCommit("refs/tags/x/HEAD", "not there", own),
+    ]);
+  });
+
+  test.each<[string, (packed: string) => string]>([
+    ["many times, which git lists last as it was", (packed) => `${`${own} refs/heads/main\n`.repeat(60)}${packed}`],
+    [
+      "before a name that sorts before all refs, which git does not list",
+      (packed) =>
+        `${`${own} refs/heads/main\n`.repeat(30)}${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `${own} a/${n}\n`).join("")}${packed}`,
+    ],
+  ])("a packed-refs file that holds main %s", async (_, change) => {
+    repo.git("pack-refs", "--all");
+    const [head = "", ...rest] = readFileSync(join(git, "packed-refs"), "utf8").split(/(?<=\n)/);
+    const says = await found(() => writeFileSync(join(git, "packed-refs"), head + change(rest.join(""))));
+    expect(repo.git("rev-parse", "main").trim()).toBe(own);
+    expect(says).toEqual([holdsCommit("refs/heads/main", base, own)]);
+  });
+
+  test("another type of file in place of the one the run changed, which --diff-filter=ACMR leaves out", async () => {
+    const link = repo.git("rev-parse", `${base}:other`).trim();
+    const env = { ...repo.env, GIT_INDEX_FILE: join(dirname(repo.dir), "index") };
+    const run = (...args: string[]): string =>
+      execFileSync("git", args, { cwd: repo.dir, env, encoding: "utf8" }).trim();
+    run("read-tree", base);
+    run("update-index", "--cacheinfo", `120000,${link},src/a`);
+    const linked = run("commit-tree", run("write-tree"), "-p", base, "-m", "x");
+    expect(await found(() => move(MAIN, linked))).toEqual([
+      `git ref "${MAIN}": was ${base}; is ${linked}, which holds "src/a" as another type of file`,
+    ]);
+  });
+
+  test("a new branch main where there was none, which a tool asks for before master", async () => {
+    repo.git("update-ref", "-d", "refs/heads/main");
+    expect(await found(() => move("refs/heads/main", own))).toEqual([holdsCommit("refs/heads/main", "not there", own)]);
+  });
+
+  test("a file main of the git directory where no ref had that name", async () => {
+    repo.git("update-ref", "-d", "refs/heads/main");
+    const says = await found(() => inGit("main", `${own}\n`));
+    expect(id("main")).toBe(own);
+    expect(says).toEqual([holdsCommit("main", "not there", own)]);
   });
 
   test("a new tag on the run's commit, and an annotated one, which leads to it", async () => {
@@ -189,6 +249,15 @@ describe("a ref that holds part of the run's change", () => {
     expect(repo.git("rev-parse", "main").trim()).toBe(own);
     expect(says).toContainEqual(holdsCommit("refs/heads/main", base, own));
     expect(await found(() => inGit("Origin/main", `${own}\n`))).toEqual([holdsCommit("origin/main", base, own)]);
+  });
+
+  test.runIf(FOLDS)("a ref in another letter case, where the one on record is gone", async () => {
+    const says = await found(() => {
+      repo.git("update-ref", "-d", "refs/heads/main");
+      move("refs/heads/Main", own);
+    });
+    expect(repo.git("rev-parse", "main").trim()).toBe(own);
+    expect(says).toEqual([holdsCommit("refs/heads/main", base, own)]);
   });
 
   test("a commit the run took from a branch on record, once that branch leads elsewhere", async () => {
@@ -282,6 +351,17 @@ describe("what hides nothing of the run's change", () => {
     expect(await found(() => move(MAIN, upstream), { base, commit })).toEqual([]);
     expect(await found(() => move(MAIN, own), { base, commit: base })).toEqual([]);
   });
+
+  test.each(["HEAD", "@"])(
+    "a branch on record named %s, whose short name leads to the run's own HEAD",
+    async (name) => {
+      const ref = `refs/heads/${name}`;
+      move(ref, base);
+      const change = { base, commit: make(own, { more: "m\n" }) };
+      expect(await found(() => repo.git("-C", tree, "update-ref", "HEAD", change.commit), change)).toEqual([]);
+      expect(await found(() => move(ref, own), change)).toEqual([holdsCommit(ref, base, own)]);
+    },
+  );
 
   test("a branch on record named as a directory of the git directory", async () => {
     repo.git("branch", "hooks/x", base);

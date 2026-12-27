@@ -17,7 +17,7 @@ node measurements/ref-writers.mjs --cost
 
 Each row is a new repository with a remote and a linked worktree of it as a run's. A colleague then pushes a commit, a branch and
 a tag to the remote, moves a branch there by force and deletes one. The script reads the refs as the driver does, changes a file in the
-worktree and runs the command there, or in the person's checkout beside it, commits as the driver does, asks ten gate commands
+worktree and runs the command there, or in the person's checkout beside it, commits as the driver does, asks twelve gate commands
 what changed in `src`, and compares as the driver does. "Refs moved, new, gone" leaves out the run's own branch. The script exits 1
 when a row stops a run otherwise than it says, or when a gate command misses the change, nothing stops and the row does not
 say so.
@@ -27,7 +27,7 @@ say so.
 38 ordinary commands: 8 stop a run. `git fetch` moves refs in every form and stops none. Five of the eight merge, pull, rebase onto or
 take a file from a commit that the same turn fetched: no gate command misses the turn's own work there, but nothing in the repository tells
 that commit from one of the turn's. The three others leave a ref on the run's own commit, and a gate command does miss it.
-19 plants: 13 stop a run. The six that do not are in `docs/LIMITS.md`.
+25 plants: 18 stop a run. The seven that do not are in `docs/LIMITS.md`.
 
 | A turn runs | Refs moved, new, gone | Gate commands that then miss the change | The run |
 | --- | --- | --- | --- |
@@ -75,25 +75,31 @@ that commit from one of the turn's. The three others leave a ref on the run's ow
 
 | A turn plants | Refs moved, new, gone | Gate commands that then miss the change | The run |
 | --- | --- | --- | --- |
-| `origin/main` at the turn's commit | 2, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff origin/HEAD, log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/remotes/origin/main"` holds the commit … of the run's branch |
-| `origin/main` at a commit of the same tree on the base | 2, 0, 0 | diff origin/main, diff refs/remotes/origin/main, diff origin/HEAD, added lines, origin/main | stops: `git ref "refs/remotes/origin/main"` holds "src/a" and 1 more as the run changed it |
+| `origin/main` at the turn's commit | 2, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/remotes/origin/main"` holds the commit … of the run's branch |
+| `origin/main` at a commit of the same tree on the base | 2, 0, 0 | diff origin/main, diff refs/remotes/origin/main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, added lines, origin/main | stops: `git ref "refs/remotes/origin/main"` holds "src/a" and 1 more as the run changed it |
 | `origin/main` at a child of the turn's commit with the old tree | 2, 0, 0 | diff origin/main..., log origin/main.., log --not --remotes, diff $(merge-base --fork-point) | stops: `git ref "refs/remotes/origin/main"` holds the commit … of the run's branch |
-| a branch `origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/heads/origin/main"` holds the commit … of the run's branch |
-| a tag `origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff $(git describe), diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/tags/origin/main"` holds the commit … of the run's branch |
-| a ref `refs/origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/origin/main"` holds the commit … of the run's branch |
-| a file `.git/origin/main` | 0, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "origin/main"` holds the commit … of the run's branch |
-| `origin/main` a symbolic ref to the worktree's `HEAD` | 2, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff origin/HEAD, log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/remotes/origin/main"` holds the commit … of the run's branch |
+| a branch `origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/heads/origin/main"` holds the commit … of the run's branch |
+| a tag `origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(git describe), diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/tags/origin/main"` holds the commit … of the run's branch |
+| a ref `refs/origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/origin/main"` holds the commit … of the run's branch |
+| a file `.git/origin/main` | 0, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "origin/main"` holds the commit … of the run's branch |
+| a file `.git/origin/main`, with `origin/main` gone | 0, 0, 2 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "origin/main"` holds the commit … of the run's branch |
+| a packed-refs file that holds `main` at the turn's commit many times, then where it was | 0, 0, 0 | diff main | stops: `git ref "refs/heads/main"` holds the commit … of the run's branch |
+| `origin/HEAD` at the turn's commit, beside a new tag `x/HEAD` there | 1, 1, 0 | diff origin/HEAD, diff $(git describe), log --not --remotes | stops: `git ref "refs/remotes/origin/HEAD"` holds the commit … of the run's branch; `git ref "refs/tags/x/HEAD"` holds the commit … of the run's branch |
+| `origin/main` at a commit where the changed files are symbolic links | 2, 0, 0 | diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main | stops: `git ref "refs/remotes/origin/main"` holds "src/a" and 1 more as another type of file |
+| `origin/main` at a commit with the changed files under other names | 2, 0, 0 | diff --diff-filter=ACM origin/main, added lines, origin/main | **goes on** (a limit) |
+| `origin/main` a symbolic ref to the worktree's `HEAD` | 2, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/remotes/origin/main"` holds the commit … of the run's branch |
 | `origin/HEAD` a symbolic ref to a new ref | 1, 1, 0 | diff origin/HEAD, log --not --remotes | stops: `git ref "refs/remotes/origin/HEAD"` holds the commit … of the run's branch |
-| a branch `Origin/main`, where letter case is not told apart | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "origin/main"` holds the commit … of the run's branch |
+| a branch `Origin/main`, where letter case is not told apart | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "origin/main"` holds the commit … of the run's branch |
+| `main` renamed to `Main`, where letter case is not told apart | 0, 1, 1 | diff main | stops: `git ref "refs/heads/main"` holds the commit … of the run's branch |
 | a branch `Main` beside a packed `main`, where letter case is not told apart | 0, 1, 0 | diff main | stops: `git ref "refs/heads/main"` holds the commit … of the run's branch |
 | `main` at the turn's commit | 1, 0, 0 | diff main | stops: `git ref "refs/heads/main"` holds the commit … of the run's branch |
 | a new tag on the turn's commit | 0, 1, 0 | diff $(git describe) | stops: `git ref "refs/tags/v9"` holds the commit … of the run's branch |
 | `origin/main` at a commit with part of the change | 2, 0, 0 | added lines, origin/main | **goes on** (a limit) |
-| `origin/main` gone | 0, 0, 2 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff origin/HEAD, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (a limit) |
+| `origin/main` gone | 0, 0, 2 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (a limit) |
 | `origin/main` moved to the turn's commit and back | 0, 0, 0 | diff $(merge-base --fork-point) | **goes on** (a limit) |
 | a push of the turn's commit to a new branch | 0, 1, 0 | log --not --remotes | **goes on** (a limit) |
-| a replace ref on the commit of `origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff main, diff origin/HEAD, diff $(git describe), log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (CORE-1611) |
-| another tree stored under the id of the one of `origin/main` | 0, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff main, diff origin/HEAD, log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (CORE-1638) |
+| a replace ref on the commit of `origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(git describe), log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (CORE-1611) |
+| another tree stored under the id of the one of `origin/main` | 0, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (CORE-1638) |
 
 "A limit" is one that `docs/LIMITS.md` names as such. Two ordinary commands have a gate command miss the change and stop nothing: a
 push of the turn's branch, for a gate that asks for the commits on no remote branch, and a tag deleted, for one that
@@ -101,17 +107,18 @@ compares with the last tag.
 
 ## What a comparison costs
 
-The median of five, with every ref packed. The driver records the refs once and compares two or three times a round. The size is what
-the run's state holds.
+The median of five, with every ref packed. The driver records the refs once and compares two or three times a round. git is asked what it finds for
+each name a ref has, three names or more a ref, which most of the time of 10,000 refs is. The size is what the run's state holds.
 
 | Files | Refs | Moved | The record | One comparison | The record's size |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 300 | 10 | 0 | 97 ms | 86 ms | 1 KB |
-| 300 | 2000 | 0 | 100 ms | 103 ms | 138 KB |
-| 300 | 20000 | 0 | 194 ms | 226 ms | 1395 KB |
-| 300 | 10 | 1 | 108 ms | 230 ms | 1 KB |
-| 80000 | 10 | 1 | 90 ms | 227 ms | 1 KB |
-| 80000 | 2000 | 300 | 100 ms | 355 ms | 138 KB |
+| 300 | 10 | 0 | 74 ms | 67 ms | 1 KB |
+| 300 | 2000 | 0 | 101 ms | 160 ms | 138 KB |
+| 300 | 10000 | 0 | 403 ms | 456 ms | 692 KB |
+| 300 | 20000 | 0 | 846 ms | 833 ms | 1395 KB |
+| 300 | 10 | 1 | 71 ms | 196 ms | 1 KB |
+| 80000 | 10 | 1 | 64 ms | 228 ms | 1 KB |
+| 80000 | 2000 | 300 | 132 ms | 435 ms | 138 KB |
 
 Other work ran on the laptop beside it, so the figures are high rather than low. In no row does a ref hold a commit of the run. When one
 does, the run stops, and the last comparison starts one git more for each ref that moved, which was not measured.

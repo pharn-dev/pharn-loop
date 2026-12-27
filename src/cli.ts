@@ -320,8 +320,8 @@ the repository's hooks and git settings, which the setup command may write (docs
 run that stopped for one, or was killed, the next run does not start while one is not as that run
 found it, until you undo it or git-settings accept takes it as yours. A branch, tag or
 remote-tracking ref that a step leaves holding part of the run's change stops the run too, since it
-hides that part from a gate command that checks only what changed; git fetch alone stops nothing. The
-gate files are a default
+hides that part from a gate command that checks only what changed; a git fetch stops nothing but
+when a file it brings is as the run changed it. The gate files are a default
 list of test runners', coverage tools', build tools', package managers', linters', formatters' and
 type checkers' settings and ignore files (docs/LIMITS.md), every program git holds in a
 node_modules/.bin, and each --gate-file pattern: one without / matches the file name at any depth,
@@ -2730,10 +2730,11 @@ function refLines(state: RunState): string {
   return (
     "git refs: these now hold part of the run's change, and did not before the first agent turn. A gate command that checks " +
     `only what changed since one passes over that part:\n${named.join("")}${more > 0 ? `  and ${more} more\n` : ""}` +
-    "to go on: look at the commit each leads to. A turn that fetched a new commit and merged it or rebased onto it, or you " +
-    "when you merged the run's branch, leave the same as a turn that moved the ref to its own commit. git fetch puts a " +
-    "remote-tracking ref where the remote has it, git update-ref <ref> <what it was> puts back any other, and git tag -d " +
-    "removes a new tag. Then start a new run. The branch above holds the turn's work\n"
+    "to go on: look at the commit each leads to. A turn that fetched a new commit and merged it or rebased onto it, a " +
+    "commit of anyone's with a file as the run changed it, or you when you merged the run's branch, leave the same as a turn " +
+    "that moved the ref to its own commit. git update-ref --no-deref <ref> <what it was> puts one back, git fetch then brings " +
+    "a remote-tracking ref up to date, and git tag -d or git branch -D removes a new one. Then start a new run. When a setup or gate command " +
+    "of yours moved it, change that command first, or the next run stops too. The branch above holds the turn's work\n"
   );
 }
 

@@ -1,7 +1,5 @@
-import { existsSync } from "node:fs";
 import { devNull } from "node:os";
 import { pathText, type ReadGit, readAsJudge } from "../git.js";
-import { foldedPath } from "../letter-case.js";
 import { shown } from "../text.js";
 import { nulFields } from "./git-read.js";
 
@@ -16,8 +14,8 @@ import { nulFields } from "./git-read.js";
 // judge's (readAsJudge), which read no replace ref, and nothing is written.
 
 /**
- * Where each ref leads, by its full name, and each shorter name for which git finds something else than that: a file of the
- * git directory, or a ref in another letter case. The names are bytes, kept as latin1.
+ * Where each ref leads, by its full name, and each name for which git finds something else than the listing says: a file of
+ * the git directory, or a ref in another letter case. The names are bytes, kept as latin1.
  */
 export type Refs = Record<string, string>;
 
@@ -32,6 +30,13 @@ const PLACES = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
 
 /** The refs no gate command compares with, and that a run or git moves by itself: those of every run, and the stash. */
 const NOT_COMPARED = /^refs\/(?:heads\/pharn-loop\/|pharn-loop\/|stash$)/;
+
+/**
+ * The names a tool asks for though no ref had them: `turbo --affected` compares with `main`, or with `master` when there is no
+ * `main`, and a script with `main` when there is no `origin/main`. So a new ref of such a name counts. Not `origin/HEAD`: a
+ * fetch makes it where it is missing (git 2.48), also when it leads to what the turn merged from the record.
+ */
+const ASKED_BY_DEFAULT = ["main", "master", "origin/main", "origin/master"];
 
 const READING_LIMIT_MS = 2 * 60_000;
 const about = (limitMs: number) => ({ what: "the reading of the repository's refs", limitMs });
@@ -61,43 +66,32 @@ const isId = (text: string | undefined): text is string => /^[0-9a-f]{40,}$/.tes
 
 /** The refs of the repository of the work tree at `root`, as a git started there finds them. */
 export async function refsOf(root: string, env: NodeJS.ProcessEnv, limitMs = READING_LIMIT_MS): Promise<Refs> {
-  return await readAsJudge(root, env, about(limitMs), (git) => readRefs(git));
+  return await readAsJudge(root, env, about(limitMs), (git) => readRefs(git, {}));
 }
 
-async function readRefs(git: ReadGit): Promise<Refs> {
+/** The refs now, and what git finds now for each name that a ref of `record` had or that a tool asks for by itself. */
+async function readRefs(git: ReadGit, record: Readonly<Refs>): Promise<Refs> {
   const refs = new Map<string, string>();
   for (const line of lines(await git(["for-each-ref", "--format=%(objectname) %(refname)"]))) {
     const at = line.indexOf(" ");
     const name = line.slice(at + 1);
     if (at !== -1 && !NOT_COMPARED.test(name)) refs.set(name, line.slice(0, at));
   }
-  const names = leads(Object.fromEntries(refs));
-  // Two things no listing shows. git takes a file of the git directory itself for a name first, as `.git/origin/main` for
-  // `origin/main`. And where letter case is not told apart, it finds `refs/heads/Main` for `main`. git says what it takes.
-  const dirs: string[] = [];
-  for (const which of ["--git-common-dir", "--git-dir"]) {
-    dirs.push((await git(["rev-parse", "--path-format=absolute", which])).toString("latin1").replace(/\n$/, ""));
-  }
-  const there = new Map<string, boolean>();
-  const inGitDir = (name: string): boolean => {
-    const first = name.split("/", 1)[0] as string;
-    const known = there.get(first) ?? dirs.some((dir) => existsSync(Buffer.from(`${dir}/${first}`, "latin1")));
-    there.set(first, known);
-    return known;
-  };
-  const spelled = new Map<string, number>();
-  const folded = new Map([...names.keys()].map((name) => [name, foldedPath(Buffer.from(name, "latin1").toString())]));
-  for (const key of folded.values()) spelled.set(key, (spelled.get(key) ?? 0) + 1);
-  const asked = [...names.keys()].filter(
-    (name) => (!name.startsWith("refs/") && inGitDir(name)) || (spelled.get(folded.get(name) as string) ?? 0) > 1,
-  );
-  if (asked.length > 0) {
-    const given = lines(await objects(git, asked));
-    for (const [at, name] of asked.entries()) {
-      const id = given[at];
-      // What git finds nothing for is no ref to a gate command either.
-      if (isId(id) && id !== refs.get(names.get(name) as string)) refs.set(name, id);
-    }
+  // git says what it finds for each name, as it does for a gate command. The listing alone does not: git takes a file of the
+  // git directory for a name first, as `.git/origin/main` for `origin/main`; where letter case is not told apart it finds
+  // `refs/heads/Main` for `main`, also once `main` is gone; and it looks a name up in a packed-refs file that is out of order
+  // otherwise than it lists that file. The names a tool asks for by itself are asked too, since no ref has to have them.
+  const names = new Map([...leads(record), ...leads(Object.fromEntries(refs))]);
+  // Last, so that a ref is named by its full name where it has one.
+  for (const name of ASKED_BY_DEFAULT) if (!names.has(name)) names.set(name, name);
+  // The run's own HEAD, which moves with each turn: a branch may have one of these names too.
+  for (const own of ["HEAD", "@"]) names.delete(own);
+  const asked = [...names.keys()];
+  const given = lines(await objects(git, asked));
+  for (const [at, name] of asked.entries()) {
+    const id = given[at];
+    // What git finds nothing for is no ref to a gate command either.
+    if (isId(id) && id !== refs.get(names.get(name) as string)) refs.set(name, id);
   }
   return Object.fromEntries(refs);
 }
@@ -105,7 +99,8 @@ async function readRefs(git: ReadGit): Promise<Refs> {
 /** The id of the object each of `names` leads git to, a line each; another line for one that is not there. */
 const objects = (git: ReadGit, names: readonly string[]): Promise<Buffer> =>
   git(
-    ["cat-file", "--batch-check=%(objectname)", "--buffer"],
+    // The first place that has a name counts: git need not look in the others to warn of them.
+    ["-c", "core.warnAmbiguousRefs=false", "cat-file", "--batch-check=%(objectname)", "--buffer"],
     Buffer.from(names.map((name) => `${name}\n`).join(""), "latin1"),
   );
 
@@ -114,30 +109,37 @@ const CHANGE = ["-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--no-ext-di
 
 const TWO_TREES = /^[0-9a-f]+ [0-9a-f]+\n/;
 
+/** The files that differ in a listing, each with whether it is of another type there: a symbolic link in place of a file. */
+type Differing = Map<string, "otherwise" | "other type">;
+
 /**
  * The files of each listing of `git diff-tree --stdin -z`. git writes the ids of the two trees in a line before each, which
  * ends with a line feed also with `-z`, so the first field after it holds both.
  */
-function changesOf(listed: Buffer): Set<string>[] {
-  const found: Set<string>[] = [];
+function changesOf(listed: Buffer): Differing[] {
+  const found: Differing[] = [];
   const fields = nulFields(listed).map((field) => field.toString("latin1"));
   for (let at = 0; at < fields.length; at++) {
     let entry = fields[at] as string;
     for (let trees = TWO_TREES.exec(entry); trees !== null; trees = TWO_TREES.exec(entry)) {
-      found.push(new Set());
+      found.push(new Map());
       entry = entry.slice(trees[0].length);
     }
-    // The path is the field after the one with the modes and ids.
-    if (entry !== "") found.at(-1)?.add(fields[++at] ?? "");
+    // The path is the field after the one with the modes, the ids and the status.
+    if (entry !== "") found.at(-1)?.set(fields[++at] ?? "", entry.endsWith(" T") ? "other type" : "otherwise");
   }
   return found;
 }
 
-/** A ref that a name on record leads to now, and where that name led; null for a new tag. */
+/**
+ * A ref that a name on record leads to now, and where that name led, null when it led nowhere. `inHistory` is true for a new
+ * tag, which `git describe` finds in the history of the run's branch alone: what files it holds hides nothing.
+ */
 interface Moved {
   ref: string;
   was: string | null;
   is: string;
+  inHistory?: true;
 }
 
 /**
@@ -154,7 +156,7 @@ export async function hidingRefs(
   // A run that changed nothing yet has nothing to hide.
   if (base === commit) return [];
   return await readAsJudge(root, env, about(limitMs), async (git) => {
-    const moved = movedIn(before, await readRefs(git));
+    const moved = movedIn(before, await readRefs(git, before));
     return moved.length === 0 ? [] : await hiding(git, moved, base, commit);
   });
 }
@@ -165,16 +167,21 @@ function movedIn(before: Readonly<Refs>, after: Readonly<Refs>): Moved[] {
   if (names.length === Object.keys(after).length && names.every((name) => before[name] === after[name])) return [];
   const found = new Map<string, Moved>();
   const now = leads(after);
-  for (const [name, ref] of leads(before)) {
+  const known = leads(before);
+  for (const [name, ref] of known) {
     const to = now.get(name);
     const was = before[ref] as string;
     if (to !== undefined && after[to] !== was) found.set(`${to} ${was}`, { ref: to, was, is: after[to] as string });
+  }
+  for (const name of ASKED_BY_DEFAULT) {
+    const ref = now.get(name);
+    if (ref !== undefined && !known.has(name)) found.set(`${ref} `, { ref, was: null, is: after[ref] as string });
   }
   // `git describe` finds the last tag, whatever its name.
   const taken = new Set([...found.values()].map(({ ref }) => ref));
   for (const [ref, is] of Object.entries(after)) {
     if (ref.startsWith("refs/tags/") && before[ref] === undefined && !taken.has(ref)) {
-      found.set(ref, { ref, was: null, is });
+      found.set(ref, { ref, was: null, is, inHistory: true });
     }
   }
   return [...found.values()];
@@ -216,11 +223,14 @@ async function hiding(git: ReadGit, moved: readonly Moved[], base: string, commi
   );
   const lists = changesOf(listed);
   if (lists.length !== pairs.length) throw new Error(`git diff-tree gave ${lists.length} of ${pairs.length} listings`);
-  const differs = new Map(pairs.map((tree, at) => [tree, lists[at] as Set<string>]));
-  const change = [...(differs.get(baseTree) as Set<string>)];
+  const differs = new Map(pairs.map((tree, at) => [tree, lists[at] as Differing]));
+  const change = [...(differs.get(baseTree) as Differing).keys()];
+  // What a comparison with a ref shows of a file: nothing, that its type changed, which `--diff-filter=ACMR` leaves out, or all.
+  const shows = (from: Differing | undefined, path: string): number =>
+    from === undefined ? 2 : ["other type", "otherwise"].indexOf(from.get(path) ?? "") + 1;
 
   const found = new Map<string, RefChange & { is: string }>();
-  for (const { ref, was, is } of moved) {
+  for (const { ref, was, is, inHistory: byHistory } of moved) {
     let holds: string | null = null;
     const left = inHistory ? new Set(await notIn([is])) : null;
     if (left !== null && left.size !== all.length) {
@@ -228,13 +238,13 @@ async function hiding(git: ReadGit, moved: readonly Moved[], base: string, commi
       if (held !== undefined) holds = `the commit ${held} of the run's branch`;
     }
     const now = differs.get(trees.get(is) ?? "");
-    // `git describe` finds a new tag in the history of the run's branch alone: what files it holds hides nothing.
-    if (holds === null && was !== null && now !== undefined) {
-      const then = differs.get(trees.get(was) ?? "");
+    if (holds === null && byHistory === undefined && now !== undefined) {
+      const then = differs.get(trees.get(was ?? "") ?? "");
       // As the run has it there, or gone in both: a comparison with the ref does not show the file.
-      const files = change.filter((path) => !now.has(path) && then?.has(path) !== false);
+      const files = change.filter((path) => shows(now, path) < shows(then, path));
       if (files[0] !== undefined) {
-        holds = `${shownBytes(files[0])}${files.length > 1 ? ` and ${files.length - 1} more` : ""} as the run changed it`;
+        const how = now.has(files[0]) ? "as another type of file" : "as the run changed it";
+        holds = `${shownBytes(files[0])}${files.length > 1 ? ` and ${files.length - 1} more` : ""} ${how}`;
       }
     }
     if (holds === null) continue;
@@ -244,7 +254,8 @@ async function hiding(git: ReadGit, moved: readonly Moved[], base: string, commi
   // A remote's HEAD leads to one of its branches: that one says it.
   return [...found]
     .filter(
-      ([ref, { is }]) => !ref.endsWith("/HEAD") || ![...found].some(([by, other]) => by !== ref && other.is === is),
+      ([ref, { is }]) =>
+        !ref.endsWith("/HEAD") || ![...found].some(([by, other]) => !by.endsWith("/HEAD") && other.is === is),
     )
     .map(([, { name, says }]) => ({ name, says }));
 }

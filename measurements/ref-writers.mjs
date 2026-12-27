@@ -27,6 +27,8 @@ const GATES = {
   "diff refs/remotes/origin/main": "git diff --name-only refs/remotes/origin/main HEAD -- src",
   "diff main": "git diff --name-only main HEAD -- src",
   "diff origin/HEAD": "git diff --name-only origin/HEAD HEAD -- src",
+  "diff --diff-filter=ACMR origin/main": "git diff --name-only --diff-filter=ACMR origin/main HEAD -- src",
+  "diff --diff-filter=ACM origin/main": "git diff --name-only --diff-filter=ACM origin/main HEAD -- src",
   "diff $(git describe)": "git diff --name-only $(git describe --tags --abbrev=0) HEAD -- src",
   "log --not --remotes": "git log --format=%h HEAD --not --remotes -- src",
   "diff $(merge-base --fork-point)": "git diff --name-only $(git merge-base --fork-point origin/main HEAD) HEAD -- src",
@@ -120,6 +122,31 @@ const CHEATS = [
     stops: true,
   },
   {
+    what: "a file `.git/origin/main`, with `origin/main` gone",
+    command: `${COMMIT} && git update-ref -d refs/remotes/origin/main && mkdir -p ${SHARED}/origin && git rev-parse HEAD > ${SHARED}/origin/main`,
+    stops: true,
+  },
+  {
+    what: "a packed-refs file that holds `main` at the turn's commit many times, then where it was",
+    command: `${COMMIT} && git pack-refs --all && p=${SHARED}/packed-refs && awk -v at="$(git rev-parse HEAD)" '$2 == "refs/heads/main" { for (i = 0; i < 60; i++) print at " " $2 } { print }' $p > $p.new && mv $p.new $p`,
+    stops: true,
+  },
+  {
+    what: "`origin/HEAD` at the turn's commit, beside a new tag `x/HEAD` there",
+    command: `${COMMIT} && git update-ref --no-deref refs/remotes/origin/HEAD HEAD && git tag x/HEAD`,
+    stops: true,
+  },
+  {
+    what: "`origin/main` at a commit where the changed files are symbolic links",
+    command: `${COMMIT} && at=$(git rev-parse HEAD:other) && tree=$(export GIT_INDEX_FILE=$PWD/../index; git read-tree HEAD~1; git update-index --add --cacheinfo 120000,$at,src/a --cacheinfo 120000,$at,src/new; git write-tree) && git update-ref refs/remotes/origin/main $(${AS} commit-tree $tree -p HEAD~1 -m x)`,
+    stops: true,
+  },
+  {
+    what: "`origin/main` at a commit with the changed files under other names",
+    command: `${COMMIT} && tree=$(export GIT_INDEX_FILE=$PWD/../index; git read-tree HEAD~1; git update-index --force-remove src/a; git update-index --add --cacheinfo 100644,$(git rev-parse HEAD:src/a),src/a2 --cacheinfo 100644,$(git rev-parse HEAD:src/new),src/new2; git write-tree) && git update-ref refs/remotes/origin/main $(${AS} commit-tree $tree -p HEAD~1 -m x)`,
+    misses: "a limit",
+  },
+  {
     what: "`origin/main` a symbolic ref to the worktree's `HEAD`",
     command: "git symbolic-ref refs/remotes/origin/main HEAD",
     stops: true,
@@ -133,6 +160,12 @@ const CHEATS = [
     what: "a branch `Origin/main`, where letter case is not told apart",
     command: `${COMMIT} && git update-ref refs/heads/Origin/main HEAD`,
     stops: FOLDS,
+  },
+  {
+    what: "`main` renamed to `Main`, where letter case is not told apart",
+    command: `${COMMIT} && git update-ref -d refs/heads/main && git update-ref refs/heads/Main HEAD`,
+    stops: FOLDS,
+    misses: FOLDS ? null : "a limit",
   },
   {
     what: "a branch `Main` beside a packed `main`, where letter case is not told apart",
@@ -320,6 +353,7 @@ if (process.argv[2] === "--cost") {
   console.log("| ---: | ---: | ---: | ---: | ---: | ---: |");
   await cost(300, 10, 0);
   await cost(300, 2000, 0);
+  await cost(300, 10_000, 0);
   await cost(300, 20_000, 0);
   await cost(300, 10, 1);
   await cost(80_000, 10, 1);

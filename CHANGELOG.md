@@ -243,9 +243,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). With `origin/main`, `main` or a tag moved to the turn's own commit,
   `git diff origin/main...` found nothing to check. A branch, tag or remote-tracking ref that holds part of the run's change that it
   did not hold before the first agent turn now stops the run `needs-person (gate-command-changed)`, and the summary and `status` say
-  what it holds and how to go on. `git fetch` and your own commits stop nothing. **A turn that fetches a new commit and merges
-  it or rebases onto it does stop the run**, since git cannot tell that commit from the turn's own
-  ([measured](./measurements/ref-writers.md)).
+  what it holds and how to go on. `git fetch` and your own commits stop nothing, unless they bring a file exactly as the run
+  changed it. **A turn that fetches a new commit and merges it or rebases onto it does stop the run**, since git cannot tell that
+  commit from the turn's own ([measured](./measurements/ref-writers.md)).
 - The next run no longer takes for yours a hook or a git setting that an earlier run's turn left
   ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `run` names it and refuses, before it makes anything, until you undo it
   or `pharn-loop git-settings accept` takes it as yours. After a run that was killed, or that stopped for such a change or for
