@@ -176,6 +176,13 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- On macOS an agent turn could change a script that the setup command runs, and put a program in place of the gate's, when
+  the setup command or its script named a file in another letter case than git holds, or npm as `NPM`
+  ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): the run did not watch what that file runs, and ended green.
+  It now finds the file as the file system does, in another Unicode form too, and the stop is
+  `needs-person (gate-command-changed)`. A word of such a script that is a file's name in other letters, such as `license`
+  for `LICENSE`, now names that file as well, on macOS only. Not covered yet: a root `package.json` that git holds as
+  `Package.json` ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)).
 - What a step leaves running is ended wherever it moved to, or stops the run ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A process that an agent turn, a filter
   at the driver's commit of a turn, the setup command, a gate command or a program of git's configuration at the start of
   `run` started in a process group or session of its own outlived the step. It could wait for a gate command to make

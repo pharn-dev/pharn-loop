@@ -471,7 +471,10 @@
   hooks file it adds, a `pnpm:devPreinstall` script it adds, a setup script inside a submodule it
   moves, a program it adds that the setup command's script runs when it is there, and a `bin` it adds
   to a workspace package, each to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the
-  gate ([measured](../measurements/setup-turn-code.md)). A
+  gate ([measured](../measurements/setup-turn-code.md)). So, on macOS, does a script the turn edits, a file it edits that
+  a script loads or copies, and an install script it adds, when the setup command or its script names the file, or npm,
+  in another letter case than the base does, and a script named in another Unicode form
+  ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)). A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
   command red. A gate file the turn edits to pass, a nested test script it edits in
   `package.json`, and a submodule it leaves at another commit than the run records, each hidden by a tree
@@ -690,12 +693,12 @@
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
     the repository stops the run (below). `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
-  - **A script that the setup command's own script runs, when the setup command names its script in another
-    letter case**, on macOS. `sh Setup.sh` runs the base's `setup.sh` there, but the run looks the name up by
-    its exact letters, so it does not compare what `setup.sh` runs with the base. A turn that edits such a
-    script can put a `node` that runs no test in `node_modules/.bin`. The base has to name the file that way
-    already. Until it is closed, write the names in the setup command and its scripts as git lists them
-    ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
+  - **A script of the root `package.json` that the setup command runs, when git holds that file in another letter
+    case**, on macOS. npm finds a `Package.json` there, but the run looks for `package.json` by its exact letters
+    and takes the base for one with no scripts, so it does not compare them. A turn that edits the `setup` script
+    that `npm run setup` runs can put a `node` that runs no test in `node_modules/.bin`. The base has to name the
+    file that way already. Until it is closed, rename it to `package.json`
+    ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)).
   - **Untested lines in a file that the code loads by its name in another letter case**, on macOS. The turn adds
     lines no test runs to `impl.js` and loads it as `./Impl.js`. The coverage report then names `Impl.js`, which
     the commit does not hold, and pharn-guard 0.17.0 leaves those lines out of the diff coverage, so the
@@ -1496,7 +1499,13 @@
     `if [ -f tools/local.sh ]; then sh tools/local.sh; fi`; it is read from the directory the text runs
     in, the root but for a `package.json`'s install scripts, which run in its directory. A word is split as a script's name is, with each
     leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
-    below it, from that file's directory too; one that a pattern above would refuse is skipped. A
+    below it, from that file's directory too; one that a pattern above would refuse is skipped. A name finds the
+    file that the shell would find by it ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): in any Unicode form,
+    and in any letter case where the file system of the run's worktree does not tell letter case apart, as macOS's
+    does not by default. `run` asks that file system, by a name that is there, and writes nothing; where no name
+    tells, as on a new volume, it takes letter case for not told apart. The name of a package manager, a shell or a
+    runtime (`NPM ci`) counts in any letter case where the file system that holds node does not tell it apart. The
+    base's own name of the file is the one compared and printed. A
     bare name matches the file name at any depth, as a `--gate-file` pattern does. A path inside a
     submodule the base records is one too when the commit the base records for it holds a file there,
     read from the submodule as your checkout has it, and is followed; one `run` cannot read there, the

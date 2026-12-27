@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
-import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
 import { namesPlaceholder } from "./agents/template.js";
@@ -143,7 +143,7 @@ import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
 import { asidesOf, markIdle, removeStamp, touchedSince } from "./work-tree-files.js";
-import { placeRefusal, type RepositoryPlaces, worktreePath } from "./worktree-path.js";
+import { foldsLetterCase, placeRefusal, type RepositoryPlaces, worktreePath } from "./worktree-path.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
 export interface Io {
@@ -749,10 +749,13 @@ async function runFrom(
   const gateFiles = values["gate-file"] ?? [];
   // The setup command runs again before each round, on the turn's commit (CORE-1266): the scripts it runs and the files
   // of the base it reaches are compared as a gate command's are (CORE-1360).
+  // A name finds a file, and a program, in any letter case where the file system that holds it does not tell case apart.
+  const folds = foldsLetterCase(path);
+  const programsFold = foldsLetterCase(dirname(process.execPath));
   const reachOf = (reads: Git, copy: string, hidden: readonly string[] = []) => {
     if (setup === null) return { files: [], commands: [], unread: [] };
-    const held = setupBaseOf(reads, root, base, copy, hidden);
-    return { ...setupReach(setup, manifest, held), unread: held.unread() };
+    const held = setupBaseOf(reads, root, base, copy, hidden, folds);
+    return { ...setupReach(setup, manifest, held, programsFold), unread: held.unread() };
   };
   const reached = reachOf(git, objects);
   let { files: named, commands } = reached;

@@ -11,6 +11,7 @@ import {
   type TreeFiles,
   UnreadableObjectError,
 } from "../git.js";
+import { foldedPath, unicodePath } from "../letter-case.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -41,7 +42,9 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 // - the gate files: the paths that match DEFAULT_GATE_FILES, the run's own patterns or a file the setup command reaches
 //   (setupReach: one its text, a script it runs or a package manager's settings name, then one such a file names, and
 //   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
-//   inside each checked-out submodule, in its own work tree against the commit the base records for it.
+//   inside each checked-out submodule, in its own work tree against the commit the base records for it. A name the setup
+//   command gives finds a file as the file system does, in another letter case too where that one folds it, and the file
+//   is compared under the base's own name: git's `icase` folds ASCII letters alone (CORE-1600).
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
 //   node_modules among them, is not read.
@@ -537,6 +540,11 @@ export interface SetupBase {
   ahead?: (paths: Iterable<string>, largest?: number) => void;
   /** The paths of the package.json files the base holds, at any depth. */
   manifests: readonly string[];
+  /**
+   * The base's own name of the file that `path` finds where the setup command runs, or `path` when it finds none. Without
+   * it, a path finds the file of its exact name alone.
+   */
+  nameOf?: (path: string) => string;
 }
 
 /**
@@ -548,7 +556,9 @@ export interface SetupBase {
  * what the setup command reaches cannot be told then. The base's trees are read from `objects`, a copy of them, and a
  * submodule's are copied there first (holdTrees): it throws when an object it reads does not hold what its id names.
  * A submodule whose path `hidden` holds counts as one that is not checked out. `unread` names, by their paths, the
- * submodules a path was asked for in that could not be read.
+ * submodules a path was asked for in that could not be read. With `folds`, a path finds a file whose name differs from it
+ * in letter case too, as where the file system of the run's worktree does not tell letter case apart (foldsLetterCase);
+ * one that differs in Unicode form alone it always finds.
  */
 export function setupBaseOf(
   git: Pick<Git, "filesOf" | "gitlinks" | "holdTrees" | "holdsCommit">,
@@ -556,9 +566,24 @@ export function setupBaseOf(
   base: string,
   objects?: string,
   hidden: readonly string[] = [],
+  folds = false,
 ): SetupBase & { unread: () => string[] } {
   const files = git.filesOf(root, base, undefined, objects);
-  const links = git.gitlinks(root, base, objects);
+  // A path finds the file of its own name first. Where two names of the base find one file, both hold the same contents,
+  // or `run` refuses the base (CORE-1372), and a gate file's pattern matches both, so either will do.
+  const keyOf = folds ? foldedPath : unicodePath;
+  const byKey = new Map<TreeFiles, ReadonlyMap<string, string>>();
+  /** The name `of` holds of the file `path` finds in it, or undefined when it finds none. */
+  const nameIn = (of: TreeFiles, path: string): string | undefined => {
+    if (of.paths.has(path)) return path;
+    let names = byKey.get(of);
+    if (names === undefined) {
+      names = new Map([...of.paths].reverse().map((name) => [keyOf(name), name]));
+      byKey.set(of, names);
+    }
+    return names.get(keyOf(path));
+  };
+  const links = git.gitlinks(root, base, objects).map((link) => ({ ...link, key: `${keyOf(link.path)}/` }));
   // The files of each submodule a path was asked for in, null when they cannot be read here.
   const inSubmodules = new Map<string, TreeFiles | null>();
   const submodule = (link: { path: string; commit: string }): TreeFiles | null => {
@@ -589,14 +614,20 @@ export function setupBaseOf(
     inSubmodules.set(link.path, held);
     return held;
   };
-  /** The files that hold `path`, null when they cannot be read here, and its path in them; undefined when none do. */
-  const holderOf = (path: string): { of: TreeFiles | null; at: string } | undefined => {
-    if (files.paths.has(path)) return { of: files, at: path };
-    const link = links.find((candidate) => path.startsWith(`${candidate.path}/`));
+  /**
+   * The files that hold the file `path` finds, null when they cannot be read here, its path in them, and its name from the
+   * root; undefined when it finds none.
+   */
+  const holderOf = (path: string): { of: TreeFiles | null; at: string; name: string } | undefined => {
+    const name = nameIn(files, path);
+    if (name !== undefined) return { of: files, at: name, name };
+    const key = keyOf(path);
+    const link = links.find((candidate) => key.startsWith(candidate.key));
     if (link === undefined) return undefined;
     const of = submodule(link);
-    const at = path.slice(link.path.length + 1);
-    return of === null || of.paths.has(at) ? { of, at } : undefined;
+    const asked = path.split("/").slice(link.path.split("/").length).join("/");
+    const at = of === null ? asked : nameIn(of, asked);
+    return at === undefined ? undefined : { of, at, name: `${link.path}/${at}` };
   };
   let read = new Map<string, string | undefined>();
   return {
@@ -606,6 +637,7 @@ export function setupBaseOf(
       if (holder === undefined) return null;
       return holder.of?.texts([holder.at]).get(holder.at);
     },
+    nameOf: (path) => holderOf(path)?.name ?? path,
     manifests: [...files.paths].filter((path) => posix.basename(path).toLowerCase() === "package.json"),
     unread: () => [...inSubmodules].filter(([, held]) => held === null).map(([path]) => path),
     ahead: (paths, largest) => {
@@ -664,22 +696,16 @@ const FOLLOWED_BYTES = 1024 * 1024;
  */
 const SCRIPT_RUNNERS: ReadonlySet<string> = new Set(["npm", "pnpm", "yarn", "bun", "corepack", "npx", "pnpx", "bunx"]);
 
-/**
- * The words before which the next one is a program a text runs: shells, `source` and `.`, runtimes, and the shell's
- * words that start a command.
- */
+/** The shell's own words before which the next one is a program a text runs. */
+const SHELL_WORDS: ReadonlySet<string> = new Set(["source", ".", "exec", "then", "do", "else"]);
+
+/** The programs before which the next word is a program a text runs: shells and runtimes, by programOf. */
 const FILE_RUNNERS: ReadonlySet<string> = new Set([
   "sh",
   "bash",
   "zsh",
   "dash",
   "ksh",
-  "source",
-  ".",
-  "exec",
-  "then",
-  "do",
-  "else",
   "node",
   "python",
   "python3",
@@ -697,8 +723,18 @@ const SCRIPT_COMMAND_SEPARATORS = /[\n\r;&|(){}`]+/u;
 /** What separates the commands of a shell text. */
 const SHELL_COMMAND_SEPARATORS = /[\n\r;&|`]+/u;
 
-/** The file name of a word that is a path: `node_modules/.bin/pnpm` is `pnpm`. */
-const programOf = (word: string): string => word.slice(word.lastIndexOf("/") + 1);
+/** The file name of a word that is a path. */
+const fileNameOf = (word: string): string => word.slice(word.lastIndexOf("/") + 1);
+
+/**
+ * The program a word names: `node_modules/.bin/pnpm` is `pnpm`. With `folds`, `NPM` is `npm` too, as the shell finds it
+ * where the file system that holds the programs does not tell letter case apart.
+ */
+const programOf = (word: string, folds: boolean): string => (folds ? fileNameOf(word).toLowerCase() : fileNameOf(word));
+
+/** True when the word after `word` is a program the text runs. A shell reads its own words in their letter case alone. */
+const runsNext = (word: string, folds: boolean): boolean =>
+  SHELL_WORDS.has(fileNameOf(word)) || FILE_RUNNERS.has(programOf(word, folds));
 
 /**
  * The parts of a followed file's text that can run a root package script or an install, for namesIn: each command from
@@ -706,12 +742,12 @@ const programOf = (word: string): string => word.slice(word.lastIndexOf("/") + 1
  * its prefix (`npm:lint`). The rest of a file, its loops, comments and code, runs no script: `in` in `for f in *` or
  * `i` in `for (let i = 0; …)` is not `npm in` or `npm i` (CORE-1360).
  */
-export function scriptCommandsOf(text: string): string[] {
+export function scriptCommandsOf(text: string, folds = false): string[] {
   const commands: string[] = [];
   for (const command of text.split(SCRIPT_COMMAND_SEPARATORS)) {
     const words = command.split(WORD_SEPARATORS).filter((word) => word !== "");
     const start = words.findIndex((word, at) => {
-      const program = programOf(word);
+      const program = programOf(word, folds);
       if (program === "node") return words[at + 1] === "--run";
       if (program === "deno") return words[at + 1] === "task";
       return SCRIPT_RUNNERS.has(program);
@@ -727,14 +763,14 @@ export function scriptCommandsOf(text: string): string[] {
  * (`./tools/local.sh`), and a word with a `/` or a `.` that a FILE_RUNNERS word starts, past its flags
  * (`sh -e tools/local.sh`, `node gen.js`). A flag is never one.
  */
-function runWordsOf(text: string): Set<string> {
+function runWordsOf(text: string, folds: boolean): Set<string> {
   const runs = new Set<string>();
   for (const command of text.split(SHELL_COMMAND_SEPARATORS)) {
     const words = command.split(WORD_SEPARATORS).filter((word) => word !== "");
     let before: string | undefined;
     for (const [at, word] of words.entries()) {
       if (word.startsWith("-")) continue;
-      if (at === 0 ? word.includes("/") : before !== undefined && FILE_RUNNERS.has(programOf(before)))
+      if (at === 0 ? word.includes("/") : before !== undefined && runsNext(before, folds))
         if (/[/.]/u.test(word)) runs.add(word);
       before = word;
     }
@@ -751,8 +787,10 @@ function runWordsOf(text: string): Set<string> {
  * own text names, and so on, to any depth (CORE-1360). A followed file's commands that start with a package manager
  * name root scripts and installs as the setup command's words do (scriptCommandsOf): `npm ci` in `setup.sh` is an
  * install, and those commands are among `commands`, which the run watches; its other words name none. A program a text
- * runs that the base does not hold is named too (runWordsOf), so a turn cannot add it. A word is split as a script's
- * name is (WORD_SEPARATORS), with
+ * runs that the base does not hold is named too (runWordsOf), so a turn cannot add it. A file is named, read and
+ * followed by the base's own name of it (SetupBase.nameOf), whatever a word calls it. With `programsFold`, a package
+ * manager, a shell or a runtime counts in any letter case: the file system that holds the programs does not tell letter
+ * case apart. A word is split as a script's name is (WORD_SEPARATORS), with
  * each leading `./` dropped, and is taken from the root, and, for a text in a directory below it, from that directory
  * too: an install runs a package's scripts there, and a script names a file beside it. A word that cannot be a gate file
  * pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an empty, `.` or `..` part from the root
@@ -762,13 +800,15 @@ function runWordsOf(text: string): Set<string> {
  * named, not followed, as is one git cannot read whole. Sorted, with no duplicate. A path a script computes is not named
  * (docs/LIMITS.md).
  */
-export function setupReach(setup: string, manifest: string | null, base: SetupBase): SetupReach {
+export function setupReach(setup: string, manifest: string | null, base: SetupBase, programsFold = false): SetupReach {
   const named = new Set<string>();
   const followed = new Set<string>();
   const table = scriptsOf(manifest) ?? {};
   // The texts whose words can name a root package script or an install: the setup command's, and each followed file's
   // commands that start with a package manager.
   const commands = [setup];
+  /** Each path by the name the base holds of the file it finds, which git compares and a second word can name otherwise. */
+  const nameOf = (path: string): string => base.nameOf?.(path) ?? path;
   // `dir` is the directory of the text's file, from which its words are taken as well as from the root; `cwd` the one
   // it runs in: the root, but for a package.json's install scripts, which an install runs in that package's directory.
   const queue: { text: string; dir: string; cwd: string }[] = [{ text: setup, dir: "", cwd: "" }];
@@ -781,7 +821,7 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
   function* wordsOf(texts: readonly { text: string; dir: string }[]): Generator<string> {
     for (const { text, dir } of texts) {
       for (const word of new Set(text.split(WORD_SEPARATORS))) {
-        for (const path of pathsOf(word, dir)) if (isFollowable(path)) yield path;
+        for (const path of pathsOf(word, dir).map(nameOf)) if (isFollowable(path)) yield path;
       }
     }
   }
@@ -817,10 +857,10 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
       const level = queue.splice(0);
       base.ahead?.(wordsOf(level), FOLLOWED_BYTES);
       for (const next of level) {
-        const runs = runWordsOf(next.text);
+        const runs = runWordsOf(next.text, programsFold);
         // Each word once: a second one in the same text names nothing the first did not.
         for (const word of new Set(next.text.split(WORD_SEPARATORS))) {
-          for (const path of pathsOf(word, next.dir)) {
+          for (const path of pathsOf(word, next.dir).map(nameOf)) {
             if (!isFollowable(path)) continue;
             const text = base.read(path);
             if (text === null) {
@@ -833,7 +873,7 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
             if (text === undefined || followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES) continue;
             if (text.includes("\0")) continue;
             followed.add(path);
-            commands.push(...scriptCommandsOf(text));
+            commands.push(...scriptCommandsOf(text, programsFold));
             queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path), cwd: "" });
           }
         }

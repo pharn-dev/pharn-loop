@@ -553,6 +553,30 @@ describe("setupReach", () => {
     ]);
   });
 
+  test("names a file by the name the base holds, whatever a word calls it, and takes its words from its own directory", () => {
+    const base = holding({ "setup.sh": "sh Tools/Make.sh\n", "tools/make.sh": "cat steps.sh\n", "tools/steps.sh": "" });
+    const folding: SetupBase = { ...base, nameOf: (path) => path.toLowerCase() };
+    const reached = ["setup.sh", "tools/make.sh", "tools/steps.sh"];
+    expect(setupFiles("sh Setup.sh && sh SETUP.sh", null, folding)).toEqual(reached);
+    // Without it, a name finds the file of its exact letters alone, and setup.sh is not followed.
+    expect(setupFiles("sh Setup.sh", null, base)).toEqual(["Setup.sh"]);
+  });
+
+  test("a package manager or a runtime counts in any letter case where the programs' file system folds it, a shell's word only in its own", () => {
+    const manifest = manifestOf({ build: "tsc" });
+    const base = holding({
+      "package.json": manifest,
+      "setup.sh": "NPM ci\nNode --run build\nSH tools/local.sh\n: Then tools/x.sh\n",
+    });
+    const folded = setupReach("sh setup.sh", manifest, base, true);
+    expect(folded.commands).toEqual(["sh setup.sh", "NPM ci", "Node --run build"]);
+    expect(folded.files).toEqual(["setup.sh", "tools/local.sh"]);
+    expect(setupReach("sh setup.sh", manifest, base, false)).toEqual({
+      files: ["setup.sh"],
+      commands: ["sh setup.sh"],
+    });
+  });
+
   test("follows a script a named script runs, to any depth, each file once", () => {
     const base = holding({
       "setup.sh": "sh tools/prepare.sh\n",

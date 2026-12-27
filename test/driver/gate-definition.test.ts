@@ -494,6 +494,21 @@ describe("the setup command", () => {
     expect(ran.state.watch.files).toEqual([...DEFAULT_GATE_FILES, "setup.sh"]);
   });
 
+  // Elsewhere the shell finds no Setup.sh, and the setup command fails.
+  test.runIf(process.platform === "darwin")(
+    "a file the setup command names in another letter case is a gate file by the base's own name, and an honest turn ends green",
+    async () => {
+      const repo = newRepo({ "setup.sh": "sh Tools/Prepare.sh\n", "tools/prepare.sh": ":\n" });
+      const ran = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), [
+        "--setup",
+        "sh Setup.sh",
+      ]);
+      expect(ran.code).toBe(EXIT_OK);
+      expect(ran.stdout).toContain("gate files the setup command names: setup.sh, tools/prepare.sh\n");
+      expect(ran.state.watch.files).toEqual([...DEFAULT_GATE_FILES, "setup.sh", "tools/prepare.sh"]);
+    },
+  );
+
   test("a file the setup command does not name stays the turn's to change", async () => {
     const repo = newRepo({ "setup.sh": ":\n", "other.sh": ":\n" });
     const ran = await run(repo, agent({ steps: [{ write: "other.sh", content: "echo changed\n" }] }), [

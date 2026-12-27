@@ -161,6 +161,69 @@ describe("what an install as the setup command reaches", () => {
   });
 });
 
+describe("the file of the base that a name finds", () => {
+  const LIB = { "Tools/x.sh": "sh Tools/y.sh\n" };
+  /** What `run` reads of HEAD in `repo`, with letter case folded or not, and its submodules `hidden`. */
+  const baseOf = (repo: FixtureRepo, folds: boolean, ...hidden: string[]) =>
+    setupBaseOf(createGit(repo.env), repo.dir, "HEAD", undefined, hidden, folds);
+
+  test("is one in another letter case only where the file system folds it, and one in another Unicode form everywhere", () => {
+    const repo = newRepo({ "tools/make.js": "// make\n", "caf\u00e9.sh": ":\n" });
+    const [folded, exact] = [baseOf(repo, true), baseOf(repo, false)];
+    expect(folded.nameOf?.("Tools/Make.JS")).toBe("tools/make.js");
+    expect(folded.read("Tools/Make.JS")).toBe("// make\n");
+    expect(folded.nameOf?.("CAFE\u0301.sh")).toBe("caf\u00e9.sh");
+    expect(exact.nameOf?.("Tools/Make.JS")).toBe("Tools/Make.JS");
+    expect(exact.read("Tools/Make.JS")).toBeNull();
+    for (const base of [folded, exact]) {
+      expect(base.nameOf?.("cafe\u0301.sh")).toBe("caf\u00e9.sh");
+      expect(base.read("cafe\u0301.sh")).toBe(":\n");
+      expect(base.nameOf?.("tools/other.js")).toBe("tools/other.js");
+      expect(base.read("tools/other.js")).toBeNull();
+    }
+  });
+
+  test("is the one of its exact name where the base holds two that differ in letter case", () => {
+    const repo = newRepo({ "setup.sh": ":\n" });
+    // From the index alone: the file system may not hold both.
+    const blob = repo.git("rev-parse", "HEAD:setup.sh").trim();
+    repo.git("-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `100644,${blob},Setup.sh`);
+    repo.git("commit", "--quiet", "--message", "a second name");
+    const base = baseOf(repo, true);
+    expect(["Setup.sh", "setup.sh", "SETUP.sh"].map((path) => base.nameOf?.(path))).toEqual([
+      "Setup.sh",
+      "setup.sh",
+      "Setup.sh",
+    ]);
+  });
+
+  test("is in a submodule whose path is in another letter case too, and keeps the asked name in one that cannot be read", () => {
+    const repo = newRepo({ "package.json": "{}\n" });
+    mkdirSync(join(repo.dir, "vendor"));
+    repo.git("clone", "--quiet", newRepo(LIB).dir, "vendor/lib");
+    repo.git("-c", "advice.addEmbeddedRepo=false", "add", "vendor/lib");
+    repo.git("commit", "--quiet", "--message", "a submodule");
+    const base = baseOf(repo, true);
+    expect(base.nameOf?.("Vendor/LIB/tools/X.sh")).toBe("vendor/lib/Tools/x.sh");
+    expect(base.read("Vendor/LIB/tools/X.sh")).toBe(LIB["Tools/x.sh"]);
+    expect(base.nameOf?.("Vendor/LIB/none.sh")).toBe("Vendor/LIB/none.sh");
+    expect(baseOf(repo, false).nameOf?.("Vendor/LIB/tools/X.sh")).toBe("Vendor/LIB/tools/X.sh");
+    const hidden = baseOf(repo, true, "vendor/lib");
+    expect(hidden.nameOf?.("Vendor/LIB/tools/X.sh")).toBe("vendor/lib/tools/X.sh");
+    expect(hidden.read("Vendor/LIB/tools/X.sh")).toBeUndefined();
+    expect(hidden.unread()).toEqual(["vendor/lib"]);
+  });
+
+  test("is read ahead under the name asked for", () => {
+    const repo = newRepo({ "setup.sh": "sh Tools/A.sh\n", "tools/a.sh": "sh tools/B.sh\n", "tools/b.sh": ":\n" });
+    const base = baseOf(repo, true);
+    base.ahead?.(["Setup.sh", "Tools/A.sh"]);
+    expect(base.read("Setup.sh")).toBe("sh Tools/A.sh\n");
+    expect(base.read("Tools/A.sh")).toBe("sh tools/B.sh\n");
+    expect(setupReach("sh Setup.sh", null, base).files).toEqual(["setup.sh", "tools/a.sh", "tools/b.sh"]);
+  });
+});
+
 describe("filesOf", () => {
   test("lists files, symbolic links included, and gives a larger file than asked for as undefined", () => {
     const repo = newRepo({ "a.txt": "a\n", "dir/b.txt": "bbbb\n", "same.txt": "a\n", "café :x.txt": "é\n" });
