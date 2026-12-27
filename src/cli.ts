@@ -2352,8 +2352,8 @@ function localProgramLine(state: RunState): string {
   if (!(state.steps.at(-1)?.gateChanges ?? []).some(namesLocalProgram)) return "";
   return (
     "node_modules: a program that git does not ignore there, or a link in its place, can stand in for one the gate names: " +
-    'add node_modules, with no "/" at its end, to .gitignore in the starting commit, or commit the change yourself, then ' +
-    "start a new run\n"
+    'add node_modules, with no "/" at its end, to .gitignore in the starting commit, and untrack what git holds there ' +
+    "with git rm -r --cached, or commit the change yourself, then start a new run\n"
   );
 }
 

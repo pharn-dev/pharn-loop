@@ -177,7 +177,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 ### Fixed
 
 - A program in the `node_modules/.bin` of the checkout, or of a directory above it, which `npx` puts first on the
-  `PATH`, no longer stands in for another one of a run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). A
+  `PATH`, no longer stands in for another one of a run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)),
+  except where a gate command runs `npm run` ([limits](./docs/LIMITS.md#the-driver-today)). A
   `node` an agent turn put there passed the gate with no test run, a `python3` hid a deleted Python test from
   pharn-guard, and a `git` could rewrite the state of a run that waits for answers. The setup and gate commands now
   find the worktree's own programs in its place and the checkout's last; the run's git and pharn-guard do not look
@@ -192,7 +193,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   change of the program that a link there leads to, stops the run `needs-person (gate-command-changed)`
   ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). A project that does not ignore `node_modules`, and
   whose setup command writes a program there or links the directory, is stopped at entry. The summary says how to go
-  on: add `node_modules` to `.gitignore`, with no `/` at its end, or commit the change yourself.
+  on: add `node_modules` to `.gitignore`, with no `/` at its end, and untrack what git holds there, or commit the
+  change yourself.
 - What a step leaves running is ended wherever it moved to, or stops the run ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A process that an agent turn, a filter
   at the driver's commit of a turn, the setup command, a gate command or a program of git's configuration at the start of
   `run` started in a process group or session of its own outlived the step. It could wait for a gate command to make

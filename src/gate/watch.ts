@@ -458,8 +458,12 @@ export function createGateChangesPort(
   const changedFiles = (dir: string, base: string | null, id: string, specs: string[], objects?: string): string[] => {
     const all = git.changedPaths(dir, base, id, [":(top)"], objects);
     const behind = base === null || all.length === 0 ? [] : behindLinks(git.filesOf(dir, base, undefined, objects));
+    // As APFS compares names: letter case folded, a long s too. A link in place of a directory on the way counts as well.
+    const folded = (path: string): string => path.toUpperCase().toLowerCase();
+    const leadsTo = (path: string, at: string): boolean =>
+      path === at || posix.dirname(path) === at || at.startsWith(`${path}/`);
     const programs = all.filter(
-      (path) => LOCAL_PROGRAM.test(path) || behind.some((at) => path === at || path.startsWith(`${at}/`)),
+      (path) => LOCAL_PROGRAM.test(path) || behind.some((at) => leadsTo(folded(path), folded(at))),
     );
     return [...new Set([...git.changedPaths(dir, base, id, specs, objects), ...programs])];
   };

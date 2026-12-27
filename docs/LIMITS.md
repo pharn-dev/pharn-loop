@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty-one, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-two, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -639,8 +639,10 @@
     the run that waits, as its git, and into its seal. A program in the `node_modules/.bin` of the checkout or of a
     directory above it, which `npx` puts first, is found only when neither the run's worktree nor the rest of your
     `PATH` has one of that name: a gate tool that only the checkout has, in a run with no setup command, is one a turn
-    can rewrite. Have the setup command install in the worktree, and name the tools there (`.venv/bin/pytest`, `uv run
-    pytest`). `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
+    can rewrite. But `npm run` and `npm test` in a gate command look first in the `node_modules/.bin` of each directory
+    above the run's worktree, your home directory's among them, whatever the `PATH` says: a `node` a turn puts there
+    passes with no test run. Have the setup command install in the worktree, and name the tools there
+    (`.venv/bin/pytest`, `uv run pytest`). `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **A program that an earlier gate command writes in the worktree's `node_modules/.bin`.** The first command runs a
     script of the project, which the turn rewrote so that it puts a `node` there, where git ignores it. The next one
     starts `node` and passes with no test run: a command taken from `package.json` has that directory first on its
@@ -1500,13 +1502,14 @@
     first on the `PATH`, so a `node` a turn commits there would run in place of yours. A `node_modules` or
     `node_modules/.bin` that is itself a link or a submodule in the commit counts too. So does what a link there leads
     to at the base, one link far: the file behind `node_modules/.bin/vitest`, as npm installs it, or the programs of
-    the directory that a link in place of `node_modules` or `.bin` names; a link into a submodule is not followed. In
-    a project that commits `node_modules`, a turn that updates such a dependency stops for a person; what the program
-    loads is not compared (known gap above). Letter case is ignored, and a long s (`ſ`) counts as an `s`, as on macOS.
+    the directory that a link in place of `node_modules` or `.bin` names, and no file deeper in it; of a link into a
+    submodule, only that the turn moves the submodule to another commit counts. In a project that commits
+    `node_modules`, a turn that updates such a dependency stops for a person; what the program loads is not compared
+    (known gap above). Letter case is ignored, and a long s (`ſ`) counts as an `s`, as on macOS.
     A project that does not ignore `node_modules`, and whose setup command writes a program there or links the
     directory, is stopped at entry, and a turn that links it stops the run too. The summary says how to go on: add
-    `node_modules` to `.gitignore`, with no `/` at its end, since `node_modules/` does not name a link, or commit the
-    change yourself.
+    `node_modules` to `.gitignore`, with no `/` at its end, since `node_modules/` does not name a link, and untrack
+    what git holds there with `git rm -r --cached`, or commit the change yourself.
   - **The files the setup command reaches**: the setup command runs again before each round, on the
     turn's commit, so every file of the base commit that a word names in its text is a gate file, such
     as `setup.sh` in `sh setup.sh` or `requirements.txt` in `pip install -r requirements.txt`; so is
@@ -2426,6 +2429,9 @@
     setup command installs in the worktree is not found: install it for your user. One installed in the checkout is
     found when `npx` or `npm run` started pharn-loop; `pnpm exec` puts a relative entry on the `PATH`, and the
     checkout's own only in a pnpm workspace. What the agent runs by a bare name is looked up on the same `PATH`.
+    A version manager that reads the project, such as Volta, can still start one of the worktree: by its source, its
+    `claude` runs the worktree's `node_modules/.bin/claude` when `package.json` lists that package. Whether a run can
+    close that is to be decided ([CORE-1633](https://linear.app/pharn-dev/issue/CORE-1633)).
   - The run's state is sealed ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a
     process an agent turn leaves running can write the git directory, the state's included, when the
     agent is Claude Code, whose sandbox lets a command write it, but not the seal in your account's
