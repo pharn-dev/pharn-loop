@@ -140,10 +140,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   run stops. That holds at entry too. Start such a service before the run, or start it in the gate command that needs it and
   stop it there. No option allows one. On macOS a step now runs at a nice value 6 or more above the driver's, and above 0.
 - `run`, `resume` and `answer` refuse where the driver cannot mark its steps ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): on macOS at nice 20, or in a sandbox
-  that refuses to make a process nicer, and on Linux with a limit on file locks below 2^41. Start it at nice 19 or lower.
-  They refuse too on macOS in a sandbox that hides the processes of the machine, where a run started before
-  ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)): start it outside that sandbox, or add
-  `(allow process-info-listpids)` at the end of its profile.
+  that refuses to make a process nicer, and on Linux with a limit on file locks below 2^41. Start it at nice 19 or lower, and
+  outside such a sandbox, or end its profile with `(allow system-sched)`.
+  They refuse too on macOS in a sandbox that hides from the driver what a step there can start, where a run started before
+  ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)): start it outside that sandbox, or end its profile with
+  `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. And on macOS `resume` refuses in
+  every sandbox where `ps` does not start, when a step was cut off or the run stopped on what a turn left running: that can
+  run outside the sandbox and be hidden there. Resume the run outside it.
 - A project whose lcov report is larger than 64 MB can no longer be run
   ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops `terminal (check-error)`, before any agent
   turn when the base's own report is that large, and names the size. Such a report was read before when the memory was

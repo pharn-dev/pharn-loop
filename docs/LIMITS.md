@@ -2664,13 +2664,19 @@
     was ended before the driver first looked. No process gets a signal for that. Each look holds the
     process with that id to be the driver's child, in its process group, with the start, the command line and the value it had.
   - **A run does not start where its steps cannot be marked**, and says why before any model is paid: at nice 20 on macOS,
-    where no process can be nicer (at 19 and below it starts), in a sandbox that refuses to make a process nicer, and on
-    Linux where the limit on file locks is below 2^41 already or `/bin/sh` cannot set it. Nor does it start where the
-    processes cannot be read: in a sandbox on macOS whose profile denies `process-info*`, as those of a few public tools do
+    where no process can be nicer (at 19 and below it starts), in a sandbox that refuses to make a process nicer
+    (start it outside that one, or end its profile with `(allow system-sched)`), and on Linux where the limit on file locks
+    is below 2^41 already or `/bin/sh` cannot set it. Nor does it start where the
+    driver cannot see what a step can start: in a sandbox on macOS whose profile denies `process-info*`, as those of a few
+    public tools do, or allows it for the driver's process group alone
     ([measured](../measurements/left-running.md#in-a-sandbox-on-macos),
-    [CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). Start it outside that sandbox, or put
-    `(allow process-info-listpids)` at the end of the profile: the look then sees what is in that sandbox, which is all a
-    step can start. `resume` and `answer` refuse the same way.
+    [CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). Start it outside that sandbox, or end the profile with
+    `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`: the look then sees what is
+    in that sandbox, which is all a step can start. `resume` and `answer` refuse the same way.
+  - **On macOS a run whose step was cut off, or that stopped on what a turn left running, is resumed outside any sandbox
+    where `ps` does not start.** What the step left can run outside that sandbox, or in another one with the same profile,
+    and be hidden there, so `resume` refuses and says so. It does also where `lsof` reads every process, since the driver
+    cannot tell the two apart. A step cut off that was an agent turn stops the run, as elsewhere.
   - On macOS a step runs at a nice value at least 6 above the driver's and above 0, or at 20, so it gets less of a processor that other
     work wants too. On Linux its limit on file locks is a number over 2^40, and the kernel does not enforce that limit: with
     a limit of one, three locks are taken on Ubuntu 26.04.

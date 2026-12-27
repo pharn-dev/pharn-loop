@@ -103,6 +103,8 @@ export interface Marking {
    * that refuses either. Null when each gets it and they can.
    */
   unmarked: string | null;
+  /** True where only lsof reads the processes, in a sandbox on macOS: what runs outside that one can be hidden then. */
+  partial?: boolean;
   /** This driver's process that shows its mark, by its id. */
   shows: number | undefined;
   /** The same by its name, which holds its start where the list gives that: undefined until the driver saw it. */
@@ -364,8 +366,8 @@ async function byNice(): Promise<Marking> {
   const user = process.getuid?.();
   // The same one for the life of the driver: the two name a process in another way, and an old one would look new.
   const read = listByPs() === null ? listByLsof : listByPs;
-  // Also when the list lacks the driver itself: it then shows nothing of what the driver starts.
-  const hidden = read === listByLsof && !listByLsof()?.some(({ pid }) => pid === process.pid);
+  const partial = read === listByLsof;
+  const hidden = partial && (await hidesWhatStarts(listByLsof));
   const marking: Marking = {
     step: (file) => ({
       prefix: [NICE, "-n", String(marking.value - own)],
@@ -387,6 +389,7 @@ async function byNice(): Promise<Marking> {
     mayHave: (value, mark) => value >= mark,
     value: lowest,
     unmarked: unmarkedAt(own, hidden),
+    partial,
     shows: undefined,
     commands: commandsByPs,
     jobs: launchdJobs,
@@ -400,7 +403,9 @@ async function byNice(): Promise<Marking> {
       marking.shows = shows.pid;
       if (marking.unmarked !== null) break;
       if (niceOf(shows.pid) !== marking.value) {
-        marking.unmarked = "the system refuses to make a process of it nicer, as a sandbox can";
+        marking.unmarked =
+          "the system refuses to make a process of it nicer, as a sandbox can: start it outside that one, or in one whose " +
+          "profile ends with (allow system-sched)";
         break;
       }
       // Asked for as if this driver had no value, since its own is never among them.
@@ -425,14 +430,28 @@ async function byNice(): Promise<Marking> {
 }
 
 /**
+ * True when `list` lacks this driver, or a process it starts in a session of its own, as a step can start one. A sandbox can
+ * hide every process, or show those of the driver's process group alone (CORE-1617).
+ */
+export async function hidesWhatStarts(list: () => readonly { pid: number }[] | null): Promise<boolean> {
+  const child = spawn(SH, ["-c", "read -r _"], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+  const ended = new Promise<void>((resolve) => child.on("error", () => resolve()).on("close", () => resolve()));
+  child.stdin.on("error", () => {});
+  const listed = list()?.map(({ pid }) => pid) ?? [];
+  child.stdin.end();
+  await ended;
+  return ![process.pid, child.pid ?? Number.NaN].every((pid) => listed.includes(pid));
+}
+
+/**
  * Why a driver whose own nice value is `own` cannot tell a step's processes on macOS, or null when nothing says so yet.
- * `hidden`: neither ps nor lsof reads the processes, and then no look sees what any step left (CORE-1617).
+ * `hidden`: neither ps nor lsof shows what a step starts, and then no look sees what it left (CORE-1617).
  */
 export function unmarkedAt(own: number, hidden: boolean): string | null {
   if (hidden) {
     return (
       "neither ps nor lsof can read the processes of the machine, as in a sandbox that hides them: start it outside that " +
-      "one, or in one whose profile ends with (allow process-info-listpids)"
+      "one, or in one whose profile ends with (allow process-info* (target same-sandbox)) (allow process-info-listpids)"
     );
   }
   return own < HIGHEST ? null : `it runs at nice ${own}, and no process can be nicer: start it at 19 or lower`;
@@ -762,8 +781,8 @@ export const cannotTell = (who: string, processes: readonly string[]): string =>
 /**
  * What keeps a run from going on that `step`, of a driver that is gone, may have left: each process that still runs, that
  * started at `since` or later and that can have the `mark` that driver gave. Its file is known no more, so none is proven
- * and none gets a signal. Null when there is none. A look that fails says nothing of what is gone, and keeps the run
- * from going on too.
+ * and none gets a signal. Null when there is none. A look that fails, or that may not see them all (`unseen`), says nothing
+ * of what is gone, and keeps the run from going on too.
  */
 export async function leftSince({
   since,
@@ -800,13 +819,25 @@ export async function leftSince({
       return [{ pid: one.pid, name: one.name, parent: one.parent, whose, adopted: adopted(one) }];
     });
     left = leftOf(members, new Set(), process.pid);
-    if (left.length === 0) return null;
+    if (left.length === 0) return marking.partial === true ? unseen(step) : null;
     if (performance.now() - from > LET_END.ms) {
       const processes = described(left);
       return { why: escapeControlCharacters(cannotTell(step, processes.map(asText))), processes };
     }
   }
 }
+
+/**
+ * What `leftSince` gives where only lsof reads the processes and it lists none that `step` may have left. A sandbox can show
+ * what is in it alone, and the driver that is gone ran outside it, or in another one with the same profile (CORE-1617).
+ */
+export const unseen = (step: string): LeftRunning => ({
+  why: escapeControlCharacters(
+    `it cannot tell whether ${step} left something running: ps does not start here, as in a sandbox, and what runs ` +
+      "outside that one can be hidden. Go on outside it: end what is not yours there",
+  ),
+  processes: [],
+});
 
 /** When a process started, in milliseconds since the epoch: NaN when its name does not say it. */
 function startOf({ pid, name }: Seen): number {
