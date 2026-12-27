@@ -206,7 +206,8 @@ export interface StepRecord extends Step {
   coverageMissing: boolean;
   /**
    * True when the step was the check and it did not start, because the coverage report holds no record of the lines the
-   * run added to a source file it changed. Its fixes name each file and those lines.
+   * run added to a source file it changed, or names a file of the commit in another letter case or Unicode form. Its fixes
+   * name each file, and those lines.
    */
   coverageStale: boolean;
   /** True when the step was the check and it exited 1 only because there was no change to measure. */

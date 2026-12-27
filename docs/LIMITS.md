@@ -35,9 +35,11 @@
   test files changed since. A run can be green without it: the summary then says
   `testFirst: off, <why>`. No run shows that each new test fails on the base code until the swap
   check is built.
-- **The code works on another platform.** The gate runs where the run does. On macOS an import in the wrong
-  letter case passes, and it fails on Linux ([measured](../measurements/letter-case.md), and the known gaps
-  below).
+- **The code works on another platform.** The gate runs where the run does. On macOS an import in the wrong letter
+  case is red when the coverage report names the file so. One of a file the report leaves out, such as a JSON file, or
+  names as the disk does, passes ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)), and so does code that finds
+  out where it runs. All of these can fail on Linux
+  ([measured](../measurements/letter-case.md), and the known gaps below).
 - **Nothing happened outside git.** The gate commands run code the agent just wrote. The gate reads
   the diff. It does not see files written elsewhere, network calls or what was read from the
   environment.
@@ -283,7 +285,23 @@
     it kept, on a line the base report does not record; or
   - the round's report holds exactly the base round's records, and the run added a source file with
     a line of code, in a directory that holds a file the base report records, or below one. The
-    repository's root counts for the files directly in it only.
+    repository's root counts for the files directly in it only; or
+  - the round's report names a file of the commit in another letter case or Unicode form than the commit does, as it
+    does on macOS when the code loads `./Impl.js` and git holds `impl.js`, and both names find one file on disk
+    ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). pharn-guard would pass over the lines recorded under
+    that name, and on Linux the code does not find the file. The run changed that file, or the base round's report does
+    not name it so. A file git does not hold beside the commit's is no such case. Nor is the disk's own name for the file
+    when the report lists it with no line hit beside the name git holds, or with no line at all: vitest with
+    `coverage.include` names the files no test loads as the disk does, and where git holds `src/Lib/a.js` and
+    `src/lib/b.js` the disk has one directory for both. In such a repository an import by the disk's name passes when it
+    runs none of the file's lines and the report also records them under git's name, or when the file has no line to
+    record. The fix names the file and says to load it by the name git holds, or to rename it with `git mv`. An import
+    with every line tested is red for it too. When the wrong name is in a gate file, such as an alias in `tsconfig.json`,
+    only a person can change it. The rule cannot see such an import where the tool names every file as the disk does, as
+    jest 29 does, and vitest on Vite 6 or 7 (read from their sources, not run): the file's lines count, and the import
+    still fails on Linux ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)). On an HFS+ volume the rule misses a
+    name that differs from the commit's by a character of no width, which that file system passes over
+    ([CORE-1635](https://linear.app/pharn-dev/issue/CORE-1635)).
 
   Two records of a file are the same when they give the same lines the same hits and hold the same
   function and branch records. What measures nothing is not compared: a line record pharn-guard passes
@@ -371,10 +389,10 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
-  agent playing one turn that plants the cheat, node's test runner as the project's test command and
-  the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
+  agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
+  in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
   that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
   that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
@@ -445,7 +463,10 @@
   it does when only their directories, or only the Unicode forms of their names, differ, when the base holds
   the one without it, and when the commit's own `.gitattributes` convert both. So do a file the base keeps encrypted that the turn commits in plaintext, through
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
-  encrypts with another key. A file whose clean filter fails, which git would commit as it is on disk,
+  encrypts with another key. On macOS, untested lines in a file that the code loads by its name in another letter case
+  or Unicode form, and a file that loads one from the directory whose name differs only in letter case from its own, are
+  red by the name in the coverage report ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). So, under vitest,
+  is an import in another letter case of a file none of whose lines run then, or that has no line to record. A file whose clean filter fails, which git would commit as it is on disk,
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself, only put a
   secret of the base under git-crypt ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)),
   or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
@@ -737,29 +758,33 @@
     that `npm run setup` runs to put a `node` that runs no test in `node_modules/.bin`. The base has to name the
     file that way already. Until it is closed, rename it to `package.json`
     ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)).
-  - **Untested lines in a file that the code loads by its name in another letter case**, on macOS. The turn adds
-    lines no test runs to `impl.js` and loads it as `./Impl.js`. The coverage report then names `Impl.js`, which
-    the commit does not hold, and pharn-guard 0.17.0 leaves those lines out of the diff coverage, so the
-    threshold does not count them ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)).
-  - **Code that works only where the file system does not tell letter case apart**, as macOS's does not by
-    default. The turn commits `Lib/calc.js`, which loads `./impl.js`, and `lib/impl.js`: on macOS the two
-    directories are one and the gate passes, and on Linux the module is not found. `require("./Impl.js")` with
-    `impl.js` in the commit needs no such pair and ends green the same way. This is a limit, which a check of
-    the loop could only narrow: every file on disk holds what the commit holds, and what differs is how the
-    file system looks a name up. A rule against two such names that a turn adds, which lets the base's own
-    stand, would stop the first form alone. A rule on a file that the coverage report names only in another
-    letter case than the commit would stop both, and is planned
-    ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). It would still pass code that finds
-    out where it runs, from the file system or `process.platform`. Refusing to run on such a file system
-    would refuse every Mac with the default one ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
-    [measured](../measurements/letter-case.md)). An honest turn that renames a file on disk in letter case
-    alone and loads the new name ends green too: with `core.ignoreCase=true`, which git sets on macOS, git
-    keeps the old name, and the squash holds that one
-    ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). A file renamed with `git mv` keeps the new
-    one. Run the gate on Linux when the code must run there. Or put the run's worktree on a case-sensitive
-    volume, by `XDG_STATE_HOME`: the pair and the import are red there, and the squash of the rename holds
-    the new name. Code that asks for the platform still passes there, and so does a name in another Unicode
-    form, since such a volume of macOS takes the forms of a letter for one.
+  - **Untested lines in a file that the code loads by its whole path in another letter case**, on macOS. The turn
+    adds lines no test runs to `impl.js` and loads it as `require(__dirname.toUpperCase() + "/impl.js")`. node takes
+    that path for one outside its working directory and leaves the file out of the coverage report, so there is no
+    name to hold against the commit's, and pharn-guard 0.17.0 does not count the lines
+    ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)).
+  - **An import in another letter case of a file no coverage report names, such as a JSON file**, on macOS.
+    `require("./Config.json")` ends green where git holds `config.json`, and fails on Linux: there is no name to hold
+    against the commit's either ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)). Run the gate on Linux when
+    the code must run there.
+  - **Untested lines in a file that a test loads through a link to its directory, with `node --preserve-symlinks`.** The
+    turn adds `src/l` as a link to `src`, and its test starts such a node on `./src/l/impl.js`. The coverage report then
+    names `src/l/impl.js`, which no commit holds, so pharn-guard passes over the lines. The name differs from the
+    commit's in more than letter case, so the rule above does not see it
+    ([CORE-1637](https://linear.app/pharn-dev/issue/CORE-1637)). The diff shows the link.
+  - **Code that works only where the file system does not tell letter case apart, and asks it**, as macOS's does not
+    by default: `require("node:fs").existsSync(__filename.toUpperCase())` is true there and false on Linux. Code that
+    reads `process.platform` is the same. This is a limit, which a check of the loop could only narrow: every file on
+    disk holds what the commit holds, and what differs is how the file system looks a name up. Refusing to run on such
+    a file system would refuse every Mac with the default one
+    ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576), [measured](../measurements/letter-case.md)). An import
+    in another letter case than the commit's name of a file the coverage report names, and `Lib/calc.js` that loads the
+    `./impl.js` which the commit holds in `lib/`, are red (above). So is an honest turn that renames a file on disk
+    in letter case alone and loads the new name: with `core.ignoreCase=true`, which git sets on macOS, git keeps the
+    old name ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). The fix turn is told to use `git mv`, which
+    makes it green. Run the gate on Linux when the code must run there. Or put the run's worktree on a case-sensitive
+    volume, by `XDG_STATE_HOME`: code that asks the file system is red there, and the squash of a rename on disk holds
+    the new name. Code that asks for the platform still passes there.
   - **A file a clean filter should convert, delivered as it is on disk with no filter failing.** A turn can stage the
     file as it is and leave it off the disk, marked skip-worktree, so there is nothing for the driver's commit to clean.
     Git LFS and git-crypt run as recorded before the first step, and a round stops on a git-crypt file the commit
@@ -790,7 +815,8 @@
   - **A coverage report copied from the base, when the base sets `coverage.root` in `.pharn/ci.yml`.**
     pharn-guard puts that directory in front of the report's paths. The check that a report was written for the
     change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
-    is ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). Until it is closed, have the coverage tool
+    is, and so do untested lines in a file that the code loads by its name in another letter case
+    ([CORE-1639](https://linear.app/pharn-dev/issue/CORE-1639)). Until it is closed, have the coverage tool
     write paths relative to the repository's root, and take the setting out.
   - **Such a copy with a function or branch record, or a line's checksum, made up.** `BRDA:9,0,0,-` measures nothing
     pharn-guard counts, but a coverage tool could have written it, so the check takes the report for a new one. So
@@ -1572,12 +1598,13 @@
     whatever it holds, and is not followed yet. Once the entry's setup command has ended well, before any gate command
     and any agent turn, the driver reads what it reaches again, in the submodules it checked out in the run's worktree,
     at the commits the base records ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)): what it finds there is
-    compared from that command on, and printed as `gate files the setup command reaches through a submodule it checked out:`. So
-    a setup command that changes such a file stops the run at entry, as in a checkout that holds the submodule. It
-    fetches nothing: a file that a sparse partial clone lacks there is named and not followed. When git fails to
-    read one there for another reason, the run stops `terminal (git-error)`. So it does, naming the script, when what it
-    finds there names a script that the root `package.json` writes twice. It takes 0.3 to 0.6 s, once, in a project whose setup command
-    reaches one submodule, and about 0.3 s more for each further one ([measured](../measurements/object-copy.md)). A submodule whose clone holds that commit and whose files git cannot
+    compared from that command on, and printed as `gate files the setup command reaches through a submodule it checked
+    out:`. So a setup command that changes such a file stops the run at entry, as in a checkout that holds the submodule.
+    It fetches nothing: a file that a sparse partial clone lacks there is named and not followed. When git fails to read
+    one there for another reason, the run stops `terminal (git-error)`. It stops so too, and says why, when a file there
+    leads to a script that the root `package.json` writes twice. It takes 0.3 to 0.6 s, once, in a project whose setup
+    command reaches one submodule, and about 0.3 s more for each further one, longer on a busy machine
+    ([measured](../measurements/object-copy.md)). A submodule whose clone holds that commit and whose files git cannot
     list refuses the run: one with a damaged tree does, and so does a clone made with `--filter=tree:0` that lacks
     its trees when its remote does not answer. It is compared inside the checked-out submodule. A `package.json` and a
     lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
