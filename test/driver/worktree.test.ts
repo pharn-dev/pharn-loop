@@ -878,6 +878,9 @@ describe("the oldest git (CORE-1281)", () => {
 });
 
 describe("the git a run started with (CORE-1356)", () => {
+  /** How the call of the driver's git starts that moves the run's branch to a turn's commit. The squash's says otherwise. */
+  const MOVES_TO_THE_TURN = "update-ref --no-deref -m pharn-loop: the commit of a turn refs/heads/pharn-loop/";
+
   /**
    * A git in a directory of its own, made here, that writes the arguments of each call to its log, and hands the call on
    * to the real git: the directory, the git's path, and the lines of its log.
@@ -932,7 +935,8 @@ describe("the git a run started with (CORE-1356)", () => {
     expect(planted.calls()).toEqual([]);
     const since = own.calls().slice(before);
     expect(since[0]).toBe("--version");
-    expect(since.some((call) => call.startsWith("commit "))).toBe(true);
+    // The one that moves the run's branch to the commit of the turn.
+    expect(since.some((call) => call.startsWith(MOVES_TO_THE_TURN))).toBe(true);
     expect(readRunState(repo, state.id).steps.length).toBeGreaterThan(state.steps.length);
   });
 
@@ -1143,7 +1147,8 @@ describe("the git a run started with (CORE-1356)", () => {
     expect(resumed.stderr).toBe("");
     const since = own.calls().slice(before);
     expect(since[0]).toBe("--version");
-    expect(since.some((call) => call.startsWith("commit "))).toBe(true);
+    // The one that moves the run's branch to the commit of the turn.
+    expect(since.some((call) => call.startsWith(MOVES_TO_THE_TURN))).toBe(true);
     expect(readRunState(repo, state.id).steps.length).toBeGreaterThan(state.steps.length);
   });
 
