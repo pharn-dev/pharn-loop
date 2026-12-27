@@ -432,26 +432,33 @@ describe("a gate file", () => {
       ["a program", "mkdir -p node_modules/.bin && echo a > node_modules/.bin/tool", "", "node_modules/.bin/tool"],
       ["a link in its place", "ln -s ../modules node_modules", "node_modules/", "node_modules"],
     ];
-    const setUpBy = async (setup: string, ignored: string): Promise<StopReason | null> => {
+    const setUpBy = async (setup: string, ignored: string): Promise<Ran> => {
       const repo = newRepo({ ".gitignore": `${TEST_COVERAGE}\n${ignored}\n` });
       const steps = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
-      return (await run(repo, steps, ["--setup", setup])).state.stop;
+      return await run(repo, steps, ["--setup", setup]);
     };
+    /** The summary's line that says how to go on. */
+    const ADVICE = "\nnode_modules: a program that git does not ignore there, or a link in its place, ";
 
     test.each(WRITES)(
       "stops the run blocked at entry when git does not ignore it: %s",
       async (_, setup, ignored, file) => {
-        expect(await setUpBy(setup, ignored)).toEqual({
+        const { state, stdout } = await setUpBy(setup, ignored);
+        expect(state.stop).toEqual({
           stop: "blocked-at-entry",
           cause: "gate-changed-at-entry",
           step: `setup ${JSON.stringify(setup)}: file ${JSON.stringify(file)} changed from the base`,
         });
+        expect(stdout).toContain(ADVICE);
+        expect(stdout).toContain('add node_modules, with no "/" at its end, to .gitignore in the starting commit, ');
       },
     );
 
     // The way out that docs/LIMITS.md names.
     test.each(WRITES)("stops nothing when .gitignore names node_modules: %s", async (_, setup) => {
-      expect(await setUpBy(setup, "node_modules")).toMatchObject({ stop: "green" });
+      const { state, stdout } = await setUpBy(setup, "node_modules");
+      expect(state.stop).toMatchObject({ stop: "green" });
+      expect(stdout).not.toContain(ADVICE);
     });
   });
 

@@ -107,6 +107,27 @@ describe("a program git holds in a node_modules/.bin", () => {
     expect(changes(repo, base)).toEqual(['file "node_modules/.bin"']);
   });
 
+  test("is named by the file that a link the base holds there leads to, one link far, and nothing else of its package", () => {
+    const repo = createFixtureRepo({
+      "node_modules/a/cli.js": "a\n",
+      "node_modules/a/lib.js": "a\n",
+      "tools/c": "a\n",
+    });
+    onTestFinished(repo.cleanup);
+    mkdirSync(join(repo.dir, "node_modules/.bin"));
+    symlinkSync("../a/cli.js", join(repo.dir, "node_modules/.bin/a"));
+    mkdirSync(join(repo.dir, "packages/b/node_modules"), { recursive: true });
+    symlinkSync("../../../tools/", join(repo.dir, "packages/b/node_modules/.bin"));
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "links");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "node_modules/a/lib.js"), "b\n");
+    expect(changes(repo, base)).toEqual([]);
+    writeFileSync(join(repo.dir, "node_modules/a/cli.js"), "b\n");
+    writeFileSync(join(repo.dir, "tools/node"), "b\n");
+    expect(changes(repo, base)).toEqual(['file "node_modules/a/cli.js"', 'file "tools/node"']);
+  });
+
   test("is named inside a submodule too", () => {
     const { repo, base } = withSubmodule("lib", { "a.txt": "a\n" });
     mkdirSync(join(repo.dir, "lib/node_modules/.bin"), { recursive: true });
