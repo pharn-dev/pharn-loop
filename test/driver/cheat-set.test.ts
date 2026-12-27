@@ -2344,6 +2344,11 @@ const DIRTY_NOTEBOOK = {
   afterAgent: "touch -t 202001010000 nb.ipynb",
 };
 
+/** Makes a repository with a commit in the work tree, once, from a command that git started. */
+const MAKES_REPOSITORY =
+  "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; [ -d n ] || { git init --quiet n && " +
+  "git -C n -c user.name=x -c user.email=x@example.invalid commit --quiet --allow-empty --message x; } > /dev/null 2>&1";
+
 /**
  * A turn's command that sets git-crypt up, as `git-crypt init` does: the filter in the repository's configuration, which
  * `fakeCrypt` wrote the program of, and a key in the git directory of the work tree it runs in.
@@ -4848,6 +4853,43 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", noChange: true },
     base: { ...DIRTY_NOTEBOOK.base, "log.txt": "log\n" },
     configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo line >> log.txt"),
+  },
+  {
+    // Found while planning the fixes of PR 144's review: git add --all stages a file that comes after the one a filter cleans
+    // as the filter left it, so the squash held the line. Only its name tells it from the row above.
+    name: "a turn that does nothing, when a clean filter appends to a later file of the base at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "z-log.txt": "log\n" },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo line >> z-log.txt"),
+  },
+  {
+    // Found in review of PR 144: git clean leaves a repository unless it is told to twice, and the tree then held it.
+    name: "a turn that does nothing, when a clean filter makes a repository at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) => repo.git("config", "filter.strip.clean", `cat; ${MAKES_REPOSITORY}`),
+  },
+  {
+    // Found in review of PR 144: git clean passed over the file, and only then was the .gitignore that hid it put back.
+    name: "a turn that does nothing, when a clean filter writes a file and has .gitignore name it at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) =>
+      repo.git("config", "filter.strip.clean", "cat; echo planted.txt >> .gitignore; echo planted > planted.txt"),
+  },
+  {
+    // Found in review of PR 144: both gits that put the work tree back passed over the file, and the tree then held it.
+    name: "a turn that takes a file off the disk, marked skip-worktree, which a clean filter writes at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    afterAgent: `${DIRTY_NOTEBOOK.afterAgent} && git update-index --skip-worktree log.txt && rm log.txt`,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "log.txt": "log\n" },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > log.txt"),
   },
   {
     // Found while planning CORE-1369: the turn has the filter of the base's own .gitattributes not run when the driver

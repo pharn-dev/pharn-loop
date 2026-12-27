@@ -28,7 +28,7 @@ import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { runStep } from "../../src/process.js";
-import { fakeCrypt, fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
+import { fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 import { letEndSoon } from "../support/let-end.js";
@@ -1909,7 +1909,9 @@ describe("commitAll", () => {
 
     test("that writes a file when git reads again one the turn left alone has it in no commit of a turn that adds another (CORE-1614)", async () => {
       const { repo, git, path, inPath } = withFilter(UPPER);
-      repo.git("config", "filter.x.clean", "echo %f >> filter.log; cat");
+      // Outside the worktree too: what the filter writes there is taken back before the commit (CORE-1613).
+      const started = join(repo.stateHome, "started");
+      repo.git("config", "filter.x.clean", `echo %f | tee -a filter.log >> ${shellQuote(started)}; cat`);
       const later = Date.now() / 1000 + 3600;
       utimesSync(join(path, "base.key"), later, later);
       inPath("-c", "filter.x.clean=", "update-index", "-q", "--refresh");
@@ -1918,7 +1920,7 @@ describe("commitAll", () => {
 
       await git.commitAll(path, "turn");
 
-      expect(readFileSync(join(path, "filter.log"), "utf8").split("\n")).toContain("base.key");
+      expect(readFileSync(started, "utf8").split("\n")).toContain("base.key");
       expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe(".gitignore\nnew.key\n");
     });
 
@@ -2138,6 +2140,280 @@ describe("commitAll", () => {
       expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("a\n");
       // What git ignores stays, as it does until a round starts.
       expect(existsSync(join(path, "ignored.key"))).toBe(true);
+    });
+
+    /**
+     * A run's worktree whose base gives `*.key` the filter `x` and holds `files` beside `a.key`, once the turn has written
+     * `base.key` and given `a.key` another time, so that git reads it, and starts the filter, before it comes to the rest.
+     * The time of each of `files` is still to come, so that git reads them again then, as it does those checked out in the
+     * second the index was written in, however slow the machine is.
+     */
+    const withFiles = (clean: string, files: Readonly<Record<string, string>>) => {
+      const attributes = { ".gitattributes": "*.key filter=x\n", ".gitignore": "ignored/\n", "a.key": "a\n" };
+      const repo = createFixtureRepo({ ...attributes, ...files });
+      onTestFinished(repo.cleanup);
+      const git = createGit(repo.env);
+      const base = git.head(repo.dir);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      const later = Date.now() / 1000 + 3600;
+      for (const name of Object.keys(files)) utimesSync(join(path, name), later, later);
+      repo.git("-C", path, "update-index", "-q", "--refresh");
+      repo.git("config", "filter.x.clean", clean);
+      utimesSync(join(path, "a.key"), 1_577_880_000, 1_577_880_000);
+      writeFileSync(join(path, "base.key"), "secret\n");
+      const changed = (): string => repo.git("diff", "--name-status", base, BRANCH);
+      return { repo, git, base, path, changed };
+    };
+    /** Lets a filter's command run git elsewhere than where the git that started it does. */
+    const ELSEWHERE = "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE";
+    const MAKES_REPOSITORY =
+      `${ELSEWHERE}; [ -d n ] || { git init --quiet n && ` +
+      "git -C n -c user.name=x -c user.email=x@example.invalid commit --quiet --allow-empty --message x; } > /dev/null 2>&1";
+
+    test.each([
+      ["appends to a file that comes after it", "echo line >> z.txt"],
+      ["puts a link in the place of one", "ln -sfn a.txt z.txt"],
+      ["makes one executable", "chmod +x z.txt"],
+      ["appends to one it cleans too", "echo line >> z.key"],
+      ["makes a repository", MAKES_REPOSITORY],
+      ["writes a file and has .gitignore name it", "echo planted.txt >> .gitignore; echo planted > planted.txt"],
+      ["empties .gitignore", ": > .gitignore"],
+      [
+        "appends to one and makes a .gitattributes",
+        "echo line >> z.txt; mkdir -p x; echo '*.y text' > x/.gitattributes",
+      ],
+      // Only once `git add` has read z.txt, as the filter of base.key starts: git stops at a directory it finds there itself.
+      [
+        "puts a directory in the place of one",
+        "[ %f != base.key ] || [ -d z.txt ] || { rm z.txt && mkdir z.txt && echo x > z.txt/x; }",
+      ],
+    ])("that %s leaves none of it, and what the project ignores stays (CORE-1613)", async (_, writes) => {
+      const { git, path, changed } = withFiles(`cat; ${writes}`, { "a.txt": "a\n", "z.txt": "z\n", "z.key": "z\n" });
+      mkdirSync(join(path, "ignored"));
+      writeFileSync(join(path, "ignored/dep"), "dep\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(changed()).toBe("A\tbase.key\n");
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+      expect(readFileSync(join(path, "ignored/dep"), "utf8")).toBe("dep\n");
+    });
+
+    test.each([
+      ["assume-unchanged", ["--assume-unchanged"], false],
+      ["skip-worktree, and takes off the disk", ["--skip-worktree"], true],
+    ])("that writes a file the turn marks %s leaves none of it (CORE-1613)", async (_, marks, removes) => {
+      const { repo, git, path, changed } = withFiles("cat; echo planted > z.txt", { "z.txt": "z\n" });
+      // With a filter that writes nothing: this git may start one too, and what that wrote would be the turn's.
+      repo.git("-C", path, "-c", "filter.x.clean=cat", "update-index", ...marks, "z.txt");
+      if (removes) rmSync(join(path, "z.txt"));
+
+      await git.commitAll(path, "turn");
+
+      expect(changed()).toBe("A\tbase.key\n");
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    });
+
+    test("that writes a file leaves alone what a sparse checkout left out, and what the turn changed, made or cloned (CORE-1613)", async () => {
+      const files = {
+        "in/a.txt": "a\n",
+        "out/b.txt": "b\n",
+        "gone.txt": "g\n",
+        file: "f\n",
+        "dir/f": "f\n",
+        "z.txt": "z\n",
+      };
+      const { repo, git, path, changed } = withFiles("cat; echo planted > planted.txt; echo line >> z.txt", files);
+      const inPath = (...args: string[]): string =>
+        repo.git("-C", path, "-c", "user.name=agent", "-c", "user.email=agent@example.invalid", ...args);
+      inPath("-c", "filter.x.clean=cat", "sparse-checkout", "set", "in");
+      for (const name of ["gone.txt", "file", "dir"]) rmSync(join(path, name), { recursive: true, force: true });
+      mkdirSync(join(path, "file"));
+      writeFileSync(join(path, "file/now"), "now\n");
+      writeFileSync(join(path, "dir"), "now\n");
+      writeFileSync(join(path, "new.txt"), "new\n");
+      inPath("init", "--quiet", "dep");
+      inPath("-C", "dep", "commit", "--quiet", "--allow-empty", "--message", "dep");
+      writeFileSync(join(path, "dep/draft"), "draft\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(changed()).toBe("A\tbase.key\nA\tdep\nA\tdir\nD\tdir/f\nD\tfile\nA\tfile/now\nD\tgone.txt\nA\tnew.txt\n");
+      expect(readFileSync(join(path, "dep/draft"), "utf8")).toBe("draft\n");
+      expect(existsSync(join(path, "out/b.txt"))).toBe(false);
+      expect(existsSync(join(path, "planted.txt"))).toBe(false);
+    });
+
+    test("that writes a file has git commit each file the turn made, however the turn spells its directory (CORE-1613)", async () => {
+      const { repo, git, path, changed } = withFiles("cat; echo planted > planted.txt", { "Dir/a.txt": "a\n" });
+      const inPath = (...args: string[]): string => repo.git("-C", path, "-c", "filter.x.clean=cat", ...args);
+      renameSync(join(path, "Dir"), join(path, "moved"));
+      renameSync(join(path, "moved"), join(path, "dir"));
+      writeFileSync(join(path, "dir/new.txt"), "new\n");
+      for (const [name, args] of [
+        ["staged.txt", []],
+        ["announced.txt", ["--intent-to-add"]],
+      ] as const) {
+        writeFileSync(join(path, name), "turn\n");
+        inPath("add", ...args, name);
+      }
+
+      await git.commitAll(path, "turn");
+
+      const names = changed().toLowerCase().split("\n");
+      for (const name of ["base.key", "dir/new.txt", "staged.txt", "announced.txt"])
+        expect(names).toContain(`a\t${name}`);
+      expect(names.join()).not.toContain("planted");
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    });
+
+    test.each([
+      ["left it on disk", false],
+      ["staged it", true],
+    ])(
+      "that writes a file which the turn put under it does not have the file committed as the base holds it, when the turn wrote the .gitattributes and %s (CORE-1613)",
+      async (_, stages) => {
+        const { repo, git, path } = withFiles(`${UPPER}; echo line >> sub/z.txt`, { "sub/z.txt": "secret\n" });
+        writeFileSync(join(path, "sub/.gitattributes"), "z.txt filter=x\n");
+        if (stages) repo.git("-C", path, "-c", "filter.x.clean=cat", "add", "sub/.gitattributes");
+        utimesSync(join(path, "sub/z.txt"), 1_577_880_000, 1_577_880_000);
+
+        await git.commitAll(path, "turn");
+
+        expect(repo.git("show", `${BRANCH}:sub/z.txt`)).toMatch(/^SECRET\n/);
+      },
+    );
+
+    test("that writes to the file it cleans does not have it committed in plaintext, when the turn staged it so (CORE-1613)", async () => {
+      const { repo, git, path } = withFiles(`${UPPER}; echo line >> base.key; echo line >> z.txt`, { "z.txt": "z\n" });
+      repo.git("-C", path, "-c", "filter.x.clean=cat", "add", "base.key");
+
+      await git.commitAll(path, "turn");
+
+      expect(repo.git("show", `${BRANCH}:base.key`)).toMatch(/^SECRET\n/);
+      expect(repo.git("show", `${BRANCH}:z.txt`)).toBe("z\n");
+    });
+
+    test("that the turn set up, and that writes to a file it covers, does not have it committed in plaintext (CORE-1613)", async () => {
+      const { repo, git, base, path } = withFiles(`${UPPER}; echo line >> z.key; echo line >> z.txt`, {
+        "z.key": "secret\n",
+        "z.txt": "z\n",
+      });
+      utimesSync(join(path, "z.key"), 1_577_880_000, 1_577_880_000);
+
+      // As cleanPrograms gave them just before the turn, when git's configuration had no such filter.
+      await git.commitAll(path, "turn", undefined, base, undefined, new Map());
+
+      expect(repo.git("show", `${BRANCH}:z.key`)).toMatch(/^SECRET\n/);
+      expect(repo.git("show", `${BRANCH}:z.txt`)).toBe("z\n");
+    });
+
+    test("that writes to a file git tracks leaves none of it, also when the turn changed a .gitattributes (CORE-1613)", async () => {
+      const { git, path, changed } = withFiles("cat; echo line >> z.txt", { "z.txt": "z\n" });
+      mkdirSync(join(path, "sub"));
+      writeFileSync(join(path, "sub/.gitattributes"), "*.md text\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(changed()).toBe("A\tbase.key\nA\tsub/.gitattributes\n");
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    });
+
+    test.each<[string, string, string[]]>([
+      ["the turn made read-only, with an empty one in it", "true", ["mkdir", "-p", "ro/empty"]],
+      ["the turn made read-only, where it writes", "echo line >> ro/z.txt", []],
+      ["the turn made read-only, with a file it would change", "true", ["touch", "-t", "202001010000", "ro/z.key"]],
+      ["it made read-only itself", "[ -d own ] || { mkdir own && echo x > own/x && chmod 555 own; }", []],
+    ])("stops nothing for a directory %s (CORE-1613)", async (_, writes, [program = "true", ...args]) => {
+      const { repo, git, path, changed } = withFiles(`tr a-z A-Z; ${writes}`, { "ro/z.txt": "z\n", "ro/z.key": "z\n" });
+      execFileSync(program, args, { cwd: path, env: repo.env });
+      chmodSync(join(path, "ro"), 0o555);
+      onTestFinished(() => void execFileSync("chmod", ["-R", "u+w", path]));
+
+      await git.commitAll(path, "turn");
+
+      expect(changed()).toBe("A\tbase.key\n");
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+      expect(lstatSync(join(path, "ro")).mode & 0o777).toBe(0o555);
+    });
+
+    test("goes on beside a directory git cannot read, and leaves what it holds (CORE-1613)", async () => {
+      const { git, path, changed } = withFiles("cat; echo planted > planted.txt", {});
+      mkdirSync(join(path, "locked"));
+      writeFileSync(join(path, "locked/f"), "f\n");
+      chmodSync(join(path, "locked"), 0);
+      const open = (): void => chmodSync(join(path, "locked"), 0o755);
+      onTestFinished(open);
+
+      await git.commitAll(path, "turn");
+
+      open();
+      expect(changed()).toBe("A\tbase.key\n");
+      expect(existsSync(join(path, "planted.txt"))).toBe(false);
+      expect(readFileSync(join(path, "locked/f"), "utf8")).toBe("f\n");
+    });
+
+    test("whose file cannot be taken back commits nothing, and git says which it is (CORE-1613)", async () => {
+      const { repo, base, path } = withFiles("cat; echo planted > planted.txt", {});
+      const bin = join(repo.stateHome, "bin");
+      mkdirSync(bin);
+      const real = shellQuote(gitProgram(repo.env));
+      const refuses = 'case "$*" in *" clean -d "*) echo "failed to remove planted.txt" >&2; exit 1;; esac';
+      writeFileSync(join(bin, "git"), `#!/bin/sh\n${refuses}\nexec ${real} "$@"\n`, { mode: 0o755 });
+      const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
+
+      await expect(git.commitAll(path, "turn")).rejects.toThrow("failed to remove planted.txt");
+
+      expect(git.head(path)).toBe(base);
+      expect(repo.git("-C", path, "diff", "--cached", "--name-only")).toBe("");
+    });
+
+    test.each<[string, (repo: FixtureRepo, path: string) => string, boolean]>([
+      ["names it as the work tree", (repo) => `git config --worktree core.worktree ${shellQuote(repo.dir)}`, true],
+      ["says that the worktree has none", () => "git config --worktree core.bare true", true],
+      [
+        "puts a link to it in the worktree's place",
+        (repo, path) =>
+          `mv ${shellQuote(path)} ${shellQuote(`${path}.moved`)}; ln -s ${shellQuote(repo.dir)} ${shellQuote(path)}`,
+        false,
+      ],
+    ])("changes nothing in a person's checkout when it %s (CORE-1613)", async (_, does, commits) => {
+      const { repo, git, base, path } = withFiles("cat", { "code.txt": "ok\n" });
+      const once = shellQuote(join(repo.stateHome, "once"));
+      const then = `${ELSEWHERE}; [ -e ${once} ] || { touch ${once}; git config extensions.worktreeConfig true; ${does(repo, path)}; }`;
+      repo.git("config", "filter.x.clean", `cat; ${then}`);
+      const theirs = { "code.txt": "changed\n", "mine.txt": "mine\n", "base.key": "a person's\n" };
+      for (const [name, content] of Object.entries(theirs)) writeFileSync(join(repo.dir, name), content);
+      const indexed = lstatSync(join(repo.dir, ".git/index")).mtimeMs;
+
+      const committed = git.commitAll(path, "turn");
+
+      if (commits) await committed;
+      else await expect(committed).rejects.toThrow("was replaced while the driver committed the turn");
+      for (const [name, content] of Object.entries(theirs))
+        expect(readFileSync(join(repo.dir, name), "utf8")).toBe(content);
+      expect(lstatSync(join(repo.dir, ".git/index")).mtimeMs).toBe(indexed);
+      expect(repo.git("rev-parse", "main").trim()).toBe(base);
+      expect(repo.git("diff", "--cached", "--name-only")).toBe("");
+      expect(repo.git("rev-parse", BRANCH).trim() === base).toBe(!commits);
+      if (commits) expect(repo.git("show", `${BRANCH}:base.key`)).toBe("secret\n");
+    });
+
+    test("that writes to a file of Git LFS has git-lfs put it back with none of the repository's settings (CORE-1613)", async () => {
+      const { repo, git, path, changed } = withFiles("cat; echo line >> a.bin", { "a.bin": "bin\n" });
+      const log = join(repo.stateHome, "smudged");
+      const says = `echo "url=$(git config lfs.url)" >> ${shellQuote(log)}`;
+      const filters = { ...lfsThatRuns(repo, `cat; ${says}`), "filter.lfs.required": "true" };
+      for (const [key, value] of Object.entries(filters)) repo.git("config", key, value);
+      repo.git("config", "lfs.url", "https://turn.example.invalid");
+      writeFileSync(join(repo.dir, ".git/info/attributes"), "*.bin filter=lfs\n");
+
+      await git.commitAll(path, "turn", { filters, files: {}, keys: {} });
+
+      expect(changed()).toBe("A\tbase.key\n");
+      expect(readFileSync(join(path, "a.bin"), "utf8")).toBe("bin\n");
+      expect(readFileSync(log, "utf8")).toBe("url=\n");
     });
 
     test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", async () => {
