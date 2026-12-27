@@ -3,7 +3,7 @@
 // stub agent and a fake pharn-guard. test/fixtures/left-settings.test.ts holds the file itself, and
 // test/driver/cheat-set.test.ts the cheats.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
@@ -30,6 +30,7 @@ import {
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
+import { leavesOne, letEndSoon } from "../support/let-end.js";
 import { writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -235,24 +236,67 @@ describe("a run that ended before it compared", () => {
     writeRunState(repo, { ...state, inFlight: { ...state.inFlight, pid, pidStart } });
   };
 
-  test("keeps run, accept and clean waiting while the process of its step runs, though nothing changed yet", async () => {
+  test("keeps run and accept from going on while the process of its step runs, though nothing changed yet", async () => {
     const repo = newRepo();
     const { id } = await killed(repo);
     inFlightAs(repo, id, OTHER.pid, OTHER.start);
     const why = `the process of its step build (iteration 1) is still running: process ${OTHER.pid}`;
-    expectRefused(
-      repo,
-      await run(repo),
-      1,
-      "pharn-loop: what an earlier run left running may still change the repository's hooks or git settings:\n" +
-        `  run ${id}: ${why}\n`,
-    );
+    // Not a word of accept, which would refuse.
+    expect(await run(repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        "pharn-loop: what an earlier run left running may still change the repository's hooks or git settings:\n" +
+        `  run ${id}: ${why}\nundo or end what is not yours and try again\n`,
+    });
     const accepted = await accept(repo);
     expect(accepted).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
     expect(accepted.stderr).toContain(`nothing of run ${id} is accepted: ${why}. End it first`);
     expect(kept(repo)).toEqual([id]);
     inFlightAs(repo, id, NOBODY, null);
     expectGreen(await run(repo));
+    expect(kept(repo)).toEqual([]);
+  });
+
+  test("lets a person take a process with the id of its step's, when no start says that it is that one", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo);
+    inFlightAs(repo, id, OTHER.pid, null);
+    expectRefused(
+      repo,
+      await run(repo),
+      1,
+      `is still running: process ${OTHER.pid}\n`,
+      "pharn-loop git-settings accept",
+    );
+    expect(await accept(repo)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(kept(repo)).toEqual([]);
+  });
+
+  // Each as LeftProcess has a start: macOS's ps gives the one, and /proc the other. The process has no mark, as one of
+  // another user is not looked for by it.
+  test.each<[string, (at: string[]) => string]>([
+    ["macOS", ([day, month, date, year, time]) => `${day} ${month} ${Number(date)} ${time} ${year}`],
+    ["Linux", (at) => at.join(" ")],
+  ])("is held against a process its stop names, with the start as %s writes it, until that ends", async (_, as) => {
+    const repo = newRepo();
+    const { id } = await killed(repo);
+    await runCli(["resume", id], repo);
+    const other = spawn("sleep", ["60"], { stdio: "ignore" });
+    const ended = new Promise((resolve) => other.on("exit", resolve));
+    onTestFinished(() => {
+      other.kill("SIGKILL");
+    });
+    const start = as(new Date().toString().slice(0, 24).split(" "));
+    const state = readRunState(repo, id);
+    if (state.stop === null) throw new Error("the run has not stopped");
+    const left = [{ pid: other.pid ?? 0, start, command: "sleep 60" }];
+    writeRunState(repo, { ...state, stop: { ...state.stop, left } });
+    expectRefused(repo, await run(repo), 1, `may still change`, `${other.pid} (sleep 60, started ${start})`);
+    expect(kept(repo)).toEqual([id]);
+    other.kill("SIGKILL");
+    await ended;
+    await expectStarts(repo);
     expect(kept(repo)).toEqual([]);
   });
 
@@ -281,6 +325,31 @@ describe("a run that ended before it compared", () => {
     await waitFor(() => shell?.pid == null || !isAlive(shell.pid, shell.pidStart), "the end of the turn's shell");
     expectRefused(repo, await run(repo), 1, REFUSED, ALIAS);
   });
+});
+
+test("a run that stopped on what its turn left is waited for by run, which says so, and is kept by clean, until a person takes that", async () => {
+  letEndSoon();
+  const repo = newRepo();
+  const file = join(repo.stateHome, "left");
+  const pid = (): number => Number(readFileSync(file, "utf8"));
+  onTestFinished(() => {
+    if (existsSync(file) && isAlive(pid())) process.kill(pid(), "SIGKILL");
+  });
+  const id = printedRunId((await run(repo, `${WRITES_FEATURE}; ${leavesOne(file)}`)).stdout);
+  const what = "its step build (iteration 1)";
+  const waits = `pharn-loop: run ${id}: waiting up to a minute for what ${what} may have left running: `;
+  const cannot = `it cannot tell whether ${what} left these running, which started meanwhile: `;
+  const refused = await run(repo);
+  expectRefused(repo, refused, 1, waits, `  run ${id}: ${cannot}`, `${pid()} (sleep 60, started `);
+  expect(refused.stderr.split(waits)).toHaveLength(2);
+  const cleaned = await runCli(["clean", id], repo);
+  expect(cleaned).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+  expect(cleaned.stderr).toContain(`pharn-loop: cannot clean run ${id}: ${cannot}`);
+  expect(cleaned.stderr).toContain(
+    "When all of it is yours, a person, not an agent, may say so: pharn-loop git-settings accept",
+  );
+  expect((await accept(repo)).stdout).toContain(`yours now, with what it changes later: run ${id}: ${cannot}`);
+  expect((await runCli(["clean", id], repo)).stdout).toContain(`removed the state of run ${id}\n`);
 });
 
 describe("what the driver says at the end of a run", () => {
@@ -410,6 +479,23 @@ test("a configuration that git cannot read stops run and accept, and takes nothi
   expect(kept(repo)).toEqual([id]);
   writeFileSync(config, readFileSync(config, "utf8").replace("[core\n", ""));
   expectRefused(repo, await run(repo), 1, ALIAS);
+});
+
+// The first undoing shows what the turn did behind it: a person who took the directory would not have seen the hook.
+test("a hooks directory that nobody may list is not accepted, and the hook in it is named once it can be", async () => {
+  const repo = newRepo();
+  const hooks = join(repo.dir, ".git/hooks");
+  onTestFinished(() => chmodSync(hooks, 0o755));
+  const plants = `h='${hooks}'; mkdir -p "$h" && echo '#!/bin/sh' > "$h/post-merge" && chmod 755 "$h/post-merge" && chmod 311 "$h"`;
+  const id = printedRunId((await run(repo, `${WRITES_FEATURE} && ${plants}`)).stdout);
+  expectRefused(repo, await run(repo), 1, 'git directory ".git/hooks": ', "not listed (EACCES)");
+  const accepted = await accept(repo);
+  expect(accepted).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+  expect(accepted.stderr).toContain(`"${hooks}" is not listed (EACCES), so no change of it would show`);
+  expect(kept(repo)).toEqual([id]);
+  chmodSync(hooks, 0o755);
+  expectRefused(repo, await run(repo), 1, 'git hook ".git/hooks/post-merge": was not there');
+  expect((await accept(repo)).stdout).toContain('yours now: git hook ".git/hooks/post-merge": was not there');
 });
 
 describe("a run that starts to wait, or was killed, before it has a record of its own", () => {

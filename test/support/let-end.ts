@@ -42,6 +42,15 @@ export const givesAnothersMark = (pid: string, mark: number | string = OTHERS): 
     ? `prlimit --pid ${pid} --locks=${mark}:${mark}`
     : `renice ${mark} -p ${pid} > /dev/null`;
 
+/**
+ * A shell command of a step that leaves `sleep 60` in a session of its own, without what shows whose it is, and writes its
+ * id to `file`. It does nothing once that is there.
+ */
+export const leavesOne = (file: string): string =>
+  `[ -e ${file} ] || (ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec 3<&-; ` +
+  `perl -e 'use POSIX; exit if fork; setsid; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "60"' ${file} > /dev/null 2>&1; ` +
+  `until [ -s ${file} ]; do sleep 0.02; done)`;
+
 /** Plays another driver that runs meanwhile: the process it keeps with the mark of its steps, by its id. */
 export function otherDriver(): number | undefined {
   const shows = `${TAKES_ANOTHERS_MARK}; exec /bin/sh -c 'read -r _' pharn-loop-mark ${OTHERS}`;

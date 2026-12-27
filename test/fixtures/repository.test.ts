@@ -443,6 +443,22 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
         return { cwd: join(top, "worktrees") };
       },
     ],
+    [
+      "one there beside a directory that git has too",
+      ({ repo, top }) => {
+        repo.git("clone", "--quiet", repo.dir, join(top, "worktrees"));
+        mkdirSync(join(top, "objects"));
+        return { cwd: join(top, "worktrees") };
+      },
+    ],
+    [
+      "a linked worktree whose .git is a link to its git directory, as git-annex makes it",
+      ({ tree }) => {
+        rmSync(join(tree, ".git"));
+        symlinkSync("../repo/.git/worktrees/linked", join(tree, ".git"));
+        return { cwd: tree };
+      },
+    ],
   ];
   test.each(AS_GIT_MAKES_IT)("%s does", (_, make) => {
     const place = linked();
@@ -477,6 +493,17 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
       /\/worktrees\/linked is not as git makes/,
     ],
     [
+      "the same, reached by a link in the place of the .git file",
+      ({ tree, git, own }) => {
+        rmSync(join(tree, ".git"));
+        symlinkSync(own, join(tree, ".git"));
+        emptyGitDirectory(join(git, "other"));
+        writeFileSync(join(own, "commondir"), "../../other\n");
+        return tree;
+      },
+      /\/worktrees\/linked is not as git makes/,
+    ],
+    [
       "a linked worktree's that is a repository by itself",
       ({ tree, own }) => {
         rmSync(own, { recursive: true });
@@ -500,6 +527,10 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
   test.each(NOT_AS_GIT_MAKES_IT)("%s does not", (_, make, says) => {
     const place = linked();
     expect(misledProblem(make(place), envOf(place.repo))).toMatch(says);
+    // Nor when GIT_DIR names the linked worktree's own.
+    if (says.source.includes("linked")) {
+      expect(misledProblem(place.repo.dir, envOf(place.repo, { GIT_DIR: place.own }))).toMatch(says);
+    }
   });
 });
 
