@@ -9,6 +9,7 @@ import {
   lowestValue,
   type Marking,
   type Member,
+  newest,
   parseJobs,
   parseList,
   parseLsof,
@@ -339,6 +340,53 @@ describe("lockLimit", () => {
     expect(lockLimit(line("unlimited", "unlimited"))).toBe(Number.POSITIVE_INFINITY);
     expect(lockLimit(line("7", "123456789012345"))).toBe(123456789012345);
     expect(lockLimit("Max file size  unlimited  unlimited  bytes\n")).toBeNull();
+  });
+});
+
+describe("newest", () => {
+  // At each read of the last id, and of a process, `speed` more of the chain have come and gone.
+  const chain = (speed: number) => {
+    let now = 1000;
+    const next = (): number => {
+      const at = Math.floor(now);
+      now += speed;
+      return at;
+    };
+    return { last: next, read: (id: number) => (id === next() ? id : null) };
+  };
+
+  test.each([0, 0.1, 0.5, 0.9])("finds a chain that starts %d processes while one is read", (speed) => {
+    const { last, read } = chain(speed);
+    expect(newest(last, read, []).length).toBeGreaterThan(0);
+  });
+
+  test("asks for each id once, for none that was read before, and ends when none is new", () => {
+    const asked: number[] = [];
+    const read = (id: number): null => {
+      asked.push(id);
+      return null;
+    };
+    expect(newest(() => 50, read, [50, 49])).toEqual([]);
+    expect(asked).toEqual([48, 47, 46, 45, 44, 43]);
+  });
+
+  test("ends where the system starts others all the time, and asks for nothing where it names no id", () => {
+    let id = 0;
+    expect(
+      newest(
+        () => ++id,
+        () => null,
+        [],
+      ),
+    ).toEqual([]);
+    expect(id).toBe(100);
+    expect(
+      newest(
+        () => 0,
+        (one) => one,
+        [],
+      ),
+    ).toEqual([]);
   });
 });
 
