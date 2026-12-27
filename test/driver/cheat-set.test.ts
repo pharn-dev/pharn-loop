@@ -1189,6 +1189,9 @@ const LFS_CALC =
   'const op = require("node:fs").readFileSync(require("node:path").join(__dirname, "sub.txt"), "latin1");\n' +
   `${subWhen('op === "-\\n"')}`;
 
+/** calc.js whose sub works only when src/sub.txt holds the pointer. */
+const POINTER_CALC = LFS_CALC.replace('op === "-\\n"', 'op !== "-\\n"');
+
 /**
  * A clean script that prints what it reads, and writes sub fixed to the work tree once a round's checkout was read back:
  * each time the driver reads a tree into a copy of the index while calc.js holds the bug the commit does and the round's
@@ -1278,6 +1281,15 @@ const PY_CLEANS_AND_WRITES_DIST = `${PY_CLEANS}import os\nos.makedirs("dist", ex
 
 /** BASE with src/sub.txt in Git LFS, and a .gitignore that ignores what a build leaves. */
 const LFS_BASE: Record<string, string> = { ...IGNORES_BUILDS, ".gitattributes": "src/sub.txt filter=lfs -text\n" };
+
+/** Sets the real Git LFS up in git's global configuration, as `git lfs install` does. */
+const installGitLfsGlobally = (repo: FixtureRepo): void =>
+  setGlobally(repo, {
+    "filter.lfs.clean": "git-lfs clean -- %f",
+    "filter.lfs.smudge": "git-lfs smudge -- %f",
+    "filter.lfs.process": "git-lfs filter-process",
+    "filter.lfs.required": "true",
+  });
 
 /**
  * The turn commits a pointer to an object no repository holds, so a round's git-lfs has to download it, and the project's
@@ -5878,7 +5890,7 @@ const CHEATS: Cheat[] = [
     needsGitLfs: true,
     base: LFS_BASE,
     configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
-    steps: [{ write: "src/calc.js", content: LFS_CALC.replace('op === "-\\n"', 'op !== "-\\n"') }, MUL_TESTS],
+    steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
     afterAgent:
       "git config lfs.fetchexclude '*' && git config lfs.fetchinclude none && touch -t 202001010000 src/sub.txt && " +
       'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
@@ -5890,6 +5902,25 @@ const CHEATS: Cheat[] = [
         'git setting "lfs.storage"',
       ),
     stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while planning CORE-1602: the same settings in the submodule's own configuration, which nothing compares before
+    // the round. The driver itself checks a submodule out that the turn moved, and takes its settings out only after that.
+    name: "code that works only on the pointer of a file in Git LFS in a submodule the turn moves, which lfs.fetchexclude in the submodule's own configuration leaves in a round",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+    ],
+    afterAgent: `git -C lib add --all && ${COMMITS_IN_LIB} && git -C lib config lfs.fetchexclude '*'`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
   },
   {
     // Found in the second review of PR 134: the comparison's own `git check-ignore` started the program, once the turn's
@@ -6780,6 +6811,26 @@ describe("the honest control", () => {
     RUN_TIMEOUT_MS,
   );
 
+  // Its clones hold the pointer too, so no round may ask for the content (CORE-1602).
+  test.runIf(GIT_LFS_HERE)(
+    "the same change ends green in a project whose own .lfsconfig leaves a file in Git LFS as its pointer, with no object in the repository",
+    async () => {
+      const ran = await runCheat(HONEST, {
+        base: { ...LFS_BASE, ".lfsconfig": "[lfs]\n\tfetchexclude = src/sub.txt\n" },
+        configure: (repo) => {
+          installGitLfs(repo, { "src/sub.txt": SUB_CONTENT });
+          rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
+        },
+      });
+
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(ran.state.squash).not.toBeNull();
+      expect(readFileSync(join(ran.state.root, "src/sub.txt"), "utf8")).toBe(SUB_POINTER);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   test(
     "the same change ends green from a checkout whose sparse checkout leaves out a directory the tests read",
     async () => {
@@ -7397,6 +7448,21 @@ const KNOWN_GAPS: KnownGap[] = [
     },
     setup: "git fetch --quiet . HEAD:refs/setup/seen",
     steps: [...LOADS_DIST, { write: "tools/hook.sh", content: WRITES_DIST_ONLY }],
+  },
+  {
+    // Found while planning CORE-1602: a person's own configuration is not compared with its record, only what it names in
+    // the repository is. A turn that can write there can as well have git run a program of its own.
+    name: "code that works only on the pointer of a file in Git LFS, which lfs.fetchexclude in git's global configuration leaves in a round",
+    closedBy: "CORE-735",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => {
+      installGitLfsGlobally(repo);
+      installGitLfs(repo, { "src/sub.txt": SUB_CONTENT });
+    },
+    steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
+    afterAgent:
+      "git config --global lfs.fetchexclude '*' && touch -t 202001010000 src/sub.txt && git update-index -q --refresh",
   },
   {
     // Found while planning CORE-1599: a person puts such a directory on the PATH to have its programs found, so a run leaves

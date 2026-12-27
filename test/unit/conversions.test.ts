@@ -285,6 +285,25 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
     );
   });
 
+  test("lfsConfig takes nothing a submodule's own configuration says of what to leave as a pointer, but its store (CORE-1602)", () => {
+    const listing = listed(
+      ["global", "lfs.fetchexclude", "assets"],
+      ["local", "lfs.fetchexclude", "*"],
+      ["worktree", "lfs.fetchinclude", "none"],
+      ["local", "lfs.skipdownloaderrors", "true"],
+      ["local", "lfs.storage", "/store"],
+    );
+    const committed = listed(["command", "lfs.fetchinclude", "src"]);
+    expect(lfsConfig(listing, committed, true)).toBe(
+      [
+        '[lfs]\n\turl = ""\n',
+        '[lfs]\n\tfetchinclude = "src"\n',
+        '[lfs]\n\tfetchexclude = "assets"\n',
+        '[lfs]\n\tstorage = "/store"\n',
+      ].join(""),
+    );
+  });
+
   test("lfsConfig throws for a line break in a value, which an older git-lfs takes for a setting of its own (CORE-1531)", () => {
     const listing = listed(["local", "lfs.storage", "x\nlfs.standalonetransferagent=evil"]);
     expect(() => lfsConfig(listing)).toThrow(/^lfs\.storage has a line break/);

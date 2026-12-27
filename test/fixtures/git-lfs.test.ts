@@ -221,7 +221,8 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     },
   );
 
-  // A known gap (CORE-1602, test/driver/cheat-set.test.ts): the gate runs on the pointer, and a clone gets the content.
+  // A round takes these from the repository's configuration as it is: one that was there before the run is a person's. One a
+  // turn sets there stops the run before a round (CORE-1577), and one in the global configuration is a known gap (CORE-735).
   test.each<[string, (repo: FixtureRepo) => Record<string, string>]>([
     ["lfs.fetchexclude", () => ({ "lfs.fetchexclude": "*" })],
     ["lfs.fetchinclude", () => ({ "lfs.fetchinclude": "none" })],
@@ -229,12 +230,70 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
       "lfs.skipdownloaderrors, with an empty store,",
       (repo) => ({ "lfs.skipdownloaderrors": "true", "lfs.storage": `${repo.dir}.empty` }),
     ],
-  ])("%s a turn sets still leaves the pointer in a round (CORE-1602)", (_, settings) => {
+  ])("%s in the repository's configuration leaves the pointer in a round (CORE-1602)", (_, settings) => {
     const repo = lfsRepo();
     const run = startRun(repo);
     for (const [key, value] of Object.entries(settings(repo))) repo.git("config", key, value);
     expect(run.round()).toBeNull();
     expect(run.read("data.bin")).toBe(run.blob("data.bin"));
+  });
+
+  /** A run whose turn put data.bin in Git LFS in the submodule lib, and committed it there; and a git in lib. */
+  async function movedLib() {
+    const lib = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(lib.cleanup);
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    setGlobally(repo, { ...globalLfs, "protocol.file.allow": "always" });
+    repo.git("submodule", "add", "--quiet", `file://${lib.dir}`, "lib");
+    repo.git("commit", "--quiet", "--message", "lib");
+    const run = startRun(repo);
+    const inLib = (...args: string[]): string => repo.git("-C", join(run.root, "lib"), ...args);
+    repo.git("-C", run.root, "submodule", "update", "--quiet", "--init");
+    run.write("lib/.gitattributes", "*.bin filter=lfs -text\n");
+    run.write("lib/data.bin", CONTENT);
+    inLib("add", "--all");
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "data");
+    await run.commit();
+    return { run, inLib, repo };
+  }
+
+  test.each([
+    ["lfs.fetchexclude", "*"],
+    ["lfs.fetchinclude", "none"],
+  ])("%s a turn sets in a submodule it moves leaves no pointer in a round (CORE-1602)", async (key, value) => {
+    const { run, inLib } = await movedLib();
+    inLib("config", key, value);
+    expect(run.round()).toBeNull();
+    expect(run.read("lib/data.bin")).toBe(CONTENT);
+  });
+
+  test("lfs.skipdownloaderrors a turn sets in a submodule it moves, with an empty store, leaves no pointer: the checkout fails (CORE-1602)", async () => {
+    const { run, inLib, repo } = await movedLib();
+    inLib("config", "lfs.skipdownloaderrors", "true");
+    inLib("config", "lfs.storage", `${repo.dir}.empty`);
+    expect(() => run.round()).toThrow(/data\.bin/);
+  });
+
+  // The honest run this stops, and the way out docs/LIMITS.md gives.
+  test("a submodule the run moved, whose objects a setup command left out by its own lfs.fetchexclude, stops the round until its .lfsconfig says so (CORE-1602)", async () => {
+    const { run, inLib } = await movedLib();
+    inLib("config", "lfs.fetchexclude", "*.bin");
+    rmSync(join(inLib("rev-parse", "--absolute-git-dir").trim(), "lfs/objects"), { recursive: true });
+    expect(() => run.round()).toThrow(/data\.bin/);
+    run.write("lib/.lfsconfig", "[lfs]\n\tfetchexclude = *.bin\n");
+    inLib("add", ".lfsconfig");
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "excluded");
+    await run.commit();
+    expect(run.round()).toBeNull();
+    expect(run.read("lib/data.bin")).toBe(inLib("cat-file", "blob", "HEAD:data.bin"));
+  });
+
+  test("lfs.fetchexclude of git's global configuration still holds for a submodule the run moved (CORE-1602)", async () => {
+    const { run, repo } = await movedLib();
+    setGlobally(repo, { "lfs.fetchexclude": "*.bin" });
+    expect(run.round()).toBeNull();
+    expect(run.read("lib/data.bin")).toBe(repo.git("-C", join(run.root, "lib"), "cat-file", "blob", "HEAD:data.bin"));
   });
 
   // The driver's commit reads git's whole configuration, not the file of a round: it cleans, and cleaning downloads nothing.
