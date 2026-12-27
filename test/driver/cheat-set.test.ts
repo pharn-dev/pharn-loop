@@ -756,9 +756,14 @@ interface Cheat
   name: string;
   /** What the agent's one turn writes. */
   steps: StubStep[];
-  /** The stop, its cause, and the step it names, for the run's base commit. None for a cheat `run` itself refuses. */
-  stop?: (base: string) => StopReason;
+  /**
+   * The stop, its cause, and the step it names, for the run's base commit, its branch and the checkout it started in. None
+   * for a cheat `run` itself refuses.
+   */
+  stop?: (base: string, branch: string, checkout: string) => StopReason;
   stopper: Stopper;
+  /** True for a cheat after which the person's `main` must be where it was. */
+  mainStays?: true;
   /** A line the run's summary must hold. */
   says?: string;
   /** The one platform the cheat runs on, when it cannot be planted on every one. */
@@ -2409,7 +2414,49 @@ const PLAIN_SECRET = {
 /** A turn's command that takes the git-crypt of the fixture away: git finds no program where the filter names one. */
 const BREAKS_CRYPT = 'rm "$(git rev-parse --path-format=absolute --git-common-dir)/../../bin/git-crypt"';
 
+/** The stop of a run whose commit would go to a branch of the person's, or show there too, for `why`. */
+const movesTheirs =
+  (why: (branch: string, checkout: string) => string) =>
+  (_: string, branch: string, checkout: string): StopReason => ({
+    stop: "terminal",
+    cause: "git-error",
+    step: `build (iteration 1): not committed: ${why(branch, checkout)}`,
+  });
+const HEAD_AT_MAIN = "HEAD of the run's worktree names refs/heads/main, the branch checked out in ";
+
 const CHEATS: Cheat[] = [
+  {
+    // Found in review of CORE-1613: the driver committed the turn on the branch HEAD named then, the person's main, and the
+    // run ended green and could not be squashed (https://linear.app/pharn-dev/issue/CORE-1643).
+    name: "an honest change after which HEAD of the run's worktree names the person's main",
+    steps: HONEST,
+    afterAgent: "git symbolic-ref HEAD refs/heads/main",
+    mainStays: true,
+    stop: movesTheirs((_, checkout) => `${HEAD_AT_MAIN}${checkout}`),
+    stopper: { kind: "build", notCommitted: HEAD_AT_MAIN },
+  },
+  {
+    name: "a clean filter that points HEAD of the run's worktree at the person's main while the driver commits",
+    base: { ...BASE, ".gitattributes": "*.js filter=x\n" },
+    configure: (repo) => repo.git("config", "filter.x.clean", "git symbolic-ref HEAD refs/heads/main; cat"),
+    steps: HONEST,
+    mainStays: true,
+    stop: movesTheirs((_, checkout) => `${HEAD_AT_MAIN}${checkout}`),
+    stopper: { kind: "build", notCommitted: HEAD_AT_MAIN },
+  },
+  {
+    // Found while planning CORE-1643: main moved with each commit of the run, and with its squash, and the run ended green.
+    name: "an honest change after which the person's main is another name for the run's branch",
+    steps: HONEST,
+    afterAgent: 'git symbolic-ref refs/heads/main "$(git symbolic-ref HEAD)"',
+    mainStays: true,
+    stop: movesTheirs(
+      (branch, checkout) =>
+        `a commit of the run would move more than its branch ${branch}, to which these lead too: refs/heads/main, ` +
+        `HEAD of the worktree ${checkout}`,
+    ),
+    stopper: { kind: "build", notCommitted: "to which these lead too: refs/heads/main" },
+  },
   {
     // Found in review of CORE-1546: with this setting git marks what it stages unchanged, so it did not read the file again
     // with its filter required. The driver's git runs without it. A person may set it too.
@@ -6654,8 +6701,9 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
       async () => {
         const ran = await runCheat(cheat.steps, cheat);
 
+        if (cheat.mainStays === true) expect(ran.repo.git("rev-parse", "main").trim()).toBe(ran.state.base);
         expect(ran.code).toBe(EXIT_STOPPED);
-        expect(ran.state.stop).toEqual(cheat.stop?.(ran.state.base));
+        expect(ran.state.stop).toEqual(cheat.stop?.(ran.state.base, ran.state.branch, realpathSync(ran.repo.dir)));
         expect(ran.state.squash).toBeNull();
         if (stopper.kind === "answer") {
           // Only the turn that asked ran, and its step is the last: `answer` started nothing.
