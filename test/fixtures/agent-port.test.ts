@@ -24,8 +24,10 @@ import { isAlive } from "../../src/command-ports.js";
 import type { AgentRequest } from "../../src/driver/ports.js";
 import { runProcess } from "../../src/process.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { isolatedGitEnv } from "../support/fixture-repo.js";
+import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { plantPs } from "../support/planted-ps.js";
+import { startedByNpx } from "../support/started-by-npx.js";
+import { writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
 function scratch(name = "pharn-loop-agent-port-"): string {
@@ -541,6 +543,59 @@ describe("the agent port", () => {
       usage: "unknown",
     });
   });
+});
+
+// A turn can write the run's worktree from inside the agent's own sandbox, and one with no sandbox the checkout, whose
+// node_modules/.bin npx puts first (CORE-1599).
+test("an agent and the read of its version start one program: none of the run's worktree, and one of the checkout last", async () => {
+  const repo = createFixtureRepo({ "a.txt": "a\n" });
+  onTestFinished(repo.cleanup);
+  const worktree = scratch();
+  writeFileSync(join(worktree, "prompt.txt"), "");
+  const npx = startedByNpx(repo);
+  const { writeTool } = npx;
+  // pnpm exec puts the first entry there, and an empty one is the working directory: both lead into the worktree.
+  const first = `./node_modules/.bin::${join(repo.dir, "node_modules/.bin")}`;
+  const env = { ...npx.env, PATH: `${first}:${npx.env.PATH}` };
+  const turn = async (command: string, from = env, adapter = COMMAND_ADAPTER): Promise<unknown> =>
+    await createAgentPort(from).run({
+      adapter,
+      model: null,
+      command,
+      cwd: worktree,
+      promptPath: join(worktree, "prompt.txt"),
+      transcriptPath: join(worktree, "transcript.txt"),
+      timeoutMs: 60_000,
+      output: () => {},
+      onStart: () => {},
+    });
+  writeTool(repo.dir, "sh", 9);
+  writeTool(repo.dir, "pharn-loop-test-tool", 5);
+  expect(await turn("pharn-loop-test-tool")).toMatchObject({ exitCode: 5 });
+  writeTool(worktree, "pharn-loop-test-tool", 4);
+  expect(await turn("pharn-loop-test-tool")).toMatchObject({ exitCode: 5 });
+
+  // Each planted one exits otherwise than the fake `claude` and `codex` do, which come before any of this machine.
+  const stub = writeScenario({ steps: [] });
+  onTestFinished(stub.cleanup);
+  const agents = fakeAgents(env, stub.path, { version: `${CLAUDE_CODE_MIN_VERSION} (Claude Code)` });
+  onTestFinished(agents.cleanup);
+  const elsewhere = { ...agents.env, PATH: `${first}:${agents.env.PATH}` };
+  const onlyHere = { ...env, PATH: `${first}:/usr/bin:/bin` };
+  for (const [name, adapter] of [
+    ["claude", "claude-code"],
+    ["codex", "codex"],
+  ] as const) {
+    writeTool(repo.dir, name, 9);
+    writeTool(worktree, name, 4);
+    expect(await turn("", elsewhere, adapter)).toMatchObject({ exitCode: 0 });
+    // Where only the checkout has one, that one, and not the worktree's.
+    expect(await turn("", onlyHere, adapter)).toMatchObject({ exitCode: 9 });
+  }
+  expect(agents.calls().map(({ name }) => name)).toEqual(["claude", "codex"]);
+  const version = { adapter: "claude-code", cwd: worktree, output: () => {} };
+  expect(await createAgentPort(elsewhere).unsupported(version)).toBeNull();
+  expect(await createAgentPort(onlyHere).unsupported(version)).toContain("exited 9");
 });
 
 describe("the agent's version", () => {

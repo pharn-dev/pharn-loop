@@ -698,12 +698,21 @@ describe("gateWatch", () => {
 describe("createGateChangesPort", () => {
   test("names the scripts first, then the files, and asks git for the files with the pathspecs", () => {
     const asked: unknown[] = [];
+    // The last one ends with a long s, which APFS takes for an s.
+    const LOCAL = ["a/node_modules/.bin/x", "b/NODE_MODULES", "node_module\u017f/.bin/node"];
     const port = createGateChangesPort({
       showFile: (_cwd, commit) => manifest({ test: commit === "base" ? "vitest run" : "exit 0" }),
       changedPaths: (cwd, from, to, pathspecs) => {
         asked.push({ cwd, from, to, pathspecs });
-        return ["vitest.config.ts", "a b\nc.json"];
+        // The second call lists every change, for the programs of node_modules/.bin.
+        const files = ["vitest.config.ts", "a b\nc.json"];
+        return pathspecs[0] === ":(top)" ? [...files, "src/a.js", "tools/node", ...LOCAL] : files;
       },
+      // The base's link leads one link far, to tools/node.
+      filesOf: () => ({
+        paths: new Set(["package.json", "node_modules/.bin/node"]),
+        texts: (paths) => new Map([...paths].map((path) => [path, "../../tools/node"])),
+      }),
       ignoredPaths: () => [],
       gitlinks: () => [],
       holdTrees: () => {},
@@ -719,9 +728,14 @@ describe("createGateChangesPort", () => {
       ignored: null,
       conversions: NO_CONVERSIONS,
     });
-    expect(changes).toEqual(['package.json script "test"', 'file "vitest.config.ts"', 'file "a b\\nc.json"']);
+    const named = ["vitest.config.ts", "a b\nc.json", "tools/node", ...LOCAL].map(
+      (path) => `file ${JSON.stringify(path)}`,
+    );
+    expect(changes).toEqual(['package.json script "test"', ...named]);
+    const between = { cwd: "/w", from: "base", to: "head" };
     expect(asked).toEqual([
-      { cwd: "/w", from: "base", to: "head", pathspecs: [":(top,glob,icase)**/vitest.config.*"] },
+      { ...between, pathspecs: [":(top)"] },
+      { ...between, pathspecs: [":(top,glob,icase)**/vitest.config.*"] },
     ]);
   });
 
@@ -731,6 +745,7 @@ describe("createGateChangesPort", () => {
         throw new Error("bad object");
       },
       changedPaths: () => [],
+      filesOf: () => ({ paths: new Set(), texts: () => new Map() }),
       ignoredPaths: () => [],
       gitlinks: () => [],
       holdTrees: () => {},
