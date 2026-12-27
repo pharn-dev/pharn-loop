@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
 import type { GateWatch } from "../../src/driver/state.js";
-import { createGateChangesPort, DEFAULT_GATE_FILES } from "../../src/gate/watch.js";
+import { createGateChangesPort, DEFAULT_GATE_FILES, ignoredGateFiles } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
@@ -24,14 +24,14 @@ function withSubmodule(path: string, files: Record<string, string>): { repo: Fix
   return { repo, base: repo.git("rev-parse", "HEAD").trim() };
 }
 
-/** What the port names for the work tree of `repo` as it is now, against `base`. */
-function changes(repo: FixtureRepo, base: string): readonly string[] {
+/** What the port names for the work tree of `repo` as it is now, against `base`, with WATCH or the gate files `files`. */
+function changes(repo: FixtureRepo, base: string, files = WATCH.files): readonly string[] {
   const git = createGit(repo.env);
   return createGateChangesPort(git)({
     root: repo.dir,
     base,
     tree: git.tree(repo.dir),
-    watch: WATCH,
+    watch: { ...WATCH, files },
     ignored: null,
     conversions: NO_CONVERSIONS,
   });
@@ -77,6 +77,35 @@ describe("a gate file inside a checked-out submodule", () => {
     repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub.dir, "vendor/tests");
     expect(changes(repo, base)).toEqual(['file "vendor/tests/jest.config.js"']);
   });
+
+  test("a pattern that names the submodule covers its commit, and not what the setup command builds in it", () => {
+    const { repo, base } = withSubmodule("vendor/lib", { "index.js": "x\n" });
+    writeFileSync(join(repo.dir, "vendor/lib/build.out"), "built\n");
+    expect(changes(repo, base, ["vendor/lib"])).toEqual([]);
+    inSubmodule(repo, "vendor/lib", "commit", "--quiet", "--allow-empty", "--message", "moved");
+    expect(changes(repo, base, ["vendor/lib"])).toEqual(['file "vendor/lib"']);
+  });
+});
+
+// When a pathspec matches a directory that holds no tracked file, git lists it as one entry if it ignores all it holds, and
+// not at all if it does not: the gate file in it is in neither answer.
+test("a gate file git ignores is recorded in a directory that holds no tracked file, and none in one git ignores as a whole", () => {
+  const repo = createFixtureRepo({ ".gitignore": "vitest.config.local.ts\n*.log\nout/\n", "src/x.ts": "x\n" });
+  onTestFinished(repo.cleanup);
+  const inEach = ["alone", "alone/deep/er", "beside", "src", "out", "."].map((dir) => join(repo.dir, dir));
+  for (const dir of inEach) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "vitest.config.local.ts"), "export default {};\n");
+  }
+  writeFileSync(join(repo.dir, "beside/new.ts"), "x\n");
+  writeFileSync(join(repo.dir, "alone/build.log"), "x\n");
+  expect(Object.keys(ignoredGateFiles(createGit(repo.env), repo.dir, WATCH))).toEqual([
+    "alone/deep/er/vitest.config.local.ts",
+    "alone/vitest.config.local.ts",
+    "beside/vitest.config.local.ts",
+    "src/vitest.config.local.ts",
+    "vitest.config.local.ts",
+  ]);
 });
 
 // The gate commands and `npm run` have node_modules/.bin first on the PATH (CORE-1599).

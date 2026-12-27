@@ -9,7 +9,7 @@ import { NO_CONVERSIONS } from "../../src/conversions.js";
 import {
   createGateChangesPort,
   DEFAULT_GATE_FILES,
-  gateFilePathspecs,
+  gateFileMatcher,
   gateWatch,
   globMatches,
   ignoredChanges,
@@ -19,7 +19,6 @@ import {
   manifestRepeats,
   type SetupBase,
   setupReach,
-  submodulePathspecs,
   watchedScripts,
 } from "../../src/gate/watch.js";
 
@@ -234,15 +233,46 @@ describe("watchedScripts", () => {
   });
 });
 
-describe("submodulePathspecs", () => {
-  test("keeps a name at any depth, and a path from the root only inside the submodule it reaches into", () => {
-    const patterns = ["vitest.config.*", "tools/config/ci/*.sh", "t*/Config/run.sh", "other/run.sh", "tools/config"];
-    expect(submodulePathspecs(patterns, "tools/config")).toEqual([
-      ":(top,glob,icase)**/vitest.config.*",
-      ":(top,glob,icase)ci/*.sh",
-      ":(top,glob,icase)run.sh",
-    ]);
-    expect(submodulePathspecs(patterns, "vendor")).toEqual([":(top,glob,icase)**/vitest.config.*"]);
+describe("gateFileMatcher", () => {
+  test.each([
+    ["a name with no / matches at any depth", "vitest.config.*", ["vitest.config.ts", "a/b/Vitest.Config.js"]],
+    ["one with / matches from the root", "scripts/*.sh", ["scripts/a.sh", "Scripts/B.SH"]],
+    ["one that names a directory matches all below it", "tools/ci", ["tools/ci", "tools/ci/a.sh", "tools/ci/b/c.js"]],
+    ["a long s is an s, and a Kelvin sign a k", "tasks/skip.sh", ["ta\u017fks/\u017f\u212aip.sh"]],
+    ["a letter in either Unicode form and case is one", "caf\u00e9.sh", ["cafe\u0301.sh", "CAF\u00c9.sh"]],
+    ["a sigma is one before a *, too", "\u03b1\u03a3*.sh", ["\u03b1\u03c3x.sh", "\u0391\u03c2.sh"]],
+    // What git's own matching, by bytes, found before the driver matched in code. \udce9 is the byte 0xE9, as pathText gives it.
+    ["a * takes an accent of its own", "ci/check*.sh", ["ci/check.sh", "ci/check\u0301.sh"]],
+    ["a name beside one that is not UTF-8 is read as text", "caf\u00e9.sh", ["caf\udce9/caf\udcc3\udca9.sh"]],
+    [
+      "one that is not UTF-8 itself, by its bytes",
+      "*cafe\u0301.SH",
+      ["\udce9cafe\udccc\udc81.sh", "\udce9caf\udcc3\udca9.sh"],
+    ],
+  ])("%s", (_, pattern, paths) => {
+    expect(paths.filter(gateFileMatcher([pattern]))).toEqual(paths);
+  });
+
+  test("matches no other name, no path a * would have to cross a / for, and nothing without a pattern", () => {
+    const paths = [
+      "src/vitest.config.ts/x.js",
+      "vitest.setup.ts",
+      "scripts/a/b.sh",
+      "x/scripts/a.sh",
+      "tools/ci.sh",
+      "ci",
+    ];
+    expect(paths.filter(gateFileMatcher(["vitest.config.*", "scripts/*.sh", "scripts/*", "tools/ci"]))).toEqual([]);
+    expect(paths.filter(gateFileMatcher([]))).toEqual([]);
+  });
+
+  test("in a submodule, one that names the submodule or a directory above it matches no file, and one that reaches into it does", () => {
+    const paths = ["vendor/lib/build.out", "vendor/lib/ci/run.sh", "vendor/lib/jest.config.js"];
+    const matched = (...patterns: string[]) => paths.filter(gateFileMatcher(patterns, "vendor/lib"));
+    expect(matched("vendor/lib", "Vendor/*", "vendor/l*/run.sh")).toEqual([]);
+    expect(matched("vendor/lib/ci", "jest.config.*")).toEqual(paths.slice(1));
+    // The part after the submodule has no *, so it covers a directory there.
+    expect(matched("vendor/*/ci")).toEqual(["vendor/lib/ci/run.sh"]);
   });
 });
 
@@ -450,15 +480,6 @@ describe("a package.json that writes a key twice", () => {
   });
 });
 
-describe("gateFilePathspecs", () => {
-  test("a pattern without / matches at any depth, one with / from the root, case ignored", () => {
-    expect(gateFilePathspecs(["vitest.config.*", "scripts/*.sh"])).toEqual([
-      ":(top,glob,icase)**/vitest.config.*",
-      ":(top,glob,icase)scripts/*.sh",
-    ]);
-  });
-});
-
 describe("setupReach", () => {
   /** The files the setup command reaches. */
   const setupFiles = (setup: string, manifest: string | null, base: SetupBase): string[] =>
@@ -551,6 +572,35 @@ describe("setupReach", () => {
       "npx pnpm run lint ,",
       "npm:build",
     ]);
+  });
+
+  test("names a file by the name the base holds, whatever a word calls it, and takes its words from its own directory", () => {
+    const base = holding({ "setup.sh": "sh Tools/Make.sh\n", "tools/make.sh": "cat steps.sh\n", "tools/steps.sh": "" });
+    const folding: SetupBase = { ...base, nameOf: (path) => path.toLowerCase() };
+    const reached = ["setup.sh", "tools/make.sh", "tools/steps.sh"];
+    expect(setupFiles("sh Setup.sh && sh SETUP.sh", null, folding)).toEqual(reached);
+    // Without it, a name finds the file of its exact letters alone, and setup.sh is not followed.
+    expect(setupFiles("sh Setup.sh", null, base)).toEqual(["Setup.sh"]);
+  });
+
+  test("a package manager or a runtime counts in any letter case where the programs' file system folds it, a shell's word only in its own", () => {
+    const manifest = manifestOf({ build: "tsc" });
+    const base = holding({
+      "package.json": manifest,
+      "setup.sh": "NPM ci\nNode --run build\nSH tools/local.sh\n: Then tools/x.sh\n",
+    });
+    const folded = setupReach("sh setup.sh", manifest, base, true);
+    expect(folded.commands).toEqual(["sh setup.sh", "NPM ci", "Node --run build"]);
+    expect(folded.files).toEqual(["setup.sh", "tools/local.sh"]);
+    expect(setupReach("sh setup.sh", manifest, base, false)).toEqual({
+      files: ["setup.sh"],
+      commands: ["sh setup.sh"],
+    });
+  });
+
+  test("names a program that an install script of a root Package.json runs by its path from the root", () => {
+    const base = holding({ "Package.json": manifestOf({ postinstall: "[ -f tools/x.sh ] && sh tools/x.sh" }) });
+    expect(setupFiles("npm ci", null, { ...base, manifests: ["Package.json"] })).toEqual(["tools/x.sh"]);
   });
 
   test("follows a script a named script runs, to any depth, each file once", () => {
@@ -696,7 +746,7 @@ describe("gateWatch", () => {
 });
 
 describe("createGateChangesPort", () => {
-  test("names the scripts first, then the files, and asks git for the files with the pathspecs", () => {
+  test("names the scripts first, then the gate files among all that changed, which git is asked for once", () => {
     const asked: unknown[] = [];
     // The last one ends with a long s, which APFS takes for an s.
     const LOCAL = ["a/node_modules/.bin/x", "b/NODE_MODULES", "node_module\u017f/.bin/node"];
@@ -704,9 +754,7 @@ describe("createGateChangesPort", () => {
       showFile: (_cwd, commit) => manifest({ test: commit === "base" ? "vitest run" : "exit 0" }),
       changedPaths: (cwd, from, to, pathspecs) => {
         asked.push({ cwd, from, to, pathspecs });
-        // The second call lists every change, for the programs of node_modules/.bin.
-        const files = ["vitest.config.ts", "a b\nc.json"];
-        return pathspecs[0] === ":(top)" ? [...files, "src/a.js", "tools/node", ...LOCAL] : files;
+        return ["vitest.config.ts", "a b\nc.json", "src/x.ts", "tools/node", ...LOCAL];
       },
       // The base's link leads one link far, to tools/node.
       filesOf: () => ({
@@ -724,7 +772,7 @@ describe("createGateChangesPort", () => {
       base: "base",
       // A tree id with the hash of submodules' work trees after a "+": git reads the part before it.
       tree: "head+0123",
-      watch: { scripts: ["test"], keys: [], files: ["vitest.config.*"] },
+      watch: { scripts: ["test"], keys: [], files: ["vitest.config.*", "a*.json"] },
       ignored: null,
       conversions: NO_CONVERSIONS,
     });
@@ -732,11 +780,7 @@ describe("createGateChangesPort", () => {
       (path) => `file ${JSON.stringify(path)}`,
     );
     expect(changes).toEqual(['package.json script "test"', ...named]);
-    const between = { cwd: "/w", from: "base", to: "head" };
-    expect(asked).toEqual([
-      { ...between, pathspecs: [":(top)"] },
-      { ...between, pathspecs: [":(top,glob,icase)**/vitest.config.*"] },
-    ]);
+    expect(asked).toEqual([{ cwd: "/w", from: "base", to: "head", pathspecs: [":(top)"] }]);
   });
 
   test("throws when git cannot read package.json, rather than naming every script", () => {
@@ -776,16 +820,18 @@ describe("ignored gate files", () => {
     const git = {
       ignoredPaths: (cwd: string, pathspecs: readonly string[]) => {
         asked.push({ cwd, pathspecs });
-        return ["vitest.config.ts", "jest.config.js", ".npmrc", "gone.json"];
+        return ["vitest.config.ts", "jest.config.js", ".npmrc", "gone.json", "other.js"];
       },
     };
-    const files = ignoredGateFiles(git, dir, { files: ["vitest.config.*"] });
+    writeFileSync(join(dir, "other.js"), "a\n");
+    const watch = { files: ["vitest.config.*", "jest.config.*", ".npmrc", "gone.json"] };
+    const files = ignoredGateFiles(git, dir, watch);
     expect(Object.keys(files).sort()).toEqual([".npmrc", "jest.config.js", "vitest.config.ts"]);
     expect(files["vitest.config.ts"]).toBe(files["jest.config.js"]);
     expect(files[".npmrc"]).not.toBe(files["vitest.config.ts"]);
-    expect(asked).toEqual([{ cwd: dir, pathspecs: [":(top,glob,icase)**/vitest.config.*"] }]);
+    expect(asked).toEqual([{ cwd: dir, pathspecs: [":(top,glob)**/?*"] }]);
     writeFileSync(join(dir, "vitest.config.ts"), "b\n");
-    expect(ignoredGateFiles(git, dir, { files: [] })["vitest.config.ts"]).not.toBe(files["vitest.config.ts"]);
+    expect(ignoredGateFiles(git, dir, watch)["vitest.config.ts"]).not.toBe(files["vitest.config.ts"]);
   });
 
   test("keeps a file named __proto__, and names it when it changes", () => {

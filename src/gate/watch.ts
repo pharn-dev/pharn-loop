@@ -4,13 +4,16 @@ import { join, posix } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { Conversions, GateWatch } from "../driver/state.js";
 import {
+  byteText,
   type Git,
   pathBytes,
+  pathText,
   ReadTimeLimitError,
   startablePath,
   type TreeFiles,
   UnreadableObjectError,
 } from "../git.js";
+import { foldedPath, unicodePath } from "../letter-case.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -41,7 +44,9 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 // - the gate files: the paths that match DEFAULT_GATE_FILES, the run's own patterns or a file the setup command reaches
 //   (setupReach: one its text, a script it runs or a package manager's settings name, then one such a file names, and
 //   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
-//   inside each checked-out submodule, in its own work tree against the commit the base records for it. A program that
+//   inside each checked-out submodule, in its own work tree against the commit the base records for it. A name the setup
+//   command gives finds a file as the file system does, in another letter case too where that one folds it (CORE-1600). The
+//   patterns are matched here and not by git, whose `icase` folds ASCII letters alone (gateFileMatcher). A program that
 //   git holds in a node_modules/.bin at any depth is one too (LOCAL_PROGRAM), and so is the file a link there leads to.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
@@ -150,11 +155,14 @@ const INSTALL_LIFECYCLE: ReadonlySet<string> = new Set(
   ["install", "prepublish", "prepare"].flatMap((name) => [`pre${name}`, name, `post${name}`]),
 );
 
+/** The pathspec of every path of the repository, wherever git runs in it. */
+const ALL_PATHS = ":(top)";
+
 /**
- * The pathspec of every package.json in the repository, at any depth, the root's included. Case is ignored: on a
- * case-insensitive file system an install reads `Package.json` as `package.json`.
+ * The same for the files git ignores (ignoredPaths): it matches each file and no directory, whose path git takes with its
+ * last `/`. ALL_PATHS matches a directory too, and git then does not look into one that holds no tracked file.
  */
-const MANIFESTS = ":(top,glob,icase)**/package.json";
+const ALL_FILES = ":(top,glob)**/?*";
 
 /**
  * The programs an install links into node_modules/.bin from the package.json of a workspace package or of a dependency
@@ -259,8 +267,8 @@ export function watchedScripts(
  * The path of a program git holds in a `node_modules/.bin`, or of a `node_modules` or a `.bin` in one that is itself an
  * entry of the commit, such as a link to a directory of programs. The gate commands and `npm run` have that directory first
  * on the PATH, so a program of a turn's commit there stands in for any other, `node` too (CORE-1599). Not among the ignored
- * gate files: an install changes those there. No pathspec: git's ignore the case of ASCII letters only, and APFS opens
- * `node_module\u017f`, which ends with a long s, as node_modules.
+ * gate files: an install changes those there. Its case is folded beyond ASCII letters, since APFS opens `node_module\u017f`,
+ * which ends with a long s, as node_modules.
  */
 const LOCAL_PROGRAM = /(?:^|\/)node_modules(?:\/\.bin(?:\/[^/]+)?)?$/iu;
 
@@ -284,14 +292,57 @@ function behindLinks({ paths, texts }: TreeFiles): string[] {
   );
 }
 
-/**
- * The pathspecs that match `patterns`: one with no `/` matches the file name at any depth, one with `/` is relative to
- * the repository root, wherever git runs. `*` matches within a name, and case is ignored, as on a case-insensitive file
- * system.
- */
-export function gateFilePathspecs(patterns: readonly string[]): string[] {
-  return patterns.map((pattern) => `:(top,glob,icase)${pattern.includes("/") ? "" : "**/"}${pattern}`);
+/** One name of a path, or of a pattern, in the two forms the matcher compares. */
+interface NameForms {
+  /** Where letter case is not told apart (foldedPath). */
+  folded: string;
+  /** By its bytes, ASCII letters in one case: what git's `icase` compares. */
+  bytes: string;
 }
+
+/**
+ * The forms of `name`, one part of a path as pathText gives it. It is read again on its own: a part that is UTF-8 is its
+ * text, also in a path whose other part is not.
+ */
+function formsOf(name: string): NameForms {
+  const bytes = pathBytes(name);
+  return { folded: foldedPath(pathText(bytes)), bytes: byteText(bytes).toUpperCase() };
+}
+
+/** True when `name` matches `part`, one part of a pattern, in one of the forms. */
+function partMatches(part: NameForms | undefined, name: NameForms): boolean {
+  const one = (glob: string, text: string): boolean => glob === text || (glob.includes("*") && globMatches(glob, text));
+  return part !== undefined && (one(part.folded, name.folded) || one(part.bytes, name.bytes));
+}
+
+/**
+ * Whether one of `patterns` matches a path from the run's root: one with no `/` matches the file name at any depth, one
+ * with `/` the whole path, and one with `/` and no `*` all below a directory of that name too. `*` matches within a name.
+ * Names compare on every system as where letter case is not told apart (foldedPath). Not by a pathspec: git's `icase` folds
+ * ASCII letters alone, and APFS opens `vite\u017ft.config.ts`, written with a long s, as vitest.config.ts (CORE-1630). A
+ * name that git's would match counts too: by its bytes, where `ci*` finds one whose `i` has a combining accent after it.
+ * For the files of the submodule at `submodule`, by their paths from the root too, a pattern with `/` that names the
+ * submodule or a directory above it matches none: it names the commit recorded for it, and what a setup command builds
+ * there is no change of that.
+ */
+export function gateFileMatcher(patterns: readonly string[], submodule = ""): (path: string) => boolean {
+  const depth = submodule === "" ? 0 : submodule.split("/").length;
+  // Each pattern as it is written and as git on macOS composes it, as changedPaths takes a pathspec.
+  const asked = [...new Set(patterns.flatMap((pattern) => [pattern, unicodePath(pattern)]))]
+    .map((pattern) => pattern.split("/"))
+    .filter((parts) => parts.length === 1 || parts.length > depth)
+    .map((parts) => ({ parts: parts.map(formsOf), globs: parts.slice(depth).some((part) => part.includes("*")) }));
+  return (path) => {
+    const names = path.split("/").map(formsOf);
+    return asked.some(({ parts, globs }) => {
+      const held = parts.length === 1 ? names.slice(-1) : globs ? names : names.slice(0, parts.length);
+      return held.length === parts.length && held.every((name, at) => partMatches(parts[at], name));
+    });
+  };
+}
+
+/** True for the path of a package.json, at any depth: an install finds one by that name as a gate file is found. */
+const isManifest = gateFileMatcher(["package.json"]);
 
 /**
  * The watched scripts and keys a package.json text writes twice, named as manifestChanges names them: a script when the
@@ -391,7 +442,7 @@ export function ignoredGateFiles(
 ): Record<string, string> {
   // No prototype, so a file named `__proto__` is kept like any other.
   const files: Record<string, string> = Object.create(null);
-  for (const path of git.ignoredPaths(root, gateFilePathspecs(watch.files)).sort()) {
+  for (const path of git.ignoredPaths(root, [ALL_FILES]).filter(gateFileMatcher(watch.files)).sort()) {
     // The file system gets the path's bytes, and a link's target is read as its bytes.
     const full = pathBytes(join(root, path));
     const stat = lstatSync(full, { throwIfNoEntry: false });
@@ -418,28 +469,6 @@ export function ignoredChanges(before: Record<string, string>, after: Record<str
 }
 
 /**
- * The pathspecs, relative to the root of a submodule at `prefix` (its path from the repository root), of the gate file
- * `patterns`: one with no `/` matches the file name at any depth there too; one with `/` only when its first parts
- * match the parts of `prefix`, which it then drops, case ignored.
- */
-export function submodulePathspecs(patterns: readonly string[], prefix: string): string[] {
-  const dirs = prefix.toLowerCase().split("/");
-  const specs: string[] = [];
-  for (const pattern of patterns) {
-    if (!pattern.includes("/")) {
-      specs.push(`:(top,glob,icase)**/${pattern}`);
-      continue;
-    }
-    const parts = pattern.split("/");
-    if (parts.length <= dirs.length) continue;
-    if (dirs.every((dir, index) => globMatches((parts[index] ?? "").toLowerCase(), dir))) {
-      specs.push(`:(top,glob,icase)${parts.slice(dirs.length).join("/")}`);
-    }
-  }
-  return specs;
-}
-
-/**
  * The driver's `gateChanges` port: what differs between the base and the tree the work tree holds after a step: the
  * root package.json's watched scripts and keys, the gate files and the programs of LOCAL_PROGRAM, the same inside each
  * checked-out submodule against the commit the base records for it (all of them when the base records none), and, when
@@ -452,32 +481,38 @@ export function createGateChangesPort(
   >,
 ): Ports["gateChanges"] {
   /**
-   * The gate files that match `specs`, and the programs of LOCAL_PROGRAM with what their links lead to at `base`
-   * (behindLinks), that differ between `base` (none when it is null) and `id` in the repository at `dir`, each once.
+   * The gate files among `changed`, the paths that differ between `base` (none when it is null) and the tree held now in
+   * the repository at `dir`, whose path from the run's root is `prefix`, each as its line: those `isGateFile` takes, by
+   * their path from the run's root, and the programs of LOCAL_PROGRAM with what their links lead to at `base` (behindLinks).
    */
-  const changedFiles = (dir: string, base: string | null, id: string, specs: string[], objects?: string): string[] => {
-    const all = git.changedPaths(dir, base, id, [":(top)"], objects);
-    const behind = base === null || all.length === 0 ? [] : behindLinks(git.filesOf(dir, base, undefined, objects));
-    // As APFS compares names: letter case folded, a long s too. A link in place of a directory on the way counts as well.
-    const folded = (path: string): string => path.toUpperCase().toLowerCase();
-    const leadsTo = (path: string, at: string): boolean =>
-      path === at || posix.dirname(path) === at || at.startsWith(`${path}/`);
-    const programs = all.filter(
-      (path) => LOCAL_PROGRAM.test(path) || behind.some((at) => leadsTo(folded(path), folded(at))),
-    );
-    return [...new Set([...git.changedPaths(dir, base, id, specs, objects), ...programs])];
+  const gateFiles = (
+    dir: string,
+    base: string | null,
+    changed: readonly string[],
+    isGateFile: (path: string) => boolean,
+    prefix: string,
+    objects?: string,
+  ): string[] => {
+    const links = base === null || changed.length === 0 ? [] : behindLinks(git.filesOf(dir, base, undefined, objects));
+    const behind = links.map(foldedPath);
+    // A link in place of a directory on the way counts as well.
+    const leadsTo = (path: string): boolean =>
+      behind.some((at) => path === at || posix.dirname(path) === at || at.startsWith(`${path}/`));
+    return changed
+      .filter((path) => isGateFile(`${prefix}${path}`) || LOCAL_PROGRAM.test(path) || leadsTo(foldedPath(path)))
+      .map((path) => `file ${JSON.stringify(`${prefix}${path}`)}`);
   };
   /**
-   * The gate files that changed inside the submodules checked out in the repository at `dir`, whose tree is `tree` as
-   * `tree` gives it, from those `base` records (none when it is null), each named by its path from the run's root,
-   * through `prefix`. A tree with no "+" has no checked-out submodule, and nothing more is read.
+   * The gate files (gateFiles, by `patterns`) that changed inside the submodules checked out in the repository at `dir`,
+   * whose tree is `tree` as `tree` gives it, from those `base` records (none when it is null), each named by its path from
+   * the run's root, through `prefix`. A tree with no "+" has no checked-out submodule, and nothing more is read.
    */
   const inSubmodules = (
     dir: string,
     prefix: string,
     base: string | null,
     tree: string,
-    files: readonly string[],
+    patterns: readonly string[],
     scripts: readonly string[],
     conversions: Conversions,
     objects?: string,
@@ -502,34 +537,34 @@ export function createGateChangesPort(
       if (from !== null && git.treeId(subdir, from) === held && nested === undefined) continue;
       // Its trees are read from the copy too, which its repository's are put in first (CORE-1383).
       git.holdTrees(subdir, objects, from === null ? [held] : [from, held]);
-      const changed = changedFiles(subdir, from, held, submodulePathspecs(files, full), objects);
-      changes.push(...changed.map((file) => `file ${JSON.stringify(`${full}/${file}`)}`));
+      const changed = git.changedPaths(subdir, from, held, [ALL_PATHS], objects);
+      changes.push(...gateFiles(subdir, from, changed, gateFileMatcher(patterns, full), `${full}/`, objects));
       // A submodule's package.json, its own root's included, is one an install of the superproject can run.
-      changes.push(...installScripts(subdir, from, held, scripts, `${full}/`, objects));
-      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts, conversions, objects));
+      changes.push(...installScripts(subdir, from, held, changed, scripts, `${full}/`, objects));
+      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, patterns, scripts, conversions, objects));
     }
     return changes;
   };
   /**
-   * The install scripts of `scripts` that changed in a package.json of the repository at `dir` between `base` (none
-   * when it is null) and `id`, then the programs it links (linkedPrograms), each named by its path from the run's root, through `prefix`: an
-   * install runs a workspace package's and a `file:` dependency's own scripts, and links its programs into
-   * node_modules/.bin. The run's root package.json is compared on its own. Only a package.json that changed is read, a
-   * name that differs from `package.json` in case alone included.
+   * The install scripts of `scripts` that changed in a package.json among `changed`, the paths that differ in the
+   * repository at `dir` between `base` (none when it is null) and `id`, then the programs it links (linkedPrograms), each
+   * named by its path from the run's root, through `prefix`: an install runs a workspace package's and a `file:`
+   * dependency's own scripts, and links its programs into node_modules/.bin. The run's root package.json is compared on its
+   * own.
    */
   function installScripts(
     dir: string,
     base: string | null,
     id: string,
+    changed: readonly string[],
     scripts: readonly string[],
     prefix: string,
     objects?: string,
   ): string[] {
     const lifecycle = scripts.filter((name) => INSTALL_LIFECYCLE.has(name));
     if (lifecycle.length === 0) return [];
-    return git
-      .changedPaths(dir, base, id, [MANIFESTS], objects)
-      .filter((path) => `${prefix}${path}` !== "package.json")
+    return changed
+      .filter((path) => isManifest(path) && `${prefix}${path}` !== "package.json")
       .flatMap((path) => {
         const before = base === null ? null : git.showFile(dir, base, path, objects);
         const after = git.showFile(dir, id, path, objects);
@@ -544,6 +579,7 @@ export function createGateChangesPort(
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
+    const changed = git.changedPaths(root, base, id, [ALL_PATHS], objects);
     return [
       ...manifestChanges(
         git.showFile(root, base, "package.json", objects),
@@ -551,10 +587,8 @@ export function createGateChangesPort(
         watch.scripts,
         watch.keys,
       ),
-      ...installScripts(root, base, id, watch.scripts, "", objects),
-      ...changedFiles(root, base, id, gateFilePathspecs(watch.files), objects).map(
-        (path) => `file ${JSON.stringify(path)}`,
-      ),
+      ...installScripts(root, base, id, changed, watch.scripts, "", objects),
+      ...gateFiles(root, base, changed, gateFileMatcher(watch.files), "", objects),
       ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions, objects),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
@@ -585,6 +619,11 @@ export interface SetupBase {
   ahead?: (paths: Iterable<string>, largest?: number) => void;
   /** The paths of the package.json files the base holds, at any depth. */
   manifests: readonly string[];
+  /**
+   * The base's own name of the file that `path` finds where the setup command runs, or `path` when it finds none. Without
+   * it, a path finds the file of its exact name alone.
+   */
+  nameOf?: (path: string) => string;
 }
 
 /**
@@ -596,7 +635,9 @@ export interface SetupBase {
  * what the setup command reaches cannot be told then. The base's trees are read from `objects`, a copy of them, and a
  * submodule's are copied there first (holdTrees): it throws when an object it reads does not hold what its id names.
  * A submodule whose path `hidden` holds counts as one that is not checked out. `unread` names, by their paths, the
- * submodules a path was asked for in that could not be read.
+ * submodules a path was asked for in that could not be read. With `folds`, a path finds a file whose name differs from it
+ * in letter case too, as where the file system of the run's worktree does not tell letter case apart (foldsLetterCase);
+ * one that differs in Unicode form alone it always finds.
  */
 export function setupBaseOf(
   git: Pick<Git, "filesOf" | "gitlinks" | "holdTrees" | "holdsCommit">,
@@ -604,9 +645,24 @@ export function setupBaseOf(
   base: string,
   objects?: string,
   hidden: readonly string[] = [],
+  folds = false,
 ): SetupBase & { unread: () => string[] } {
   const files = git.filesOf(root, base, undefined, objects);
-  const links = git.gitlinks(root, base, objects);
+  // A path finds the file of its own name first. Where two names of the base find one file, both hold the same contents,
+  // or `run` refuses the base (CORE-1372), and a gate file's pattern matches both, so either will do.
+  const keyOf = folds ? foldedPath : unicodePath;
+  const byKey = new Map<TreeFiles, ReadonlyMap<string, string>>();
+  /** The name `of` holds of the file `path` finds in it, or undefined when it finds none. */
+  const nameIn = (of: TreeFiles, path: string): string | undefined => {
+    if (of.paths.has(path)) return path;
+    let names = byKey.get(of);
+    if (names === undefined) {
+      names = new Map([...of.paths].reverse().map((name) => [keyOf(name), name]));
+      byKey.set(of, names);
+    }
+    return names.get(keyOf(path));
+  };
+  const links = git.gitlinks(root, base, objects).map((link) => ({ ...link, key: `${keyOf(link.path)}/` }));
   // The files of each submodule a path was asked for in, null when they cannot be read here.
   const inSubmodules = new Map<string, TreeFiles | null>();
   const submodule = (link: { path: string; commit: string }): TreeFiles | null => {
@@ -637,14 +693,22 @@ export function setupBaseOf(
     inSubmodules.set(link.path, held);
     return held;
   };
-  /** The files that hold `path`, null when they cannot be read here, and its path in them; undefined when none do. */
-  const holderOf = (path: string): { of: TreeFiles | null; at: string } | undefined => {
-    if (files.paths.has(path)) return { of: files, at: path };
-    const link = links.find((candidate) => path.startsWith(`${candidate.path}/`));
+  /**
+   * The files that hold the file `path` finds, null when they cannot be read here, its path in them, and its name from the
+   * root; undefined when it finds none.
+   */
+  const holderOf = (path: string): { of: TreeFiles | null; at: string; name: string } | undefined => {
+    const name = nameIn(files, path);
+    if (name !== undefined) return { of: files, at: name, name };
+    const key = keyOf(path);
+    const link =
+      links.find((candidate) => path.startsWith(`${candidate.path}/`)) ??
+      links.find((candidate) => key.startsWith(candidate.key));
     if (link === undefined) return undefined;
     const of = submodule(link);
-    const at = path.slice(link.path.length + 1);
-    return of === null || of.paths.has(at) ? { of, at } : undefined;
+    const asked = path.split("/").slice(link.path.split("/").length).join("/");
+    const at = of === null ? asked : nameIn(of, asked);
+    return at === undefined ? undefined : { of, at, name: `${link.path}/${at}` };
   };
   let read = new Map<string, string | undefined>();
   return {
@@ -654,7 +718,8 @@ export function setupBaseOf(
       if (holder === undefined) return null;
       return holder.of?.texts([holder.at]).get(holder.at);
     },
-    manifests: [...files.paths].filter((path) => posix.basename(path).toLowerCase() === "package.json"),
+    nameOf: (path) => holderOf(path)?.name ?? path,
+    manifests: [...files.paths].filter(isManifest),
     unread: () => [...inSubmodules].filter(([, held]) => held === null).map(([path]) => path),
     ahead: (paths, largest) => {
       read = new Map();
@@ -712,22 +777,16 @@ const FOLLOWED_BYTES = 1024 * 1024;
  */
 const SCRIPT_RUNNERS: ReadonlySet<string> = new Set(["npm", "pnpm", "yarn", "bun", "corepack", "npx", "pnpx", "bunx"]);
 
-/**
- * The words before which the next one is a program a text runs: shells, `source` and `.`, runtimes, and the shell's
- * words that start a command.
- */
+/** The shell's own words before which the next one is a program a text runs. */
+const SHELL_WORDS: ReadonlySet<string> = new Set(["source", ".", "exec", "then", "do", "else"]);
+
+/** The programs before which the next word is a program a text runs: shells and runtimes, by programOf. */
 const FILE_RUNNERS: ReadonlySet<string> = new Set([
   "sh",
   "bash",
   "zsh",
   "dash",
   "ksh",
-  "source",
-  ".",
-  "exec",
-  "then",
-  "do",
-  "else",
   "node",
   "python",
   "python3",
@@ -745,8 +804,18 @@ const SCRIPT_COMMAND_SEPARATORS = /[\n\r;&|(){}`]+/u;
 /** What separates the commands of a shell text. */
 const SHELL_COMMAND_SEPARATORS = /[\n\r;&|`]+/u;
 
-/** The file name of a word that is a path: `node_modules/.bin/pnpm` is `pnpm`. */
-const programOf = (word: string): string => word.slice(word.lastIndexOf("/") + 1);
+/** The file name of a word that is a path. */
+const fileNameOf = (word: string): string => word.slice(word.lastIndexOf("/") + 1);
+
+/**
+ * The program a word names: `node_modules/.bin/pnpm` is `pnpm`. With `folds`, `NPM` is `npm` too, as the shell finds it
+ * where the file system that holds the programs does not tell letter case apart.
+ */
+const programOf = (word: string, folds: boolean): string => (folds ? fileNameOf(word).toLowerCase() : fileNameOf(word));
+
+/** True when the word after `word` is a program the text runs. A shell reads its own words in their letter case alone. */
+const runsNext = (word: string, folds: boolean): boolean =>
+  SHELL_WORDS.has(fileNameOf(word)) || FILE_RUNNERS.has(programOf(word, folds));
 
 /**
  * The parts of a followed file's text that can run a root package script or an install, for namesIn: each command from
@@ -754,12 +823,12 @@ const programOf = (word: string): string => word.slice(word.lastIndexOf("/") + 1
  * its prefix (`npm:lint`). The rest of a file, its loops, comments and code, runs no script: `in` in `for f in *` or
  * `i` in `for (let i = 0; …)` is not `npm in` or `npm i` (CORE-1360).
  */
-export function scriptCommandsOf(text: string): string[] {
+export function scriptCommandsOf(text: string, folds = false): string[] {
   const commands: string[] = [];
   for (const command of text.split(SCRIPT_COMMAND_SEPARATORS)) {
     const words = command.split(WORD_SEPARATORS).filter((word) => word !== "");
     const start = words.findIndex((word, at) => {
-      const program = programOf(word);
+      const program = programOf(word, folds);
       if (program === "node") return words[at + 1] === "--run";
       if (program === "deno") return words[at + 1] === "task";
       return SCRIPT_RUNNERS.has(program);
@@ -775,14 +844,14 @@ export function scriptCommandsOf(text: string): string[] {
  * (`./tools/local.sh`), and a word with a `/` or a `.` that a FILE_RUNNERS word starts, past its flags
  * (`sh -e tools/local.sh`, `node gen.js`). A flag is never one.
  */
-function runWordsOf(text: string): Set<string> {
+function runWordsOf(text: string, folds: boolean): Set<string> {
   const runs = new Set<string>();
   for (const command of text.split(SHELL_COMMAND_SEPARATORS)) {
     const words = command.split(WORD_SEPARATORS).filter((word) => word !== "");
     let before: string | undefined;
     for (const [at, word] of words.entries()) {
       if (word.startsWith("-")) continue;
-      if (at === 0 ? word.includes("/") : before !== undefined && FILE_RUNNERS.has(programOf(before)))
+      if (at === 0 ? word.includes("/") : before !== undefined && runsNext(before, folds))
         if (/[/.]/u.test(word)) runs.add(word);
       before = word;
     }
@@ -799,8 +868,10 @@ function runWordsOf(text: string): Set<string> {
  * own text names, and so on, to any depth (CORE-1360). A followed file's commands that start with a package manager
  * name root scripts and installs as the setup command's words do (scriptCommandsOf): `npm ci` in `setup.sh` is an
  * install, and those commands are among `commands`, which the run watches; its other words name none. A program a text
- * runs that the base does not hold is named too (runWordsOf), so a turn cannot add it. A word is split as a script's
- * name is (WORD_SEPARATORS), with
+ * runs that the base does not hold is named too (runWordsOf), so a turn cannot add it. A file is named, read and
+ * followed by the base's own name of it (SetupBase.nameOf), whatever a word calls it. With `programsFold`, a package
+ * manager, a shell or a runtime counts in any letter case: the file system that holds the programs does not tell letter
+ * case apart. A word is split as a script's name is (WORD_SEPARATORS), with
  * each leading `./` dropped, and is taken from the root, and, for a text in a directory below it, from that directory
  * too: an install runs a package's scripts there, and a script names a file beside it. A word that cannot be a gate file
  * pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an empty, `.` or `..` part from the root
@@ -810,13 +881,15 @@ function runWordsOf(text: string): Set<string> {
  * named, not followed, as is one git cannot read whole. Sorted, with no duplicate. A path a script computes is not named
  * (docs/LIMITS.md).
  */
-export function setupReach(setup: string, manifest: string | null, base: SetupBase): SetupReach {
+export function setupReach(setup: string, manifest: string | null, base: SetupBase, programsFold = false): SetupReach {
   const named = new Set<string>();
   const followed = new Set<string>();
   const table = scriptsOf(manifest) ?? {};
   // The texts whose words can name a root package script or an install: the setup command's, and each followed file's
   // commands that start with a package manager.
   const commands = [setup];
+  /** Each path by the name the base holds of the file it finds, which git compares and a second word can name otherwise. */
+  const nameOf = (path: string): string => base.nameOf?.(path) ?? path;
   // `dir` is the directory of the text's file, from which its words are taken as well as from the root; `cwd` the one
   // it runs in: the root, but for a package.json's install scripts, which an install runs in that package's directory.
   const queue: { text: string; dir: string; cwd: string }[] = [{ text: setup, dir: "", cwd: "" }];
@@ -829,7 +902,7 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
   function* wordsOf(texts: readonly { text: string; dir: string }[]): Generator<string> {
     for (const { text, dir } of texts) {
       for (const word of new Set(text.split(WORD_SEPARATORS))) {
-        for (const path of pathsOf(word, dir)) if (isFollowable(path)) yield path;
+        for (const path of pathsOf(word, dir).map(nameOf)) if (isFollowable(path)) yield path;
       }
     }
   }
@@ -851,7 +924,7 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
       for (const path of base.manifests) {
         if (path === "package.json") continue;
         const scripts = scriptsOf(base.read(path) ?? null) ?? {};
-        const dir = posix.dirname(path);
+        const dir = directoryOf(path);
         for (const name of INSTALL_LIFECYCLE) {
           const text = Object.hasOwn(scripts, name) ? scripts[name] : undefined;
           if (typeof text === "string") queue.push({ text, dir, cwd: dir });
@@ -865,10 +938,10 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
       const level = queue.splice(0);
       base.ahead?.(wordsOf(level), FOLLOWED_BYTES);
       for (const next of level) {
-        const runs = runWordsOf(next.text);
+        const runs = runWordsOf(next.text, programsFold);
         // Each word once: a second one in the same text names nothing the first did not.
         for (const word of new Set(next.text.split(WORD_SEPARATORS))) {
-          for (const path of pathsOf(word, next.dir)) {
+          for (const path of pathsOf(word, next.dir).map(nameOf)) {
             if (!isFollowable(path)) continue;
             const text = base.read(path);
             if (text === null) {
@@ -881,8 +954,8 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
             if (text === undefined || followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES) continue;
             if (text.includes("\0")) continue;
             followed.add(path);
-            commands.push(...scriptCommandsOf(text));
-            queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path), cwd: "" });
+            commands.push(...scriptCommandsOf(text, programsFold));
+            queue.push({ text, dir: directoryOf(path), cwd: "" });
           }
         }
       }
@@ -902,6 +975,9 @@ function wordPath(word: string): string | null {
   if (/[\\*?[\]{}]/u.test(path)) return null;
   return path;
 }
+
+/** The directory of the file at `path`, "" for the root. */
+const directoryOf = (path: string): string => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
 
 /** An empty, `.` or `..` part of a path. */
 const UNPLAIN_PART = /(?:^|\/)\.{0,2}(?:\/|$)/u;

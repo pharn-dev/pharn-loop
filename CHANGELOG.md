@@ -188,6 +188,19 @@ All notable changes to pharn-loop are recorded here. The format follows
   leaves running ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). A process that an agent turn, or a program
   of git's configuration, started there could write the code under test where no commit holds it while the gate ran, and
   the run ended green. `run`, `resume` and `answer` now refuse there and name what lets them start.
+- On macOS an agent turn could change a script that the setup command runs, and put a program in place of the gate's, when
+  the setup command or its script named a file in another letter case than git holds, or npm as `NPM`
+  ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): the run did not watch what that file runs, and ended green.
+  It now finds the file as the file system does, in another Unicode form too, and the stop is
+  `needs-person (gate-command-changed)`. A word of such a script that is a file's name in other letters, such as `license`
+  for `LICENSE` or `version` for `VERSION`, now names that file as well, where the file system does not tell letter case
+  apart: a turn that edits it stops for a person. Not covered yet: a root `package.json` that git holds as
+  `Package.json` ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)), and a file reached through a link to its
+  directory ([CORE-1632](https://linear.app/pharn-dev/issue/CORE-1632)).
+- On macOS an agent turn could add a gate file that the run did not see, by writing its name with a long s for an `s` or a
+  Kelvin sign for a `k`, such as `viteſt.config.ts` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)): macOS
+  opens it as `vitest.config.ts`. The default list, `gateFiles`, the files the setup command reaches and each
+  `package.json` that an install reads now count such a name. The run stops `needs-person (gate-command-changed)`.
 - A program in the `node_modules/.bin` of the checkout, or of a directory above it, which `npx` puts first on the
   `PATH`, no longer stands in for another one of a run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)),
   except where a gate command runs `npm run` ([limits](./docs/LIMITS.md#the-driver-today)). A

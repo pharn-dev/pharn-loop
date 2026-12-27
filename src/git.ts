@@ -645,8 +645,9 @@ export interface Git {
   /**
    * The paths, relative to the repository root, of the files in the work tree at `cwd` that git ignores and that match
    * one of `pathspecs`. A directory git ignores as a whole is not listed, nor are the files in it, so `node_modules/`
-   * is never read. None when `pathspecs` is empty. Each path as pathText gives it; give it to the file system through
-   * pathBytes.
+   * is never read. Nor are the files in a directory with no tracked file that a pathspec matches itself, as `:(top)` and
+   * `*` do: give one that only files match. None when `pathspecs` is empty. Each path as pathText gives it; give it to the
+   * file system through pathBytes.
    */
   ignoredPaths: (cwd: string, pathspecs: readonly string[]) => string[];
   /**
