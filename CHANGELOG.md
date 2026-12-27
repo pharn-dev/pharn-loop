@@ -12,7 +12,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
   needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
   setting: write `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command instead.
-- The run state is version 32 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
+- The run state is version 33 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
   [CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
@@ -24,7 +24,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383),
   [CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534),
   [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577),
-  [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): a run that an earlier version started cannot
+  [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619),
+  [CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): a run that an earlier version started cannot
   be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
@@ -246,6 +247,20 @@ All notable changes to pharn-loop are recorded here. The format follows
   what it holds and how to go on. `git fetch` and your own commits stop nothing, unless they bring a file exactly as the run
   changed it. **A turn that fetches a new commit and merges it or rebases onto it does stop the run**, since git cannot tell that
   commit from the turn's own ([measured](./measurements/ref-writers.md)).
+- A replace ref that a turn, a later setup command or a gate command adds, changes or removes now stops the run by name, as a git
+  setting does ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): `git replace origin/main HEAD` in a turn had a gate
+  command that checks only what changed pass over the change. **`git replace` and `git filter-repo` in a turn stop a run, and so
+  does a `git fetch` that brings a new replace ref.** The next `run` asks about one that a turn left, and about a branch, tag or
+  remote-tracking ref that a run left holding part of its change, until you put it back or `pharn-loop git-settings accept` takes
+  it as yours.
+- `run` refuses a base of which the repository stores another content under an id, in any copy, or shows other files by a
+  commit-graph, before it makes anything ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): a turn of an earlier run can
+  leave both, and the run paid its turns first and stopped at the end. The start takes about 0.1 s longer, 1 s with 80,000 files, and
+  more where git has not packed the objects ([measured](./measurements/run-start.md)).
+- The summary of a green run and `status` name each branch and tag that moved while the run went on, and count the other refs, in a line
+  that starts `moved refs:` ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). The line that starts `git directory:`
+  names the `.git` file of a linked worktree of yours that leads to another repository now, whose configuration any git you
+  start there would follow.
 - The next run no longer takes for yours a hook or a git setting that an earlier run's turn left
   ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `run` names it and refuses, before it makes anything, until you undo it
   or `pharn-loop git-settings accept` takes it as yours. After a run that was killed, or that stopped for such a change or for
