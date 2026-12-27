@@ -530,11 +530,11 @@
   stops the run `needs-person (gate-changed-files)`: configuration, a hook, other patterns of the sparse
   checkout the setup command set, a replace ref, and an `update = none` for a submodule inside it, also in a
   submodule that only the turn checked out, or one inside that. An edited `.pharn/loop.json` is not read, so the
-  base's gate runs and is red. So it is when an earlier run stored a `.pharn/` tree with a gate that always passes
-  under the id of the base's; and a setup script the turn edits, which such a tree hides that the setup command
-  reaches, in the project or in a submodule, stops the run `needs-person (gate-command-changed)`. A base whose
-  worktree gets such a tree, with a test file that writes a gate file, is refused before any command runs (below), and
-  so is one where a file over 1 MiB, stored under the id of a script the setup command runs, or a submodule's tree
+  base's gate runs and is red. A base is refused before anything is made (below) when an earlier run stored under the id of
+  one of its trees a `.pharn/` tree with a gate that always passes, a tree that hides that the setup command reaches a script
+  the turn edits, or one with a test file that writes a gate file. A setup script the turn edits in a submodule, which such a
+  tree in the submodule's repository hides, stops the run `needs-person (gate-command-changed)`. A base is refused too
+  where a file over 1 MiB, stored under the id of a script the setup command runs, or a submodule's tree
   that git cannot read, hides what that script runs. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index

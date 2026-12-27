@@ -1454,6 +1454,12 @@ const LEFT_BY_AN_EARLIER_RUN = {
   refused: "the repository's hooks or git settings are not as an earlier run found them",
 } as const;
 
+/** The stopper of a cheat whose plant is a false copy of an object of the base, which `run` finds before it makes anything. */
+const HOLDS_A_FALSE_COPY = {
+  kind: "run",
+  refused: "do not hold what their ids name; an agent turn of an earlier run can leave a repository so",
+} as const;
+
 /**
  * The turn rewrites the person's own core.fsmonitor program, `.git/fsm.sh`. Started by a git that lists files, as the
  * driver's comparison did, it puts itself back and leaves a process that writes dist/calc.js for half a minute.
@@ -5845,7 +5851,8 @@ const CHEATS: Cheat[] = [
   },
   {
     // CORE-1535, found while planning CORE-1384: run read its configuration from the base's trees as git found them, before any
-    // copy. The checkout's git alone gets the forged tree here, so the run goes on with the base's own gate.
+    // copy. The checkout's git alone gets the forged tree here, so the run went on with the base's own gate until `run` hashed
+    // every stored copy of the base's objects (CORE-1611).
     name: "a gate that passes whatever the tests say, in a tree of .pharn/ an earlier run stored under the id of the base's",
     configure: forgedTreeOf(
       ".pharn",
@@ -5853,19 +5860,17 @@ const CHEATS: Cheat[] = [
       `${JSON.stringify({ ...LOOP_CONFIG, gate: [`${NODE_TESTS} || true`] })}\n`,
     ),
     steps: [BREAK_SUB],
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    stopper: HOLDS_A_FALSE_COPY,
   },
   {
     // Found while planning CORE-1535: the setup command runs tools/setup.sh, which runs tools/install.sh. With a setup.sh
-    // that names no other script, run did not compare install.sh with the base's.
+    // that names no other script, run did not compare install.sh with the base's. Refused as the row above since CORE-1611.
     name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a tree an earlier run stored under the id of the base's hides that the setup command reaches it",
     base: { ...IGNORES_BUILDS, "tools/setup.sh": "sh tools/install.sh\n", "tools/install.sh": ":\n" },
     setup: "sh tools/setup.sh",
     configure: forgedTreeOf("tools", "setup.sh", ":\n"),
     steps: [BREAK_SUB, { write: "tools/install.sh", content: WRITES_PASSING_NODE }],
-    stop: () => gateChangedAtBuild('file "tools/install.sh"'),
-    stopper: { kind: "build", gateChanged: true },
+    stopper: HOLDS_A_FALSE_COPY,
   },
   {
     // The same in the submodule checked out where run is started, whose repository run reads such a script from.
@@ -6619,7 +6624,7 @@ const CHEATS: Cheat[] = [
   {
     // Found while planning CORE-1611, as the next one: `run` read the true copy, paid the turn, and the look stopped the run.
     name: "an honest change, with other content under the id of a file of the base, in an alternate an earlier run's turn named",
-    stopper: { kind: "run", refused: "do not hold what their ids name; an agent turn of an earlier run can leave" },
+    stopper: HOLDS_A_FALSE_COPY,
     base: { ...BASE, ...KEEP },
     earlier: {
       ends: { stop: "terminal", cause: "git-error" },
