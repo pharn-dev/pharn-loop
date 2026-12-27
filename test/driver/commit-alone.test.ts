@@ -24,6 +24,7 @@ import { answerRun, resumeRun, startRun } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import type { RunState, StepRecord } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
+import { stepMark } from "../../src/left-running.js";
 import {
   driverRepo,
   fixturePorts,
@@ -36,7 +37,7 @@ import { expectedHead } from "../support/expected-prompt.js";
 import { fakeLfsSettings, installFakeCrypt, lfsThatRuns, setGlobally } from "../support/fake-filters.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { oldTree } from "../support/forged-tree.js";
-import { letEndSoon, TAKES_ANOTHERS_MARK } from "../support/let-end.js";
+import { letEndSoon, takesMark } from "../support/let-end.js";
 import { type StubStep, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -515,8 +516,9 @@ test("a resume refuses while something runs that the step in flight may have lef
       gate: {
         run: async (request) => {
           if (request.setup !== true || request.timeoutMs === null) return gate.run(request);
-          // As above, but in a session of its own, with a mark as a step has one: the driver that gave it is gone.
-          const starts = `${TAKES_ANOTHERS_MARK}; perl -e 'use POSIX; exit if fork; setsid; exec "sleep", "60"'`;
+          // As above, but in a session of its own, with the mark its driver gives its steps. Not another driver's: a test of
+          // another file can play one that shows it (let-end.ts), and then the process is that one's, and not named.
+          const starts = `${takesMark(await stepMark())}; perl -e 'use POSIX; exit if fork; setsid; exec "sleep", "60"'`;
           const child = spawn("sh", ["-c", `${starts}; sleep 0.2`], { detached: true, stdio: "ignore" });
           request.onStart(child.pid ?? 0);
           await once(child, "exit");

@@ -54,7 +54,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    git directory and read once, here. Without either nothing is made and no agent starts, and the
    driver too refuses such a run before it writes its state. Where it executes, whether it is
    unattended and who accepted the host go into the run's state, `status` and the summary, and
-   nothing reads them again. `run` reads the configuration, `package.json` and what the setup command reaches from a
+   nothing reads them again. Before `run` starts a git that could start a program, it compares the repository's hooks and
+   git settings with what earlier runs kept of them, and refuses while one is not as before such a run, or nothing can say so,
+   until a person says that it is theirs (`pharn-loop git-settings accept`). `run` reads the configuration, `package.json` and what the setup command reaches from a
    copy of the base's commit and trees that git wrote from their content, not as the repository's objects show them,
    which a turn of an earlier run can have written, and refuses a base whose new worktree does not hold what that copy
    says. The driver records the base commit, creates a git worktree and a branch for the run,
@@ -239,7 +241,9 @@ interface, and a test checks the import boundary.
   worktree holds the only copy of a submodule commit its branch records.
 - **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`. The seal of the state, the
   digest of the bytes pharn-loop wrote last, is in `~/.local/state/pharn-loop/seals/` of the account's home, which an
-  agent's sandbox does not let it write: a state something else rewrote is refused, and nothing reads it.
+  agent's sandbox does not let it write: a state something else rewrote is refused, and nothing reads it. Beside it, from
+  the first agent turn on, a run keeps the hooks and git settings it found, for the next `run`; the file goes only once
+  nothing of the run runs and a whole comparison finds nothing, or a person took what they were shown. `clean` leaves it.
 - **The task text:** in the run's state. It is never committed. Nor are a person's answers to the
   run's questions, kept in the same state.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and

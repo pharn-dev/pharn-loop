@@ -510,6 +510,17 @@ export interface Ports {
     leaves: "nothing" | "hooks" | "all";
   }) => Promise<readonly { name: string; says: string }[]>;
   /**
+   * Keeps for the next `run`, outside the repository, what every worktree shares of the same hooks and settings, so that
+   * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent
+   * turn, writes the same again before each later step, and rejects when it cannot. `close` is called once the run has
+   * stopped, compares them, and removes what was kept when nothing differs and, as `mayStillRun` says, nothing of the run
+   * can change them later. It never rejects.
+   */
+  settingsLeft: {
+    open: (id: string) => Promise<void>;
+    close: (id: string, mayStillRun: boolean) => Promise<void>;
+  };
+  /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds
    * other files than the commit recorded for it, each by its path relative to the root with an id of the recorded commit
    * and what it holds: an edit or an untracked file not committed inside a checked-out submodule, a commit inside it

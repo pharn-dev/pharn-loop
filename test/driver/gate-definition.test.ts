@@ -907,15 +907,23 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
       "commands, changed since the run recorded them:\n" +
       '  git hook ".git/hooks/pre-commit": was not there; is a file of 1 byte, sha256 2d711642b726, mode 644\n' +
       '  git setting "core.hookspath": was "hooks" in ".git/config"; is "x\\u001b" in ".git/config"\n' +
-      "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes the " +
-      "rest as yours. The driver did not commit the turn's work\n";
+      "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is refused " +
+      "while any of that is still there outside this run's worktree, until pharn-loop git-settings accept takes it as yours. " +
+      "The driver did not commit the turn's work\n";
     expect(ran.stdout).toContain(says);
     expect((await runCli(["status", ran.state.id], repo)).stdout).toContain(says);
     expect(readFileSync(join(ran.state.root, "../setups"), "utf8")).toBe("ran\n");
-    // The next run takes them as they are.
+    // The next run names them and makes nothing, until the person says that they are theirs (CORE-1608).
+    const refused = await runCli(["run", TASK, "--agent-command", "true", ...GATE], repo);
+    expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(refused.stderr).toContain(
+      `\nsince run ${id} found them (some may be yours):\n  ${names[0]}: was not there; is a file of 1 byte`,
+    );
+    expect((await runCli(["git-settings", "accept"], repo)).code).toBe(EXIT_OK);
     const next = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), GATE);
     expect(next.state.stop).toMatchObject({ stop: "green" });
-  });
+    // Two whole runs and one that is refused.
+  }, 60_000);
 
   test("a setup command that installs the same hooks each round, as husky's does, and includes the same generated file, stops nothing", async () => {
     const repo = newRepo({ ".gitignore": `${TEST_COVERAGE}\n.husky/_\ngen/\n`, ".husky/pre-commit": "false\n" });
@@ -1114,6 +1122,8 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     ]);
     expect(committed.state.stop?.cause).toBe("gate-command-changed");
     expect(committed.stdout).not.toContain("not committed:");
+    // A second run starts once what the first one changed is undone (CORE-1608).
+    repo.git("config", "--unset", "alias.x");
     const gone = await run(repo, `${works} && git config alias.y status`, GATE);
     expect(gone.stdout).toContain("not committed: the work of the last turn");
     rmSync(gone.state.root, { recursive: true });

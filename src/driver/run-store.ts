@@ -362,7 +362,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
  * bytes reach the disk before the rename, so a crash never leaves the name on a file with no bytes. With `syncDir`, the
  * rename itself reaches the disk before this returns, so no later write, in another directory, can outlast it in a crash.
  */
-function replaceFile(path: string, text: string, syncDir: boolean): void {
+export function replaceFile(path: string, text: string, syncDir: boolean): void {
   const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     const fd = openSync(temp, "wx", FILE_MODE);

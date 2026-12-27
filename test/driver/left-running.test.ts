@@ -23,7 +23,7 @@ import {
   WRITES_COVERAGE,
   WRITES_FEATURE,
 } from "../support/driver-harness.js";
-import { letEndSoon } from "../support/let-end.js";
+import { leavesOne, letEndSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 
 test("a check that leaves a process which is not told from a person's stops the run before it makes the commit to deliver", async () => {
@@ -63,11 +63,8 @@ test("a check that leaves a process which is not told from a person's stops the 
   expect(repo.git("rev-parse", options.branch).trim()).toBe(state.steps.at(-1)?.commit);
 }, 60_000);
 
-/** An agent turn that makes the feature and leaves a process, without what shows whose it is, whose id is in `file`. */
-const leavesOne = (file: string): string =>
-  `${WRITES_FEATURE}; [ -e ${file} ] || (ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec 3<&-; ` +
-  `perl -e 'use POSIX; exit if fork; setsid; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "60"' ${file} > /dev/null 2>&1; ` +
-  `until [ -s ${file} ]; do sleep 0.02; done)`;
+/** An agent turn that makes the feature and leaves a process, whose id is in `file`. */
+const makesAndLeaves = (file: string): string => `${WRITES_FEATURE}; ${leavesOne(file)}`;
 
 test("a turn that leaves a process names it in the stop and in status, and a resume goes on from that turn once it has ended", async () => {
   const waits = letEndSoon();
@@ -78,7 +75,7 @@ test("a turn that leaves a process names it in the stop and in status, and a res
   onTestFinished(() => {
     if (existsSync(file) && isAlive(pid())) process.kill(pid(), "SIGKILL");
   });
-  const argv = ["run", "Make the feature", "--agent-command", leavesOne(file), "--gate", WRITES_COVERAGE];
+  const argv = ["run", "Make the feature", "--agent-command", makesAndLeaves(file), "--gate", WRITES_COVERAGE];
   const ran = await runCli(argv, repo);
   expect(ran.code, ran.stderr).toBe(EXIT_STOPPED);
   const id = printedRunId(ran.stdout);
@@ -129,7 +126,7 @@ test("a turn that changes a hook too stops for that and is not committed, with t
   const writes = `mkdir -p ${dirname(hook)}; printf '#!/bin/sh\\n' > ${hook}; chmod +x ${hook}`;
 
   // CORE-1577 holds the turn before its commit, and what it left is named beside that.
-  const both = await runs(`${leavesOne(file)}; ${writes}`);
+  const both = await runs(`${makesAndLeaves(file)}; ${writes}`);
   const stopped = readRunState(repo, printedRunId(both.stdout));
   expect(stopped.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
   expect(stopped.stop?.goesOn).toBeUndefined();
@@ -139,7 +136,7 @@ test("a turn that changes a hook too stops for that and is not committed, with t
   ends();
   rmSync(hook);
 
-  const left = await runs(leavesOne(file));
+  const left = await runs(makesAndLeaves(file));
   const id = printedRunId(left.stdout);
   expect(readRunState(repo, id).stop?.goesOn).toBe("gate");
   ends();
@@ -214,6 +211,8 @@ test("a resume that finds a turn cut off names what it left, by the mark of the 
   expect(resumed).toMatchObject({
     kind: "stopped",
     state: {
+      // The next `run` looks for it by the same mark.
+      stepMark: 9,
       stop: {
         cause: "interrupted-agent-turn",
         why: "it cannot tell",
