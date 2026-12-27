@@ -78,7 +78,8 @@ function projects() {
     bazel: /\bbazel(isk)?\b/m,
     "docker compose up": /docker[ -]compose[^\n]*\bup\b/m,
     "pg_ctl, redis-server or mongod": /pg_ctl|redis-server|mongod\b|daemonize/m,
-    "a server in the background (&)": /[^&]&\s*($|\n|[a-z])/m,
+    "a server for the tests": /start-server-and-test|(npm-run-all|run-p)\s[^\n]*(-r|--race)\s/m,
+    "a command in the background (&)": /[^&]&\s*($|\n|[a-z])/m,
   };
   const all = [...corpus("TypeScript", 3), ...corpus("JavaScript", 2)];
   const [inGate, inSetup] = [new Map(), new Map()];
@@ -160,9 +161,13 @@ async function starts(letEnd) {
         },
         output: () => {},
         onStart: () => {},
+        // git status can wait without end for the daemon it started.
+        timeoutMs: 60_000,
       });
       const took = ((performance.now() - from) / 1000).toFixed(1);
-      console.log(`${name}: ${took} s, exit ${ended.exitCode}, the result ${ended.left ? "does not count" : "counts"}`);
+      console.log(
+        `${name}: ${took} s, ${ended.timedOut ? "timed out" : `exit ${ended.exitCode}`}, the result ${ended.timedOut || ended.left ? "does not count" : "counts"}`,
+      );
       if (said !== "") console.log(`  ${said.trim()}`);
     } finally {
       const pid = existsSync(join(cwd, "left")) ? Number(readFileSync(join(cwd, "left"), "utf8")) : 0;

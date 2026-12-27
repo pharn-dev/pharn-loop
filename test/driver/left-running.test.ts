@@ -92,8 +92,8 @@ test("a setup command that leaves a process stops the run at entry, and status s
   const status = await runCli(["status", id], repo);
   expect(status.stdout).toContain(`still running when it stopped: ${pid()} (sleep 60, started `);
   expect(status.stdout).toContain(
-    "go on: end each of these that is not yours, then start the run again. If a command starts it each time, start it " +
-      "before the run, or have the command not start it or end it: docs/LIMITS.md names the switch of some build tools\n",
+    "go on: end each of these that is not yours, then start the run again. If a command starts it each time, turn it off, " +
+      "have the command end it, or start it before the run: docs/LIMITS.md names the switch of some build tools\n",
   );
 }, 60_000);
 
