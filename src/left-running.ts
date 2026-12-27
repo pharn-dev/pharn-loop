@@ -32,7 +32,8 @@ import { escapeControlCharacters } from "./text.js";
 // process says which marks another driver gives, and each driver takes one that no other gives.
 //
 // What a process chooses is never read from a list of them all: the name of its program and its arguments can hold what
-// ends a line. A line that is not as it should be, or a list that lacks what must be in it, fails the look.
+// ends a line. A line that is not as it should be, or a list that lacks what must be in it, fails the look. Where the
+// processes cannot be read from the start, no run starts (CORE-1617).
 
 /** A process of the machine, and what of the mark it has. */
 export interface Seen {
@@ -70,8 +71,8 @@ export interface Mark {
   readonly file: number;
   /** The other processes of the machine, or null when they cannot be read. */
   readonly members: () => Member[] | null;
-  /** The names of those that ran before the step, or at the last `forget`: null when they cannot be read. */
-  known: ReadonlySet<string> | null;
+  /** The names of those that ran before the step, or at the last `forget`. */
+  known: ReadonlySet<string>;
 }
 
 /** By their paths, as PS: one in a directory of the PATH could be a turn's. */
@@ -97,7 +98,10 @@ export interface Marking {
   mayHave: (value: number, mark: number) => boolean;
   /** The value of this driver's steps, or the first of them: the driver chose it, and reads it from no process. */
   value: number;
-  /** Why no process of the driver's gets what lasts, as in a sandbox that refuses it: null when each does. */
+  /**
+   * Why no run can start here: no process of the driver's gets what lasts, or the processes cannot be read, as in a sandbox
+   * that refuses either. Null when each gets it and they can.
+   */
   unmarked: string | null;
   /** This driver's process that shows its mark, by its id. */
   shows: number | undefined;
@@ -113,8 +117,6 @@ export interface Marking {
 let ready: Promise<Marking> | undefined;
 /** The names of all that ran when the driver last looked, or null when it did not see them. */
 let lastSeen: ReadonlySet<string> | null = null;
-/** True once a list held the driver itself, so that the processes can be read here. */
-let sees = false;
 /** The names of what was found to be another's, also once the driver that showed it has ended. */
 const excused = new Set<string>();
 
@@ -146,8 +148,6 @@ function look(marking: Marking): Seen[] | null {
   const whole = all !== null && showsStill(marking, all);
   if (whole) marking.showsAs ??= all.find(({ pid }) => pid === marking.shows)?.name;
   lastSeen = whole ? namesOf(all) : null;
-  // Also when its marked process was gone before the first look: that is no system that hides the processes.
-  sees ||= all?.some(({ pid }) => pid === process.pid) ?? false;
   return whole ? all : null;
 }
 
@@ -172,14 +172,14 @@ export async function stepMark(): Promise<number> {
 
 /**
  * The mark of a step that runs from now until `closeMark`. What ran when the driver last looked is not the step's, so a
- * process that started since the step before is looked for too. Where the processes cannot be read from the start, nothing
- * can be looked for here. Where the part that lasts cannot be given, only what is proven is the step's, and what is
- * new in the driver's own process group is not told. Throws when the processes could be read before and cannot be now.
+ * process that started since the step before is looked for too. Where the part that lasts cannot be given, only what is
+ * proven is the step's, and what is new in the driver's own process group is not told. Throws when the processes cannot be
+ * read: no step runs then.
  */
 export async function newMark(): Promise<Mark> {
   const marking = await markingOf();
   if (lastSeen === null) look(marking);
-  if (lastSeen === null && sees) throw new Error(UNREAD);
+  if (lastSeen === null) throw new Error(UNREAD);
   const file = unnamedFile();
   const { prefix, proven } = marking.step(file);
   const mark: Mark = {
@@ -187,8 +187,7 @@ export async function newMark(): Promise<Mark> {
     file,
     members: () => {
       const all = look(marking);
-      const known = mark.known ?? new Set();
-      return all && told(marking, all, known, proven(all.filter((one) => isNew(marking, one, known))));
+      return all && told(marking, all, mark.known, proven(all.filter((one) => isNew(marking, one, mark.known))));
     },
     known: lastSeen,
   };
@@ -197,8 +196,7 @@ export async function newMark(): Promise<Mark> {
 
 /** Counts what runs now as somebody else's: what the step left was looked for just before. Throws as newMark does. */
 export function forget(mark: Mark): void {
-  if (mark.known === null) return;
-  if (mark.members() === null) throw new Error(UNREAD);
+  if (mark.members() === null || lastSeen === null) throw new Error(UNREAD);
   mark.known = lastSeen;
 }
 
@@ -366,6 +364,8 @@ async function byNice(): Promise<Marking> {
   const user = process.getuid?.();
   // The same one for the life of the driver: the two name a process in another way, and an old one would look new.
   const read = listByPs() === null ? listByLsof : listByPs;
+  // Also when the list lacks the driver itself: it then shows nothing of what the driver starts.
+  const hidden = read === listByLsof && !listByLsof()?.some(({ pid }) => pid === process.pid);
   const marking: Marking = {
     step: (file) => ({
       prefix: [NICE, "-n", String(marking.value - own)],
@@ -386,7 +386,7 @@ async function byNice(): Promise<Marking> {
     alike: (one, other) => one === other,
     mayHave: (value, mark) => value >= mark,
     value: lowest,
-    unmarked: own < HIGHEST ? null : `it runs at nice ${own}, and no process can be nicer: start it at 19 or lower`,
+    unmarked: unmarkedAt(own, hidden),
     shows: undefined,
     commands: commandsByPs,
     jobs: launchdJobs,
@@ -422,6 +422,20 @@ async function byNice(): Promise<Marking> {
     closeSync(file);
   }
   return marking;
+}
+
+/**
+ * Why a driver whose own nice value is `own` cannot tell a step's processes on macOS, or null when nothing says so yet.
+ * `hidden`: neither ps nor lsof reads the processes, and then no look sees what any step left (CORE-1617).
+ */
+export function unmarkedAt(own: number, hidden: boolean): string | null {
+  if (hidden) {
+    return (
+      "neither ps nor lsof can read the processes of the machine, as in a sandbox that hides them: start it outside that " +
+      "one, or in one whose profile ends with (allow process-info-listpids)"
+    );
+  }
+  return own < HIGHEST ? null : `it runs at nice ${own}, and no process can be nicer: start it at 19 or lower`;
 }
 
 type Listed = Omit<Seen, "lasting" | "owned"> & { uid: number };
@@ -659,11 +673,10 @@ export interface Left {
 /**
  * Ends what the step of `mark` left running: each gets SIGTERM, and SIGKILL once GRACE_MS have passed since then, however
  * long a look takes. It sends no signal to any other process, and one it may not end keeps it from ending none of the
- * others. Null when nothing can be looked for here. Throws when what the step left does not end, or goes on starting others.
+ * others. Throws when the processes cannot be read, and when what the step left does not end or goes on starting others.
  */
-export async function endLeft(mark: Mark): Promise<Left | null> {
+export async function endLeft(mark: Mark): Promise<Left> {
   const { known } = mark;
-  if (known === null) return null;
   const ended = new Map<string, string>();
   /** When each of them got its SIGTERM, and Infinity once it got SIGKILL. */
   const told = new Map<string, number>();
@@ -749,8 +762,8 @@ export const cannotTell = (who: string, processes: readonly string[]): string =>
 /**
  * What keeps a run from going on that `step`, of a driver that is gone, may have left: each process that still runs, that
  * started at `since` or later and that can have the `mark` that driver gave. Its file is known no more, so none is proven
- * and none gets a signal. Null when there is none, or nothing can be looked for here from the start. Once the processes could
- * be read, a look that fails says nothing of what is gone, and keeps the run from going on too.
+ * and none gets a signal. Null when there is none. A look that fails says nothing of what is gone, and keeps the run
+ * from going on too.
  */
 export async function leftSince({
   since,
@@ -767,7 +780,6 @@ export async function leftSince({
   let left: Member[] = [];
   for (const from = performance.now(); ; await wait(100)) {
     const seen = look(marking);
-    if (seen === null && !sees) return null;
     if (seen === null) {
       const processes = described(left);
       const last = left.length === 0 ? "" : `. When it last looked these ran: ${fewOf(processes.map(asText))}`;
@@ -808,9 +820,6 @@ function startAt(ticks: number): number {
   return Date.now() - (up - ticks / 100) * 1000;
 }
 
-/** True once the driver said that it cannot look here. */
-let saidBlind = false;
-
 /**
  * Ends what the step of `mark` left running, and says so through `say`. Returns why the step's result does not count, or
  * null when it does: what the step left does not end or may not be ended, or something else started meanwhile that the
@@ -824,11 +833,6 @@ export async function endLeftOf(mark: Mark, who: string, say: (text: string) => 
   };
   try {
     const left = await endLeft(mark);
-    if (left === null) {
-      if (!saidBlind) line(`cannot look for what ${who} left running: the processes here cannot be read`);
-      saidBlind = true;
-      return null;
-    }
     if (left.ended.length > 0) line(`ended what ${who} left running: ${fewOf(left.ended)}`);
     if (left.still === undefined) return null;
     const why = [

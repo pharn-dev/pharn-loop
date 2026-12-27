@@ -310,8 +310,8 @@ interface, and a test checks the import boundary.
   the step's is ended. What may be the step's or a person's gets no signal: the run stops, by the stops there are, and the
   stop names each process. After an agent turn a resume goes on from the turn's commit once none of them runs. Each driver
   gives its steps a mark that no other driver gives, and says which on the command line of a process it keeps, so runs side
-  by side tell theirs apart. A driver that cannot mark its steps starts no run. What this does not see is in
-  [LIMITS](./docs/LIMITS.md#the-driver-today).
+  by side tell theirs apart. A driver that cannot mark its steps, or cannot read the machine's
+  processes, starts no run. What this does not see is in [LIMITS](./docs/LIMITS.md#the-driver-today).
 - Each entry and gate command, and the test command after the test turn, runs in the gate's sandbox
   (`src/gate/sandbox.ts`): `sandbox-exec` on macOS, bubblewrap on Linux. It cannot rename, remove
   or mount anything over a directory that holds a file git does not ignore, the root of the worktree

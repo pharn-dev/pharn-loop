@@ -141,6 +141,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   stop it there. No option allows one. On macOS a step now runs at a nice value 6 or more above the driver's, and above 0.
 - `run`, `resume` and `answer` refuse where the driver cannot mark its steps ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): on macOS at nice 20, or in a sandbox
   that refuses to make a process nicer, and on Linux with a limit on file locks below 2^41. Start it at nice 19 or lower.
+  They refuse too on macOS in a sandbox that hides the processes of the machine, where a run started before
+  ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)): start it outside that sandbox, or add
+  `(allow process-info-listpids)` at the end of its profile.
 - A project whose lcov report is larger than 64 MB can no longer be run
   ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops `terminal (check-error)`, before any agent
   turn when the base's own report is that large, and names the size. Such a report was read before when the memory was
@@ -176,6 +179,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- In a sandbox on macOS that hides the processes of the machine, `run` no longer goes on without a look at what a step
+  leaves running ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). A process that an agent turn, or a program
+  of git's configuration, started there could write the code under test where no commit holds it while the gate ran, and
+  the run ended green. `run`, `resume` and `answer` now refuse there and name what lets them start.
 - What a step leaves running is ended wherever it moved to, or stops the run ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A process that an agent turn, a filter
   at the driver's commit of a turn, the setup command, a gate command or a program of git's configuration at the start of
   `run` started in a process group or session of its own outlived the step. It could wait for a gate command to make
@@ -282,9 +289,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   `<worktree>.left-<n>`, and `clean` names it. The start takes 0.6 s longer for 300 files and 3.2 s for 12,000
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/run-start.md)). Not covered
   ([limits](./docs/LIMITS.md)): a process that a first start named and
-  refused and that still runs at the second; and, inside
-  another sandbox on macOS that hides the machine's processes, any of them: `run` then says that it cannot look, and
-  goes on ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)).
+  refused and that still runs at the second.
 - A record of another worktree that cannot be read, such as one on a disk this user cannot reach, no longer stops a run
   `terminal (git-error)` at the first round after an agent turn
   ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). `clean` still

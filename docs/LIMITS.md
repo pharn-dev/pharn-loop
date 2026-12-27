@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -656,9 +656,6 @@
     step. Whether it stays so is to be decided
     ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing there shows all of them at one moment, as `ps` does on macOS, where such a chain stops
     the run. A namespace of process ids around each step would close it.
-  - **The same code, where another sandbox on macOS hides the processes of the machine from `run`.** `run` then
-    says that it cannot look for what git left running, and goes on
-    ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -2124,11 +2121,11 @@
       Spotlight's, and what a step of another pharn-loop started.
     - keeps the first gits in your process group: in one of their own Ctrl-C would not reach a fetch, and `ssh` could
       not ask for a passphrase on the terminal.
-    - says that it cannot look, and goes on, where the processes cannot be read: in a sandbox on macOS that hides them
-      (known gap above). By reasoning alone, where `lsof` is missing or takes over 10 s, as beside a network mount that
-      does not answer, it refuses beside what it finds, since nothing shows whose it is. Once it could read them, a look that
-      cannot refuses to start. In a sandbox that only refuses to start `ps`, as Seatbelt does with a profile that allows
-      everything, it looks as anywhere else, but does not see the chain above.
+    - does not start where the processes cannot be read (item on what a step leaves running, below). By reasoning alone,
+      where `ps` starts and `lsof` is missing or takes over 10 s, as beside a network mount that does not answer, it refuses
+      beside what it finds, since nothing shows whose it is. Once it could read them, a look that cannot refuses to start. In
+      a sandbox that only refuses to start `ps`, as Seatbelt does with a profile that allows everything, it looks as anywhere
+      else, but does not see the chain above.
     - copies the base again from its objects' content, and refuses to start when the configuration or the
       `package.json` it read is not what that copy holds: such a program can also change the first copy, a file of the
       system's temporary directory. What the setup command reaches is read again from the new copy. `run`
@@ -2622,7 +2619,12 @@
     process with that id to be the driver's child, in its process group, with the start, the command line and the value it had.
   - **A run does not start where its steps cannot be marked**, and says why before any model is paid: at nice 20 on macOS,
     where no process can be nicer (at 19 and below it starts), in a sandbox that refuses to make a process nicer, and on
-    Linux where the limit on file locks is below 2^41 already or `/bin/sh` cannot set it. `resume` and `answer` refuse the same way.
+    Linux where the limit on file locks is below 2^41 already or `/bin/sh` cannot set it. Nor does it start where the
+    processes cannot be read: in a sandbox on macOS whose profile denies `process-info*`, as those of a few public tools do
+    ([measured](../measurements/left-running.md#in-a-sandbox-on-macos),
+    [CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). Start it outside that sandbox, or put
+    `(allow process-info-listpids)` at the end of the profile: the look then sees what is in that sandbox, which is all a
+    step can start. `resume` and `answer` refuse the same way.
   - On macOS a step runs at a nice value at least 6 above the driver's and above 0, or at 20, so it gets less of a processor that other
     work wants too. On Linux its limit on file locks is a number over 2^40, and the kernel does not enforce that limit: with
     a limit of one, three locks are taken on Ubuntu 26.04.
@@ -2641,9 +2643,8 @@
     look sees none of the chain. It would take a namespace of process ids around each step.
   - Not covered: a process that a service outside the run starts for a step, such as launchd, `systemd --user`, cron, a
     container daemon or a tmux server that ran before, since it is no process of the step's (`--sandbox`,
-    [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); root, also through a `sudo` with no password, as on GitHub-hosted
-    runners, which can take the mark off; and a sandbox on macOS that hides the machine's processes (known gap above): the
-    output then says once that it cannot look, and the run goes on.
+    [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); and root, also through a `sudo` with no password, as on
+    GitHub-hosted runners, which can take the mark off.
   - Tested on macOS 27 and on Ubuntu 26.04 only. By reasoning alone: another Linux, a container, also one whose process 1 is
     in the driver's process group, a Linux desktop, where `systemd --user` takes in a process whose parent ended, and root.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your

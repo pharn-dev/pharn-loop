@@ -8,6 +8,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
+import type { RunState } from "../../src/driver/state.js";
 import {
   BIN,
   driverRepo,
@@ -18,6 +19,7 @@ import {
   TEST_COVERAGE,
   WRITES_COVERAGE,
   WRITES_FEATURE,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 import { endsSoon } from "../support/let-end.js";
@@ -243,17 +245,52 @@ test("a program that asks on the terminal while git fetches gets an answer there
   expect(await said).toContain("stop: green");
 });
 
+/** Another sandbox on macOS that hides the processes of the machine from `ps` and `lsof`. */
+const HIDES = "(version 1)(allow default)(deny process-info*)(allow process-info* (target same-sandbox))";
+
 test.runIf(process.platform === "darwin")(
-  "run starts inside a sandbox that hides the processes, with gateSandbox off, says that it could not look, and sends no signal",
+  "run does not start inside a sandbox that hides the processes, and says what lets it",
+  async () => {
+    const repo = smudging(":", { gateSandbox: false });
+    const ran = await runBinary(ARGV, repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", HIDES]);
+    expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(ran.stderr).toContain("(allow process-info-listpids)");
+  },
+);
+
+test.runIf(process.platform === "darwin")(
+  "resume of a run whose driver was killed is refused inside a sandbox that hides the processes, and changes nothing",
+  async () => {
+    const repo = smudging(":", { gateSandbox: false });
+    // By the binary, whose process has ended: with no ps, resume cannot tell another process with the driver's id from it.
+    const ran = await runBinary(ARGV, repo);
+    expect(ran.code, ran.stderr).toBe(EXIT_OK);
+    const id = printedRunId(ran.stdout);
+    writeRunState(repo, {
+      ...readRunState(repo, id),
+      ...{ phase: "build", iteration: 1, stop: null, squash: null, inFlight: null },
+    } as RunState);
+    const before = readRunState(repo, id);
+    const refused = await runBinary(["resume", id], repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", HIDES]);
+    expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(refused.stderr).toContain(
+      `cannot resume run ${id}: what a step leaves running could not be told from your own processes here: neither ps nor lsof `,
+    );
+    expect(readRunState(repo, id)).toEqual(before);
+  },
+);
+
+test.runIf(process.platform === "darwin")(
+  "run starts inside such a sandbox whose profile lets it list the ids of the processes, and ends what git left there",
   async () => {
     const repo = smudging(":", { gateSandbox: false });
     const jobs = jobsBeside(repo);
     repo.git("config", "filter.x.smudge", `cat; ${startsJob(jobs.left)}`);
-    const profile = "(version 1)(allow default)(deny process-info*)(allow process-info* (target same-sandbox))";
+    const profile = `${HIDES}(allow process-info-listpids)`;
     const ran = await runBinary(ARGV, repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", profile]);
     expect(ran.code, ran.stderr).toBe(EXIT_OK);
-    expect(ran.stderr).toContain("cannot look for what git left running: the processes here cannot be read; ");
-    expect(jobs.alive().left).toEqual([true]);
+    expect(ran.stderr).toContain("ended what git left running: ");
+    expect(jobs.alive().left).toEqual([false]);
   },
 );
 

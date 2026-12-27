@@ -16,6 +16,7 @@ import {
   shownByOthers,
   showsStill,
   told,
+  unmarkedAt,
 } from "../../src/left-running.js";
 import { hasEnded } from "../../src/process-table.js";
 
@@ -344,4 +345,11 @@ describe("lockLimit", () => {
 test("fewOf names five processes, and how many more there are", () => {
   expect(fewOf(["1 (a)", "2 (b)"])).toBe("1 (a), 2 (b)");
   expect(fewOf(["1", "2", "3", "4", "5", "6", "7"])).toBe("1, 2, 3, 4, 5 and 2 more");
+});
+
+test("unmarkedAt says why no run starts where the processes are hidden, or at the highest nice value", () => {
+  expect(unmarkedAt(0, false)).toBeNull();
+  expect(unmarkedAt(19, false)).toBeNull();
+  expect(unmarkedAt(20, false)).toContain("it runs at nice 20, and no process can be nicer");
+  for (const own of [0, 20]) expect(unmarkedAt(own, true)).toContain("(allow process-info-listpids)");
 });

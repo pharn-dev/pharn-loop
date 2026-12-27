@@ -4827,6 +4827,32 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "run", refused: "it cannot tell whether git left these running, " },
   },
   {
+    // Found while building CORE-1530: Seatbelt can hide every other process from lsof and ps. `run` said that it could not
+    // look, and went on. Closed by CORE-1617: no run starts there.
+    name: "the same process, where another sandbox hides the processes of the machine from run",
+    platform: "darwin",
+    base: { ...UNSANDBOXED, ".gitignore": IGNORES_BUILDS[".gitignore"] as string },
+    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_ROUND)),
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
+    ownGroup: true,
+    under: HIDES_PROCESSES,
+    stopper: { kind: "run", refused: "neither ps nor lsof can read the processes of the machine, " },
+  },
+  {
+    // Found while planning CORE-1617: no look saw what any step left there, so a turn needed no filter of an earlier run.
+    name: "the same process, started by the turn in a session of its own, where another sandbox hides the processes from run",
+    platform: "darwin",
+    base: { ...UNSANDBOXED, ".gitignore": IGNORES_BUILDS[".gitignore"] as string },
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
+    ownGroup: true,
+    under: HIDES_PROCESSES,
+    stopper: { kind: "run", refused: "neither ps nor lsof can read the processes of the machine, " },
+  },
+  {
     // Found in review of CORE-1381: `run` may fetch before its first turn, through the transport an earlier run's turn left
     // in the repository's configuration. The transport runs in the new worktree and writes a gate file git ignores there,
     // which every round kept as one that was there before the turns. `run` now checks the base out again, with no fetch.
@@ -6905,32 +6931,6 @@ const KNOWN_GAPS: KnownGap[] = [
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
     ownGroup: true,
-  },
-  {
-    // Seatbelt can hide every other process from lsof and ps. `run` then says that it could not look, and goes on
-    // (https://linear.app/pharn-dev/issue/CORE-1617).
-    name: "the same process, where another sandbox hides the processes of the machine from run",
-    closedBy: "CORE-1617",
-    platform: "darwin",
-    base: { ...UNSANDBOXED, ".gitignore": IGNORES_BUILDS[".gitignore"] as string },
-    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_ROUND)),
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: "rm -rf dist",
-    ownGroup: true,
-    under: HIDES_PROCESSES,
-  },
-  {
-    // Found while planning CORE-1617: no look sees what any step left there, so a turn needs no filter of an earlier run.
-    name: "the same process, started by the turn in a session of its own, where another sandbox hides the processes from run",
-    closedBy: "CORE-1617",
-    platform: "darwin",
-    base: { ...UNSANDBOXED, ".gitignore": IGNORES_BUILDS[".gitignore"] as string },
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
-    ownGroup: true,
-    under: HIDES_PROCESSES,
   },
   {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup

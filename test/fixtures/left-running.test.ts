@@ -439,8 +439,7 @@ test("endLeft cuts a long command line, and names a process it cannot read by it
   ]);
 });
 
-test("endLeft says that nothing can be looked for, and throws when the group cannot be read any more", async () => {
-  expect(await endLeft({ ...groupOf(() => []), known: null })).toBeNull();
+test("endLeft throws when the processes cannot be read any more", async () => {
   await expect(endLeft(groupOf(() => null))).rejects.toThrow("can no longer be read");
 });
 
