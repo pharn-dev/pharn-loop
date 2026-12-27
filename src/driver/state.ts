@@ -725,11 +725,11 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
-  if (state.gitSettings !== null) settings(state.gitSettings, "gitSettings");
+  if (state.gitSettings !== null) checkSettings(state.gitSettings, "gitSettings");
   if (state.submoduleSettings !== null) {
     const round = record(state.submoduleSettings, "submoduleSettings");
     count(round.iteration, "submoduleSettings.iteration", 1);
-    settings(round.settings, "submoduleSettings.settings");
+    checkSettings(round.settings, "submoduleSettings.settings");
   }
   if (state.gitSettingChanges !== null) {
     if (!Array.isArray(state.gitSettingChanges)) throw new StateError("gitSettingChanges is not a list");
@@ -990,7 +990,7 @@ function stepRecord(value: unknown, name: string): void {
 }
 
 /** Checks `value`, what the `gitSettings` port gave. */
-function settings(value: unknown, field: string): void {
+export function checkSettings(value: unknown, field: string): void {
   for (const [name, entry] of Object.entries(record(value, field))) {
     const { hash, shows, passes, goes } = record(entry, `${field}[${JSON.stringify(name)}]`);
     const known =

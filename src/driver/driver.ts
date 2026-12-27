@@ -515,8 +515,8 @@ export async function settingsRefusal(
     if (changes.length > named.length) named.push(`${changes.length - named.length} more`);
     return (
       `the repository's hooks or git settings changed since the run recorded them: ${named.join("; ")}. They decide what ` +
-      "git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which takes " +
-      `them as they are; pharn-loop clean ${state.id} removes this one`
+      "git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which asks " +
+      `first about what a turn changed; pharn-loop clean ${state.id} removes this one`
     );
   } catch (error) {
     return `the repository's git settings cannot be read: ${message(error).trim()}`;
@@ -627,10 +627,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
   /** The commit the look read, once the last check passed: what the run delivers. */
   let seen: string | null = null;
   let othersFiles = setAside;
+  /**
+   * Whether the last step changed the repository's hooks or git settings, or null when that is not known or something of it
+   * may still run. True until a step of this driver was compared, so that they are compared once more.
+   */
+  let settingsChanged: boolean | null = true;
   const redFiles: RedFiles = {
     outputTail: (seq, maxBytes) => ports.store.outputTail(initial.id, seq, maxBytes),
     fixes: (seq, maxBytes) => ports.store.fixes(initial.id, seq, maxBytes),
   };
+  if (state.gitSettings !== null) await ports.settingsLeft.open(state.id);
   while (state.stop === null) {
     const step = currentStep(state);
     // Before the run's first agent turn, what the work tree holds that git ignores is recorded: from then on a gate file
@@ -658,6 +664,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
               replacedBeforeTurns: replaced,
               ...submodules,
             };
+      if (state.stop === null) await ports.settingsLeft.open(state.id);
       ports.store.write(state);
       if (state.stop !== null) break;
     }
@@ -1041,6 +1048,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const look =
       beside.stop?.stop === "green" && workTree !== null ? await deliverable(ports, state, step, workTree) : null;
     if (look !== null && "commit" in look) seen = look.commit;
+    // The commit of a turn runs the filters that were there, and one that failed was not compared after them.
+    settingsChanged =
+      left !== null || settingChanges === "unreadable" ? null : settingChanges.length > 0 || notCommitted !== null;
     // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
     const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
     const ended = look !== null && "stop" in look ? stopRun(state, "git-error", look.stop, look.why) : beside;
@@ -1057,6 +1067,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // otherwise leave a mark newer than that file, and the next resume would remove it.
     if (!othersFiles) ports.markIdle({ root: state.root });
   }
+  if (state.gitSettings !== null) await ports.settingsLeft.close(state.id, settingsChanged);
   const done = state.stop?.stop === "green" ? squashTo(seen, state, ports) : state;
   if (!othersFiles) ports.markIdle({ root: state.root });
   return done;

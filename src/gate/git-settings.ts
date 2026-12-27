@@ -193,7 +193,15 @@ export interface ReadingOptions {
   keep?: readonly string[];
   /** The record that this reading is held against: each worktree it names counts still, whatever became of git's record. */
   before?: Readonly<Record<string, GitSetting>>;
+  /**
+   * True for what every worktree of the repository shares, and nothing that is one worktree's own: what one run read is
+   * held against what the next one finds (src/left-settings.ts). `cwd` is then the git common directory.
+   */
+  shared?: boolean;
 }
+
+/** The work tree of a shared reading: nothing can be there, so a relative path in a setting leads nowhere. */
+const NO_WORKTREE = "/dev/null/worktree";
 
 /** What the name of a linked worktree starts with in the record. That one comes or goes stops no run by itself. */
 const WORKTREE = "git worktree ";
@@ -205,6 +213,9 @@ const READING_LIMIT_MS = 2 * 60_000;
  * What a git started in the work tree at `cwd` with `env` reads of the repository and no commit holds, each by a name for
  * people: each hook, each setting but the harmless ones, and each file where a turn can write that a setting or a variable
  * names. That is in the repository's git directory and in each of its work trees. Rejects when git cannot say.
+ *
+ * What a shared reading gave is kept from one pharn-loop to the next: a change of a name, or of what a hash is of, needs a
+ * new KEPT_VERSION (src/left-settings.ts).
  */
 export async function gitSettings(
   cwd: string,
@@ -228,13 +239,15 @@ async function readSettings(
   inTime: InTime,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  { record = false, of = "repository", keep = [], before = {} }: ReadingOptions,
+  { record = false, of = "repository", keep = [], before = {}, shared: isShared = false }: ReadingOptions,
 ): Promise<Record<string, GitSetting>> {
   const asked = ["--git-common-dir", "--absolute-git-dir"];
   const answers = (await git(["rev-parse", "--path-format=absolute", ...asked])).toString("latin1").split("\n");
   const [common = "", own = ""] = answers;
   if (answers.length !== 3) throw new Error("the path of the git directory has a line break");
-  const root = latin(cwd);
+  // git gives the origin of a setting relative to where it runs.
+  const here = latin(cwd);
+  const root = isShared ? NO_WORKTREE : here;
   const home = latin(env.HOME ?? "");
   const main = dirname(common);
   // Each worktree of the repository: `run` can be started from a linked one, which is a person's as the main one is. A turn
@@ -413,7 +426,7 @@ async function readSettings(
     if (read.has(id) || contentOf(path).kind !== "file") return;
     read.add(id);
     // One that git cannot parse names nothing that runs.
-    const settings = await settingsOf(git, root, "--file", text(path)).catch(() => []);
+    const settings = await settingsOf(git, here, "--file", text(path)).catch(() => []);
     for (const setting of settings) await take({ ...setting, file: path }, null);
   };
   /** Adds the settings of the file at `path`, and of those it includes, whatever their condition says. */
@@ -429,7 +442,7 @@ async function readSettings(
     if (kind === "absent") return;
     let settings: Setting[] = [];
     try {
-      if (kind === "file") settings = await settingsOf(git, root, "--file", text(path));
+      if (kind === "file") settings = await settingsOf(git, here, "--file", text(path));
       else add("file", named(path), { what, shows, goes });
     } catch {
       // git cannot parse it: it counts as a whole.
@@ -483,7 +496,7 @@ async function readSettings(
     await readGitDirectory(common);
     await readFile(`${own}/config.worktree`, null);
     // A person's own configuration counts by what it names where a turn can write, unless it is there itself.
-    for (const setting of await settingsOf(git, root)) {
+    for (const setting of await settingsOf(git, here)) {
       if (setting.file !== null && inReach(setting.file)) await readFile(setting.file, null);
       else await take(setting, null);
     }

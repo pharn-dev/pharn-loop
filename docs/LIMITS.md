@@ -661,10 +661,9 @@
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
     closes it.
-  - **Code that a hook or a program an earlier run's turn left in the repository writes where git ignores it, when the
-    setup or a gate command runs git.** `.git/hooks` and `.git/config` outlive the run, `pharn-loop clean` does not touch them, and the next run finds there what it
-    takes for yours ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). After a run of an agent you do not
-    trust, read `.git/config`, the files it includes, `.git/hooks` and the directory `core.hooksPath` names before you start another.
+  - **Code that a hook or a program writes the same way, when a turn of another run set it while this run was at its
+    entry.** This run has no record yet, and takes it for yours ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). The other run
+    stops and names it: do not trust a green of this one then.
   - **Code that a file of the commit writes the same way when a hook you installed runs it.** Your hook runs
     `tools/hook.sh`, as husky's runs `.husky/pre-commit`; a turn changes that file, and a `git fetch` in the setup
     command runs the hook. The hook itself did not change, so it does not stop the run (below), and its text does
@@ -1572,8 +1571,28 @@
       names the worktree. `pharn-loop clean` keeps such a run, and `pharn-loop clean <id>` removes it with that work, and says
       so: copy the work out first, or commit it there. After a setup or a
       gate command the branch holds the turn's work. Look at each change. Undo what you do not
-      want, with `git config --unset <name>` or by removing the hook, and start a new run: what is still there then is
-      taken for yours. Where `answer` or `resume` refused, undo the change and call it again, and the same run goes on.
+      want, with `git config --unset <name>` or by removing the hook, and start a new run. It is refused while any of that is
+      still there, until you say that it is yours (next item). Where `answer` or `resume` refused, undo the change and call it again, and the same run goes on.
+    - **The next run asks** ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `.git/hooks` and `.git/config` outlive a run,
+      and `pharn-loop clean` does not touch them. So a run also keeps what it found there before its first agent turn, in
+      `<id>.git-settings.json` beside its seal, and removes that file at its end when it changed nothing. Otherwise the next
+      `run` names what is not as it was before that turn, and refuses before it makes anything or starts a program from
+      there. What you undo needs no more. `pharn-loop git-settings accept` takes the rest as yours, and names it.
+      - What a run changed counts while it is not **as before** the run: a hook that a turn wrote and that changes itself
+        once your own git starts it is still named.
+      - After a run that could not compare at its end, since Ctrl-C, a kill or a crash ended it, a comparison failed or
+        something it started still runs, **every** change since it recorded them counts, yours too. Of ten ordinary things
+        a person does in the checkout, six then need one `git-settings accept`: `git push -u`, `git branch -D` of a branch
+        that tracks one, Git Town, a credential manager, `gh`'s default repository and husky's first install. After a run
+        that ended by itself none does, unless it is the setting that the run named.
+      - What counts is what every worktree of the repository shares: not a worktree's own `config.worktree`, and not a
+        hooks directory in a worktree, which a relative `core.hooksPath` names.
+      - Not covered: a second hook or setting that a program a turn left writes once your own git starts it, after the run
+        ended; the "yes" of an agent that types the command itself, which nothing tells from yours; what runs as your user in
+        no sandbox, which can remove the file as it can the seal, though while the run goes on its driver writes the file
+        again; a repository moved after the run, whose files are kept under its old place; and what a run of an older
+        pharn-loop left, which kept no such file. After one, read `.git/config`, the files it includes, `.git/hooks` and the
+        directory `core.hooksPath` names yourself.
     - **What an honest turn does that stops a run** ([measured](../measurements/git-settings-writers.md) on 70 ordinary commands,
       of which 41 stop one): the first install of husky, lefthook, pre-commit or Git LFS in the repository, the first
       `git-crypt init` or `unlock` and `nbstripout --install`; an edit of a committed hook that `core.hooksPath` names
@@ -1594,8 +1613,8 @@
       name with a hyphen; and what git-lfs writes by itself, `lfs.repositoryformatversion` and `lfs.<url>.access`. A setting
       that a later git adds counts until it is on that list. A `GIT_SSH_COMMAND` or another variable that is not set where you
       call `resume` stops nothing either: what the file it named holds is compared where it is set.
-    - Not covered: what an earlier run's turn left there, and a file of the commit that a hook or a setting names (known
-      gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
+    - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
+      setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
       that only a shell resolves (known gap above); the refs (known gap above), replace refs among them; `.git/shallow`,
       `info/exclude` (known gap above) and `info/sparse-checkout`; another worktree's `config.worktree`, and the
       hooks a relative `core.hooksPath` finds in another worktree than the run's; a submodule's git directory in your own
@@ -2073,9 +2092,10 @@
     `GIT_NO_LAZY_FETCH` in its place. Not covered: the git that
     the setup and gate commands start, which fetches as the repository's configuration says, but starts
     no program a turn named there for it (above).
-  - **A program an earlier run's turn left in the repository's configuration still runs, as your user, at the
-    start of the next `run`**, which reads the base and makes its worktree with that configuration and a git
-    that may fetch, as a partial clone needs. What it did there does not reach the gate
+  - **A program that the repository's configuration names runs, as your user, at the start of `run`**, which reads the
+    base and makes its worktree with that configuration and a git that may fetch, as a partial clone needs. One that an
+    earlier run's turn left is named and refused first (hooks and git settings, above), but not one you accepted, or one
+    a run that goes on left meanwhile. What it did there does not reach the gate
     ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). Once the worktree is made, `run`:
     - ends what those gits left running, in whatever process group or session, and names each by its id, its command and
       its start, as after every step (item on what a step leaves running, below). It sends a signal to a process only when it can show that one of these gits started it. Each of them
@@ -2135,8 +2155,9 @@
       ([measured](../measurements/run-start.md)).
 
     Not covered: a process that a git of another command left, or one that a service started for git; a process that
-    took the mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. After a
-    run of an agent you do not trust, read `.git/config`, the files it includes, `.git/hooks` and the directory `core.hooksPath` names before you start another.
+    took the mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. `run`
+    names what a turn of an earlier run changed in the hooks and settings (above). After a run of an agent you do not trust, read
+    the rest of the git directory yourself.
 
     By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux the
     chain above, which a listing of `/proc` can miss, since it shows each process at another moment and nothing
@@ -2701,7 +2722,9 @@
   `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json` of your account's home, which the
   system names, not `HOME` ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). `resume`,
   `answer`, `clean` and `status` refuse a state whose seal is missing or does not match, and change
-  nothing; `run` refuses to start where it cannot make that directory. That holds in CI and in a
+  nothing; `run` refuses to start where it cannot make that directory. Beside it a run keeps
+  `<id>.git-settings.json`, the hooks and git settings it found, while they are not as it found them (above): `clean`
+  leaves that file and says so. That holds in CI and in a
   container too: a user given by a numeric id alone, with no entry in the system's account database,
   has no home the system names, so it cannot start a run, whatever `HOME` says; nor can a user whose
   home it cannot write. Give the user an entry with a home it can write. `clean <id>`
@@ -2787,7 +2810,9 @@
   of a `pharn-loop-left-*` directory (above), then `git worktree remove --force <root>`,
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`
-  and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one.
+  and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one. What it
+  changed of the hooks and git settings, in `<id>.git-settings.json` beside the seal, is for `run` and
+  `pharn-loop git-settings accept`: leave it.
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that
   shell, such as Claude Code's or Codex's `workspace-write`, can refuse the run's writes under the
   git directory and in the state directory, its seals' directory included, or the network that `npx --yes`

@@ -126,6 +126,7 @@ import {
   newMark,
   stepMark,
 } from "./left-running.js";
+import { type LeftSettings, leftSettings } from "./left-settings.js";
 import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
 import { copyRepositoryObjects } from "./objects.js";
 import {
@@ -137,7 +138,7 @@ import {
   RUNNER_VARIABLE,
 } from "./place.js";
 import { checkoutsAbove, findRepository, placesOf, type Repository, writableRoot } from "./repository.js";
-import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
+import { SEAL_HOME_ADVICE, sealPlace, sealsDir } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
@@ -227,6 +228,9 @@ Usage:
       for each agent that starts a run.
   pharn-loop host (accept | revoke | status)
       Accept that runs of this repository execute on this host, take that back, or show it.
+  pharn-loop git-settings accept
+      Take as yours what earlier runs changed of the repository's hooks and git settings and is
+      still there: run names it, and refuses until you undo it or accept it.
   pharn-loop status [<id>]
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
@@ -301,8 +305,9 @@ later command reads it: after each step but the check, the work tree is compared
 commit. An agent turn or a gate command stops it needs-person (gate-command-changed); the setup
 command or an entry command, which run on the starting commit, stop it blocked-at-entry
 (gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too, and so do
-the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). The gate
-files are a default list of test runners', coverage tools', build tools', package managers',
+the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). What a
+run left changed there, or could not compare when it was killed, keeps the next run from starting
+until you undo it or git-settings accept takes it as yours. The gate files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), and each
 --gate-file pattern: one without / matches the file name at any depth, one with / is relative to the
 repository root, and * matches within a name. A file the gate reads that no pattern lists is not
@@ -394,6 +399,7 @@ const COMMAND_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   run: new Set(["task-file", "accept-host-execution", ...CONFIG_KEYS.map(({ flag }) => flag)]),
   init: new Set(["agent", "force", "check"]),
   host: new Set(),
+  "git-settings": new Set(),
   status: new Set(),
   resume: new Set(),
   answer: new Set(["answer-file"]),
@@ -444,6 +450,7 @@ export async function main(
       return init(rest, agents, { force: given.force === true, check: given.check === true }, io, context);
     }
     if (command === "host") return host(rest, io, context);
+    if (command === "git-settings") return await settingsCommand(rest, io, context);
     if (command === "status") return status(rest, io, context);
     if (command === "clean") return await clean(rest, given["dry-run"] === true, io, context);
     if (command === "answer") return await answer(rest, listOf(given["answer-file"]), io, context);
@@ -540,7 +547,7 @@ async function run(
   const givenPairing = cli["agent-command"] === undefined ? null : templateModelProblem(cli, (flag) => `--${flag}`);
   if (givenPairing !== null) return usageError(io, givenPairing);
   // git is asked for the root below, as ever: this only settles which git that is.
-  repositoryOf(io, context);
+  const repository = repositoryOf(io, context);
 
   // Before the first git: startAlone tells by it what a program of git's configuration left running.
   // Refused here, before any step, and so before any model is paid.
@@ -548,7 +555,7 @@ async function run(
   if (unmarked !== null) return refuse(io, unmarked);
   const mark = await newMark();
   try {
-    return await runMarked(source.source, cli, acceptHost, io, context, mark);
+    return await runMarked(repository, source.source, cli, acceptHost, io, context, mark);
   } finally {
     closeMark(mark);
   }
@@ -556,6 +563,7 @@ async function run(
 
 /** The rest of `run` once its options are read: its first gits, which start with `mark`, and what follows. */
 async function runMarked(
+  repository: Repository,
   source: TaskSource,
   cli: RunValues,
   acceptHost: boolean,
@@ -564,12 +572,15 @@ async function runMarked(
   mark: Mark,
 ): Promise<number> {
   // It may fetch: in a partial clone the base is read, and the worktree made, before any agent turn of this run. A
-  // program that an earlier run's turn left in the repository's configuration runs then all the same, and startAlone
-  // undoes what it did here. From then on `later`, the driver's own git (`ports`) and every other command's fetch nothing.
+  // program that the repository's configuration names runs then, one of an earlier run's turn too that a person took as
+  // theirs or that another run left meanwhile, and startAlone undoes what it did here. From then on `later`, the driver's own git (`ports`) and every other command's fetch nothing.
   const git = createGit(context.env, { fetches: true, mark });
   // git's version is read before git is asked anything else: no run starts on a git older than the driver needs.
   const oldGit = gitVersionProblem(context.env);
   if (oldGit !== null) return refuse(io, oldGit);
+  // Before any git that could start a program an earlier run's turn left: those of this reading start none.
+  const changed = await changedByRuns(repository, context);
+  if (changed !== null) return refuse(io, changed);
   let root: string;
   try {
     root = git.toplevel(context.cwd);
@@ -1062,6 +1073,115 @@ function host(rest: readonly string[], io: Io, context: Context): number {
     ...("why" in place ? [] : [`record: ${place.path}`]),
   );
   return found.kind === "recorded" ? EXIT_OK : EXIT_STOPPED;
+}
+
+/**
+ * What runs of the repository keep of its hooks and git settings for the next one (src/left-settings.ts), or why they keep
+ * none: their seals, which it is beside, have no place either, so no run starts there.
+ */
+function keptIn({ root, commonDir }: Repository, context: Context): LeftSettings | { why: string } {
+  const place = sealPlace(context.home ?? accountHome(), { checkout: root, gitDir: commonDir, worktrees: [] });
+  return "why" in place ? place : leftSettings(place.dir, commonDir, context.env);
+}
+
+/**
+ * True while a driver works on run `id`: by its lock, and by its state too, which is sealed. A turn can write a lock that
+ * names any process, and what its run changed would then be passed over.
+ */
+function isWorkedOn(id: string, commonDir: string, store: Store): boolean {
+  try {
+    if (lockHolder(lockPath(commonDir, id), isAlive) === null) return false;
+    const { stop, driverPid, driverStart } = store.read(id);
+    return stop === null && isAlive(driverPid, driverStart);
+  } catch {
+    return false;
+  }
+}
+
+/** True when a step of run `id`, which no driver works on, may still run and so change a hook or a setting later. */
+function mayStillRun(id: string, store: Store): boolean {
+  if (!store.hasState(id)) return false;
+  try {
+    const { inFlight, stop } = store.read(id);
+    if (inFlight !== null && inFlight.pid !== null && isAlive(inFlight.pid, inFlight.pidStart)) return true;
+    return (stop?.left ?? []).some(({ pid, start }) => isAlive(pid, start));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Why `run` does not start in `repository`, or null: the hooks or git settings that every worktree shares are not as an
+ * earlier run found them before its turns (CORE-1608). Of a run that compared them at its end, what it changed counts, and
+ * of any other, all that differs. What a run kept goes once nothing of it differs any more.
+ */
+async function changedByRuns(repository: Repository, context: Context): Promise<string | null> {
+  const { root, commonDir } = repository;
+  const kept = keptIn(repository, context);
+  const store = storeOf(root, commonDir, context);
+  // `run` says it later, before it makes anything.
+  if ("why" in kept || typeof store === "string") return null;
+  const lines: string[] = [];
+  for (const id of kept.runs()) {
+    if (isWorkedOn(id, commonDir, store)) continue;
+    try {
+      const { ended, changes } = await kept.left(id);
+      if (changes.length === 0) {
+        if (ended || !mayStillRun(id, store)) kept.drop(id);
+        continue;
+      }
+      const says = changes.slice(0, MAX_NAMED_FILES).map((change) => `  ${change.says}`);
+      if (changes.length > says.length) says.push(`  and ${changes.length - says.length} more`);
+      const since = `since run ${id}, which could not compare them at its end (some may be yours):`;
+      lines.push(ended ? `run ${id} changed:` : since, ...says);
+    } catch (error) {
+      return (
+        `cannot compare the repository's hooks and git settings with what run ${id} found: ` +
+        `${escapeControlCharacters(messageOf(error))}; pharn-loop git-settings accept goes on without it`
+      );
+    }
+  }
+  if (lines.length === 0) return null;
+  return (
+    "the repository's hooks or git settings are not as an earlier run found them, and git reads them in the setup and " +
+    `gate commands:\n${lines.map(escapeControlCharacters).join("\n")}\n` +
+    "undo what is not yours and start the run again. When all that is left is yours: pharn-loop git-settings accept"
+  );
+}
+
+/**
+ * `git-settings accept`: takes as the person's what earlier runs changed of the repository's hooks and git settings, by
+ * removing what those runs kept, and names each change. It asks nothing: typing the command is the yes.
+ */
+async function settingsCommand(rest: readonly string[], io: Io, context: Context): Promise<number> {
+  if (rest.length !== 1 || rest[0] !== "accept") return usageError(io, "git-settings takes accept");
+  const repository = repositoryOf(io, context);
+  const { root, commonDir } = repository;
+  const oldGit = gitVersionProblem(context.env);
+  if (oldGit !== null) return refuse(io, oldGit);
+  const kept = keptIn(repository, context);
+  if ("why" in kept) return refuse(io, escapeControlCharacters(`runs keep nothing here: ${kept.why}`));
+  const store = storeOf(root, commonDir, context);
+  if (typeof store === "string") return refuse(io, store);
+  const print = (line: string): void => io.stdout(`${escapeControlCharacters(line)}\n`);
+  let nothing = true;
+  for (const id of kept.runs()) {
+    if (isWorkedOn(id, commonDir, store)) {
+      print(`run ${id} still goes on: nothing of it is accepted`);
+      nothing = false;
+      continue;
+    }
+    const lines = await kept.left(id).then(
+      ({ changes }) => changes.map(({ says }) => `yours now: ${says}`),
+      (error) => [`cannot say what run ${id} changed: ${messageOf(error)}; the next run goes on without it`],
+    );
+    // Named first: a change that is not shown is not accepted.
+    for (const line of lines) print(line);
+    kept.drop(id);
+    if (lines.length > 0) nothing = false;
+  }
+  if (nothing) print("nothing to accept");
+  return EXIT_OK;
 }
 
 /**
@@ -1938,6 +2058,13 @@ async function cleanOne(
     store.remove(id);
     cleaned = true;
     io.stdout(`removed the state of run ${id}\n`);
+    const kept = keptIn({ root, commonDir }, context);
+    if (!("why" in kept) && kept.runs().includes(id)) {
+      io.stdout(
+        `kept what run ${id} found of the repository's hooks and git settings before its turns: the next run names what ` +
+          "is not so any more\n",
+      );
+    }
     if (uncommitted !== null) {
       io.stdout(`${uncommitted.gone} removed with the worktree: the branch ${uncommitted.branch}\n`);
     }
@@ -2163,6 +2290,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: gitSettingChangesPort(env),
+    // The store's seals have a place, so the account has a home.
+    settingsLeft: leftSettings(sealsDir(context.home ?? accountHome() ?? "", commonDir), commonDir, env, io.stderr),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
@@ -2400,8 +2529,9 @@ function settingLines(state: RunState): string {
     `commands, changed since the run recorded them:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
     (asked
       ? "to go on: undo that before you answer, which is refused otherwise\n"
-      : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes " +
-        `the rest as yours. ${work}\n`)
+      : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is " +
+        "refused while any of that is still there outside this run's worktree, until pharn-loop git-settings accept takes " +
+        `it as yours. ${work}\n`)
   );
 }
 

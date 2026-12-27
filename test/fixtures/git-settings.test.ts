@@ -1027,6 +1027,55 @@ describe("what stops no run", () => {
   );
 });
 
+describe("what every worktree shares (CORE-1608)", () => {
+  /** What one run keeps for the next, read in the repository's git directory. */
+  const shared = (): Promise<Record<string, GitSetting>> => gitSettings(git, env, { shared: true });
+  const named = async (before: Record<string, GitSetting>): Promise<string[]> =>
+    settingChanges(before, await gitSettings(git, env, { shared: true, before })).map(({ name }) => name);
+
+  test(
+    "is the same whatever a worktree holds, and whichever there are",
+    inRepository(async () => {
+      set("core.hooksPath", "gen/_");
+      set("include.path", "../.gitconfig");
+      set("extensions.worktreeConfig", "true");
+      const before = await shared();
+      expect(Object.keys(before)).toContain('git setting "core.hookspath"');
+      plant(join(tree, "gen/_/pre-commit"));
+      writeFileSync(join(tree, ".gitconfig"), fsmonitor());
+      repo.git("-C", tree, "sparse-checkout", "set", "--no-cone", "/*");
+      expect(readFileSync(join(ownGit(), "config.worktree"), "utf8")).toContain("sparseCheckout");
+      const third = join(top, "third");
+      repo.git("worktree", "add", "--quiet", "--detach", third);
+      expect(await named(before)).toEqual([]);
+      const with3 = await shared();
+      repo.git("worktree", "remove", "--force", third);
+      expect(await named(with3)).toEqual([]);
+      rmSync(join(tree, ".gitconfig"));
+    }),
+  );
+
+  test(
+    "holds the hooks, the settings, the attributes and the programs of the git directory",
+    inRepository(async () => {
+      const before = await shared();
+      plant(join(git, "hooks/pre-commit"));
+      mkdirSync(join(git, "info"), { recursive: true });
+      writeFileSync(join(git, "info/attributes"), "a.txt filter=x\n");
+      set("core.fsmonitor", harmless(join(git, "x.sh")));
+      const names = [
+        'git file ".git/info/attributes"',
+        'git hook ".git/hooks/pre-commit"',
+        'git setting "core.fsmonitor"',
+      ];
+      expect(await named(before)).toEqual(names);
+      const later = await shared();
+      plant(join(git, "x.sh"));
+      expect(await named(later)).toEqual(['git file ".git/x.sh"']);
+    }),
+  );
+});
+
 test(
   "git runs no command an ext:: URL names where a setting or a variable allows that transport, in another repository too",
   inRepository(async () => {
