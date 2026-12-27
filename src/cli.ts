@@ -125,6 +125,7 @@ import {
   markProblem,
   newMark,
   stepMark,
+  stillThere,
 } from "./left-running.js";
 import { keptDir, type LeftSettings, leftSettings } from "./left-settings.js";
 import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
@@ -253,7 +254,8 @@ Usage:
       records is kept until a remote-tracking ref of that copy reaches it: clean names the git
       push and git fetch that do so. Without an id, a run is also kept whose last turn was not
       committed since a hook or a git setting changed beside it: only its worktree holds that
-      work, and clean <id> removes both. --dry-run says what clean would remove and keep, and
+      work, and clean <id> removes both. A run is kept too while something it left running may
+      still change a hook or a git setting. --dry-run says what clean would remove and keep, and
       changes no ref, worktree, run state or lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
@@ -587,7 +589,7 @@ async function runMarked(
   const oldGit = gitVersionProblem(context.env);
   if (oldGit !== null) return refuse(io, oldGit);
   // Before any git that could start a program an earlier run's turn left: those of this reading start none.
-  const changed = await changedByRuns(repository, context);
+  const changed = await changedByRuns(repository, io, context);
   if (changed !== null) return refuse(io, changed);
   let root: string;
   try {
@@ -810,7 +812,7 @@ async function runFrom(
   if ("error" in read) return usageError(io, read.error);
   if (waits) {
     // Asked again: another run can have ended meanwhile, and left what it kept.
-    const changed = await changedByRuns({ root, commonDir }, context);
+    const changed = await changedByRuns({ root, commonDir }, io, context);
     if (changed !== null) return refuse(io, changed);
     try {
       forget(from.mark);
@@ -1115,9 +1117,10 @@ function isWorkedOn(id: string, commonDir: string, store: Store): boolean {
 
 /**
  * What of run `state`, which no driver works on, may still run and so change a hook or a git setting later, or null: `sure`
- * when that is the process of its step itself, and not one that only may be what its last step left (CORE-1533).
+ * when that is the process of its step itself, and not one that only may be what its last step left (CORE-1533). Such a one
+ * gets a minute to end, and `io` is told.
  */
-async function stillRunning(state: RunState): Promise<{ sure: boolean; why: string } | null> {
+async function stillRunning(state: RunState, io: Io): Promise<{ sure: boolean; why: string } | null> {
   const { inFlight, stepMark } = state;
   // One with no process id never ran, and the step before it left nothing: the run would have stopped.
   if (inFlight !== null && inFlight.pid === null) return null;
@@ -1125,17 +1128,23 @@ async function stillRunning(state: RunState): Promise<{ sure: boolean; why: stri
   if (step === undefined) return null;
   const name = `its step ${stepName(step)}`;
   if (inFlight !== null && inFlight.pid !== null && isAlive(inFlight.pid, inFlight.pidStart)) {
-    return { sure: true, why: `the process of ${name} is still running: process ${inFlight.pid}` };
+    // With no start on record another process can have the id by now.
+    const sure = inFlight.pidStart !== null;
+    return { sure, why: `the process of ${name} is still running: process ${inFlight.pid}` };
   }
-  const left = await leftSince({ since: step.startedAt, step: name, mark: stepMark });
+  const waits = (processes: readonly string[]): void => {
+    const what = `run ${state.id}: waiting up to a minute for what ${name} may have left running: ${fewOf(processes)}`;
+    io.stderr(`pharn-loop: ${escapeControlCharacters(what)}\n`);
+  };
+  const left = await leftSince({ since: step.startedAt, step: name, mark: stepMark, waits });
   if (left !== null) return { sure: false, why: left.why };
   // One that runs as another user is not looked for there.
-  const named = (state.stop?.left ?? []).filter(({ pid, start }) => isAlive(pid, start || null)).map(({ pid }) => pid);
-  return named.length === 0 ? null : { sure: false, why: `${name} left these running: process ${named.join(", ")}` };
+  const there = stillThere((state.stop?.left ?? []).filter(({ pid }) => isAlive(pid)));
+  return there.length === 0 ? null : { sure: false, why: cannotTell(name, there) };
 }
 
 /** The same for run `id` by its state. Null once `clean` removed that, which keeps a run while something of it may run. */
-async function stillRunningOf(id: string, store: Store): Promise<{ sure: boolean; why: string } | null> {
+async function stillRunningOf(id: string, store: Store, io: Io): Promise<{ sure: boolean; why: string } | null> {
   if (!store.hasState(id)) return null;
   let state: RunState;
   try {
@@ -1143,7 +1152,7 @@ async function stillRunningOf(id: string, store: Store): Promise<{ sure: boolean
   } catch (error) {
     return { sure: false, why: `nothing says what it left running: cannot read its state: ${messageOf(error)}` };
   }
-  return stillRunning(state);
+  return stillRunning(state, io);
 }
 
 /** Why what runs kept is held against nothing: git cannot read the repository, which a turn can bring about. */
@@ -1162,6 +1171,7 @@ const ACCEPT = "a person, not an agent, may say so: pharn-loop git-settings acce
  */
 async function changedByRuns(
   repository: Repository,
+  io: Io,
   context: Context,
   own: string | null = null,
 ): Promise<string | null> {
@@ -1174,6 +1184,7 @@ async function changedByRuns(
   if ("why" in kept || typeof store === "string") return null;
   const changed: string[] = [];
   const running: string[] = [];
+  let sure = false;
   for (const id of kept.runs()) {
     if (id === own || isWorkedOn(id, commonDir, store)) continue;
     let found: ReturnType<LeftSettings["found"]>;
@@ -1187,7 +1198,7 @@ async function changedByRuns(
     }
     if (found === null) continue;
     // Asked first: it waits for what ends by itself, and what that changed until then is read after it.
-    const still = found.ended ? null : await stillRunningOf(id, store);
+    const still = found.ended ? null : await stillRunningOf(id, store, io);
     let changes: SettingChange[];
     try {
       changes = await kept.changes(found.before);
@@ -1195,6 +1206,7 @@ async function changedByRuns(
       return unreadable(commonDir, error);
     }
     if (still !== null) running.push(`  run ${id}: ${still.why}`);
+    sure ||= still?.sure === true;
     if (changes.length === 0) {
       if (still === null) kept.drop(id);
       continue;
@@ -1215,7 +1227,8 @@ async function changedByRuns(
     ...(running.length === 0
       ? []
       : ["what an earlier run left running may still change the repository's hooks or git settings:", ...running]),
-    `undo or end what is not yours and try again. When all that is left is yours, ${ACCEPT}`,
+    // `accept` takes nothing of a run whose step's own process runs.
+    `undo or end what is not yours and try again${sure ? "" : `. When all that is left is yours, ${ACCEPT}`}`,
   ];
   return parts.map(escapeControlCharacters).join("\n");
 }
@@ -1253,7 +1266,7 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
     }
     // Gone since it was listed: another accept took it, or a run found nothing.
     if (found === null && lost === null) continue;
-    const still = found?.ended === true ? null : await stillRunningOf(id, store);
+    const still = found?.ended === true ? null : await stillRunningOf(id, store, io);
     if (still?.sure === true) {
       io.stderr(
         `pharn-loop: ${escapeControlCharacters(`nothing of run ${id} is accepted: ${still.why}. End it first`)}\n`,
@@ -1266,7 +1279,7 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
     try {
       lines =
         lost === null
-          ? (await kept.changes(found?.before ?? {})).map(({ says }) => `yours now: ${says}`)
+          ? (await kept.changes(found?.before ?? {}, true)).map(({ says }) => `yours now: ${says}`)
           : [
               `cannot read what run ${id} found: ${lost}. All that is there is yours now, and what is gone is not known:`,
               ...(await kept.all()).map((says) => `yours now: ${says}`),
@@ -1722,7 +1735,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     }
     try {
       // Before its first turn it has no record of its own to hold them against, as `run` has none (CORE-1608).
-      const changed = beforeTurns(store, id) ? await changedByRuns({ root, commonDir }, context, id) : null;
+      const changed = beforeTurns(store, id) ? await changedByRuns({ root, commonDir }, io, context, id) : null;
       if (changed !== null) return refuse(io, `cannot resume run ${id}: ${changed}`);
       const result = await resumeRun(id, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
@@ -2097,8 +2110,10 @@ async function cleanOne(
     // Once its state is gone, nothing says what of it may still change a hook or a git setting (CORE-1608).
     const kept = keptIn({ root, commonDir }, context);
     const holds = !("why" in kept) && kept.runs().includes(id);
-    const still = holds && !hasEnded(kept, id) ? await stillRunning(state) : null;
-    if (still !== null) return { kind: "kept", why: escapeControlCharacters(still.why) };
+    const still = holds && !hasEnded(kept, id) ? await stillRunning(state, io) : null;
+    if (still !== null) {
+      return { kind: "kept", why: escapeControlCharacters(`${still.why}. When all of it is yours, ${ACCEPT}`) };
+    }
     // The work of a turn that a change of the repository's hooks or git settings kept from being committed is a person's to
     // take, and only they say that it may go (CORE-1577).
     const uncommitted = existsSync(state.root) ? uncommittedWork(state, git, root) : null;

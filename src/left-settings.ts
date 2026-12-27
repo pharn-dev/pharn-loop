@@ -55,9 +55,15 @@ export interface LeftSettings {
   runs: () => string[];
   /** What run `id` kept, or null when it kept nothing. Throws when that cannot be read. */
   found: (id: string) => { ended: boolean; before: Record<string, GitSetting> } | null;
-  /** What is there now and is not as `before` holds it. Rejects when git cannot read the repository. */
-  changes: (before: Record<string, GitSetting>) => Promise<SettingChange[]>;
-  /** All that is there now, each in a line for people, for a person whose run's file cannot be read. Rejects as `changes`. */
+  /**
+   * What is there now and is not as `before` holds it. Rejects when git cannot read the repository and, with `whole`, when
+   * nobody may read or list something there: it would be named, and what it holds would not.
+   */
+  changes: (before: Record<string, GitSetting>, whole?: boolean) => Promise<SettingChange[]>;
+  /**
+   * All that is there now, each in a line for people, for a person whose run's file cannot be read. Rejects as `changes`
+   * with `whole`.
+   */
   all: () => Promise<string[]>;
   /** Removes what run `id` kept, whatever is in its place. */
   drop: (id: string) => void;
@@ -85,10 +91,10 @@ export function leftSettings(
     if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
     return join(dir, `${id}${END}`);
   };
-  const read = (before: Record<string, GitSetting> = {}): Promise<Record<string, GitSetting>> =>
-    gitSettings(commonDir, worktreeEnv(env), { shared: true, before });
-  const changes = async (before: Record<string, GitSetting>): Promise<SettingChange[]> =>
-    settingChanges(before, await read(before));
+  const read = (before: Record<string, GitSetting> = {}, whole = false): Promise<Record<string, GitSetting>> =>
+    gitSettings(commonDir, worktreeEnv(env), { shared: true, before, record: whole });
+  const changes = async (before: Record<string, GitSetting>, whole = false): Promise<SettingChange[]> =>
+    settingChanges(before, await read(before, whole));
   /** What this process opened. */
   const opened = new Map<string, Kept>();
   const write = (kept: Kept): void => {
@@ -157,7 +163,7 @@ export function leftSettings(
     found,
     changes,
     all: async () =>
-      Object.entries(await read())
+      Object.entries(await read({}, true))
         // A sample hook, or another worktree: none of them starts anything.
         .filter(([, { passes }]) => passes !== "added or removed")
         .map(([name, { shows }]) => `${name}: ${shows}`),

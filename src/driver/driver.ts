@@ -317,9 +317,12 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     );
     // Nothing runs after it, but the next run would start beside what it left, and take it for a person's.
     const left = await leftBy(state, inFlight, ports);
+    // Not `stepMark`: no step runs any more, and the next `run` looks by the one that driver gave for what the turn left.
+    const { driverPid, driverStart } = self;
     state = {
       ...state,
-      ...self,
+      driverPid,
+      driverStart,
       inFlight: null,
       phase: "stopped",
       steps: [...state.steps, record],

@@ -174,7 +174,8 @@ function gitBoolean(value: string | null, name: string): boolean {
  *
  * git writes that file in the git directory of a linked worktree only: a directory in `worktrees` of the repository's own,
  * neither of them a link, and it leads to the repository's own, which the worktree's `.git` file, no part of the git
- * directory, spells too. That file and the directory `cwd` is in are all that is trusted here.
+ * directory, spells too. git-annex puts a link in that file's place. That one and the directory `cwd` is in are all that is
+ * trusted here.
  */
 export function misledProblem(cwd: string, env: NodeJS.ProcessEnv): string | null {
   // git opens no `commondir` then, and no turn sets a variable of this process.
@@ -183,7 +184,10 @@ export function misledProblem(cwd: string, env: NodeJS.ProcessEnv): string | nul
   const records = dirname(named);
   const owner = dirname(records);
   const left = "an agent turn of an earlier run can have left it so";
-  if (basename(records) === "worktrees" && ["HEAD", "objects", "refs"].some((name) => isThere(join(owner, name)))) {
+  // git names the one of a linked worktree by the worktree's directory, and never `.git`: that is a checkout in a directory
+  // named `worktrees`.
+  const isLinked = basename(records) === "worktrees" && basename(named) !== ".git";
+  if (isLinked && ["HEAD", "objects", "refs"].some((name) => isThere(join(owner, name)))) {
     const linkless = [records, named].every((dir) => lstatSync(dir).isDirectory());
     if (linkless && commonDir === realPathOf(owner)) return null;
     return (
@@ -302,9 +306,15 @@ function namedIn(at: string): string | null {
   return /^gitdir: (.+?)[\r\n]*$/s.exec(textOf(at) ?? "")?.[1] ?? null;
 }
 
-/** The path of the git directory `at` leads to, no link on it followed: what a file there names, or `at` itself. */
+/**
+ * The path of the git directory `at` leads to, no link on it followed: what a file there names, or a link when it is a
+ * checkout's `.git`, or `at` itself. Any other link can be in the git directory, where a turn can put one: GIT_DIR can name
+ * the git directory of a linked worktree.
+ */
 function namedAt(at: string): string {
-  const path = (statOf(at)?.isFile() ?? false) ? namedIn(at) : null;
+  let path: string | null = null;
+  if (statOf(at)?.isFile() ?? false) path = namedIn(at);
+  else if (basename(at) === ".git" && lstatSync(at).isSymbolicLink()) path = readlinkSync(at);
   return path === null ? at : joined(dirname(at), path);
 }
 

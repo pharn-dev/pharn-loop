@@ -533,8 +533,8 @@ export interface RunState {
   phase: Phase;
   iteration: number;
   /**
-   * What the driver marks its steps with (left-running.ts), or the first of it: a resume looks for what the step in flight
-   * left by this, and not by what its own steps get (CORE-1533). The driver never reads it.
+   * What the driver of the last step marks its steps with (left-running.ts), or the first of it: a resume, and the next
+   * `run`, look for what that step left by this, and not by what their own steps get (CORE-1533). The driver never reads it.
    */
   stepMark: number;
   /** The gate command the current entry or gate round runs next. */

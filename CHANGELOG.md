@@ -200,7 +200,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `run` names it and refuses, before it makes anything, until you undo it
   or `pharn-loop git-settings accept` takes it as yours. After a run that was killed, or that stopped for such a change or for
   something it left running, whatever changed since that run recorded them counts, your own changes too, such as a
-  `git push -u`, and what the run left running is waited for. After any other run nothing changes for you. A file `commondir` in the repository's git directory, with which git takes its
+  `git push -u`, and `run` waits up to a minute for what that run left running, and says so. After any other run nothing changes for you. A file `commondir` in the repository's git directory, with which git takes its
   hooks and settings from elsewhere, stops every command that reads a run until you remove it.
 - An agent turn, or a test, can no longer change what git runs or says in the next setup and gate commands
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git

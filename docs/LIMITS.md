@@ -1598,10 +1598,13 @@
         `git push -u`, `git branch -D` of a branch that tracks one or an install of husky, needs one `git-settings accept`.
         After any other run none does, but for one you type while the run's check goes on.
       - After a run that was killed, the next one refuses while the process of that run's step still runs. For anything else
-        that run may have left running it waits up to a minute, then refuses and names it. End it. `git-settings accept`
-        takes such a process as yours, but not that of the step. `clean` keeps the run for the same reason.
-      - When git cannot read the configuration, `run` and `accept` both refuse and take nothing: repair the file first. When
-        the file of the run cannot be read, as one of another version, `accept` shows all that is there now.
+        that run may have left running it waits up to a minute, and says so, then refuses and names it. End it.
+        `git-settings accept` takes such a process as yours, but not that of the step. `clean` keeps the run for the same
+        reason, until the process ends or you accept it.
+      - When git cannot read the configuration, `run` and `accept` both refuse and take nothing: repair the file first.
+        `accept` also takes nothing while a hook cannot be read or a directory of hooks cannot be listed, since it could not
+        name what is there: set its mode right first. When the file of the run cannot be read, as one of another version,
+        `accept` shows all that is there now.
       - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
         writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
         `git-settings` refuse any other, and say what to remove.
