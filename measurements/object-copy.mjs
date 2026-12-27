@@ -554,10 +554,14 @@ async function entry(repo, setup) {
     for (let at = 0; at < 9; at++) {
       // The driver has this copy already: it compares the tree the setup command left from it.
       const copy = await copyRepositoryObjects(env, join(root, ".git"), [base], [], undefined, false);
-      const start = performance.now();
-      reached = createWatchAfterSetupPort(driver)({ root: path, base, tree, setup, watch, objects: copy.objects });
-      times.push((performance.now() - start) / 1000);
-      copy.remove();
+      try {
+        const start = performance.now();
+        reached = createWatchAfterSetupPort(driver)({ root: path, base, tree, setup, watch, objects: copy.objects });
+        times.push((performance.now() - start) / 1000);
+      } finally {
+        // The copy is in a directory of its own, which the scratch directory's removal does not take.
+        copy.remove();
+      }
     }
     print([
       `${basename(repo)}, files reached: ${reached.files.length}`,

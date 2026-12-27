@@ -1600,8 +1600,8 @@
     at the commits the base records ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)): what it finds there is
     compared from that command on, and printed as `gate files the setup command reaches through a submodule it checked
     out:`. So a setup command that changes such a file stops the run at entry, as in a checkout that holds the submodule.
-    It fetches nothing: a file that a sparse partial clone lacks there is named and not followed. When git fails to read
-    one there for another reason, the run stops `terminal (git-error)`. It stops so too, and says why, when a file there
+    It fetches nothing: a file that a sparse partial clone lacks there, and that is not on disk, is named and not followed.
+    When such a file is on disk, or git fails to read one there for another reason, the run stops `terminal (git-error)`. It stops so too, and says why, when a file there
     leads to a script that the root `package.json` writes twice. It takes 0.3 to 0.6 s, once, in a project whose setup
     command reaches one submodule, and about 0.3 s more for each further one, longer on a busy machine
     ([measured](../measurements/object-copy.md)). A submodule whose clone holds that commit and whose files git cannot

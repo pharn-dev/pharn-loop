@@ -385,6 +385,22 @@ describe("what the setup command reaches in a submodule it checked out in the ru
     await expect(run.watchThen()).rejects.toThrow("git cat-file --batch ended inside an object");
   });
 
+  test("a file that is on disk with other content, whose own content the submodule's repository lacks by now, is an error and not passed over", async () => {
+    const run = worktree({ "tools/setup.sh": "sh lib/tools/install.sh\n", "tools/install.sh": ":\n" });
+    const lib = join(run.root, "lib");
+    run.at("clone", "--quiet", run.origin.dir, lib);
+    const id = run.origin.git("rev-parse", "HEAD:tools/setup.sh").trim();
+    // With the commit's content on disk, the tree the driver takes of the worktree stores the object again, and the file
+    // is followed. With other content there, what the setup command runs and reaches cannot be told.
+    rmSync(join(lib, ".git", "objects", id.slice(0, 2), id.slice(2)));
+    expect((await run.watchThen()).files).toEqual(["lib/tools/setup.sh", "lib/tools/install.sh"]);
+    rmSync(join(lib, ".git", "objects", id.slice(0, 2), id.slice(2)));
+    writeFileSync(join(lib, "tools/setup.sh"), "sh lib/tools/other.sh\n");
+    await expect(run.watchThen()).rejects.toThrow(
+      '"lib/tools/setup.sh" is on disk, where the setup command can run it, and its content cannot be read',
+    );
+  });
+
   test("a submodule whose files cannot be listed since git did not start is an error and not passed over", async () => {
     const run = worktree({ "tools/setup.sh": ":\n" });
     run.at("clone", "--quiet", run.origin.dir, join(run.root, "lib"));

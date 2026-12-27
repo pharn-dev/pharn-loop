@@ -15,7 +15,7 @@ import {
   UnreadableObjectError,
 } from "../git.js";
 import { foldedPath, unicodePath } from "../letter-case.js";
-import { escapeControlCharacters } from "../text.js";
+import { escapeControlCharacters, shown } from "../text.js";
 import { foldsLetterCase, programsFoldLetterCase } from "../worktree-path.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
@@ -765,25 +765,39 @@ export function setupBaseOf(
 }
 
 /**
- * `base`, with a file whose content the repository lacks named and not followed, as one of a submodule that is not there.
- * Any other failure to read one throws: git can have checked out a file that it cannot read here, such as one whose object
- * says another size than it holds, which an earlier run's turn can have stored where the setup command clones from.
+ * `base`, with a file whose content the repository lacks named and not followed, as one of a submodule that is not there,
+ * when it is not on disk under `root` either: a sparse checkout of a partial clone leaves it out. One that is on disk the
+ * setup command can run, so what it reaches cannot be told, and that throws. Any other failure to read one throws too:
+ * git can have checked out a file that it cannot read here, such as one whose object says another size than it holds,
+ * which an earlier run's turn can have stored where the setup command clones from.
  */
-function passingOver(base: SetupBase): SetupBase {
-  const passed = <Result>(read: () => Result): Result | undefined => {
-    try {
-      return read();
-    } catch (error) {
-      if (error instanceof LackedObjectError) return undefined;
-      throw error;
-    }
-  };
-  // Without what `ahead` reads, `read` asks for each file on its own.
+function passingOver(base: SetupBase, root: string): SetupBase {
+  // Without what `ahead` read, `read` asks for each file on its own, and says which one is lacked.
   const { ahead } = base;
   return {
     ...base,
-    read: (path) => passed(() => base.read(path)),
-    ...(ahead && { ahead: (paths, largest) => passed(() => ahead(paths, largest)) }),
+    read: (path) => {
+      try {
+        return base.read(path);
+      } catch (error) {
+        if (!(error instanceof LackedObjectError)) throw error;
+        const name = base.nameOf?.(path) ?? path;
+        if (lstatSync(join(root, name), { throwIfNoEntry: false }) === undefined) return undefined;
+        throw new Error(
+          `${shown(name)} is on disk, where the setup command can run it, and its content cannot be read, so what ` +
+            `it reaches cannot be told: ${error.message}`,
+        );
+      }
+    },
+    ...(ahead && {
+      ahead: (paths, largest) => {
+        try {
+          ahead(paths, largest);
+        } catch (error) {
+          if (!(error instanceof LackedObjectError)) throw error;
+        }
+      },
+    }),
   };
 }
 
@@ -793,8 +807,8 @@ function passingOver(base: SetupBase): SetupBase {
  * earlier run can have removed it, and so does a clone that has not fetched it yet (CORE-1603). The entry's setup command
  * has checked it out in the run's worktree, so what it reaches is read there again, at the commits the base records, by the
  * same rule (setupBaseOf, setupReach). A file whose content the submodule's repository lacks, as a sparse checkout of a
- * partial clone does, is named and not followed: it is not on disk, and nothing is fetched here. Any other one git cannot
- * read may be on disk, and throws. So does a package.json that writes twice a script that is watched from here on: `run`
+ * partial clone does, is named and not followed when it is not on disk: nothing is fetched here. One that is on disk, and
+ * any other one git cannot read, throws. So does a package.json that writes twice a script that is watched from here on: `run`
  * refuses that base where it can read the submodule.
  */
 export function createWatchAfterSetupPort(
@@ -805,7 +819,7 @@ export function createWatchAfterSetupPort(
     if (!tree.includes("+")) return watch;
     const manifest = git.showFile(root, base, "package.json", objects);
     const held = setupBaseOf(git, root, base, objects, [], foldsLetterCase(root));
-    const { files, commands } = setupReach(setup, manifest, passingOver(held), programsFoldLetterCase());
+    const { files, commands } = setupReach(setup, manifest, passingOver(held, root), programsFoldLetterCase());
     const wider = {
       scripts: [...new Set([...watch.scripts, ...watchedScripts(manifest, [], commands)])].sort(),
       keys: watch.keys,
