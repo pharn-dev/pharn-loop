@@ -6968,6 +6968,24 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
   },
   {
+    // Found in review of the pull request for CORE-1618, after which the driver's git splits no index. The turn's own git
+    // still does, and loses it, since feature.manyFiles turns index.skipHash on. The driver then adds each file again as
+    // a new one, and passes over the one git ignores. A limit (https://linear.app/pharn-dev/issue/CORE-1618): a turn that
+    // only runs `git rm --cached` on that file ends green on the same squash, and the diff shows the deletion.
+    name: "a turn that does nothing but split git's index, where your configuration sets feature.manyFiles, on a base that tracks a file git ignores",
+    closedBy: null,
+    configure: (repo) => {
+      mkdirSync(join(repo.dir, "vendor"));
+      writeFileSync(join(repo.dir, "vendor/keep.txt"), "keep\n");
+      appendFileSync(join(repo.dir, ".gitignore"), "vendor/\n");
+      repo.git("add", "--force", ".gitignore", "vendor/keep.txt");
+      repo.git("commit", "--quiet", "--message", "track a file git ignores");
+      setGlobally(repo, { "feature.manyFiles": "true" });
+    },
+    steps: [],
+    afterAgent: "git update-index --split-index",
+  },
+  {
     // Found in review of CORE-1535: run takes a submodule whose clone lacks the commit the base records for one it cannot
     // read there, as after a pull with no `git submodule update`, and does not follow what the setup command reaches in it.
     // The setup command clones lib anew in the run's worktree, so the script it runs is there.
