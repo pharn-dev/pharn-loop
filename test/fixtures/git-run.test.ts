@@ -2590,6 +2590,44 @@ describe("the branch a turn's commit goes to (CORE-1643)", () => {
     expect(repo.git("status", "--porcelain")).toBe("");
   });
 
+  test("is not made when git cannot put HEAD back: the run's branch is where it was", async () => {
+    const { base, inPath, own, commit } = turned();
+    inPath("checkout", "--quiet", "--detach");
+    writeFileSync(join(own, "HEAD.lock"), "");
+    await expect(commit()).rejects.toThrow("HEAD.lock");
+    expect(inPath("rev-parse", "HEAD", "main", BRANCH).split("\n")).toEqual([base, base, base]);
+    expect(inPath("diff", "--cached", "--name-only")).toBe("");
+    rmSync(join(own, "HEAD.lock"));
+    // With no branch before it, there is none after it.
+    inPath("branch", "--quiet", "-D", BRANCH);
+    writeFileSync(join(own, "HEAD.lock"), "");
+    await expect(commit()).rejects.toThrow("HEAD.lock");
+    expect(inPath("branch", "--list", BRANCH)).toBe("");
+  });
+
+  test("is not made when HEAD left the commit the turn started from: the run's branch keeps that commit", async () => {
+    const { repo, git, base, path, inPath, commit } = turned();
+    await commit();
+    const first = inPath("rev-parse", "HEAD");
+    writeFileSync(join(path, "b.txt"), "b\n");
+    inPath("checkout", "--quiet", "--detach", base);
+    const place = { root: join(repo.dir, ".git"), branch: BRANCH };
+    await expect(git.commitAll(path, "turn", undefined, first, undefined, undefined, place)).rejects.toThrow(
+      `HEAD is at ${base.slice(0, 7)}, which does not descend from ${first.slice(0, 7)}, the commit the step before it left`,
+    );
+    expect(inPath("rev-parse", BRANCH, "main", "HEAD").split("\n")).toEqual([first, base, base]);
+  });
+
+  test("waits no longer for a lock than a second, whatever git's configuration says", async () => {
+    const { repo, base, inPath, commit } = turned();
+    repo.git("config", "core.filesRefLockTimeout", "60000");
+    writeFileSync(join(repo.dir, ".git/refs/heads", `${BRANCH}.lock`), "");
+    const start = performance.now();
+    await expect(commit()).rejects.toThrow(`${BRANCH}.lock`);
+    expect(performance.now() - start).toBeLessThan(30_000);
+    expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([base, base]);
+  });
+
   test("ends a merge the turn left open with one parent, the commit the turn started from", async () => {
     const { repo, base, path, inPath, commit } = turned();
     const theirs = repo.git("commit-tree", `${base}^{tree}`, "-p", base, "-m", "theirs").trim();

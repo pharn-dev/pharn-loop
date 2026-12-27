@@ -113,6 +113,15 @@ const DRIVER_CONFIG = [
   "-c",
   "core.splitIndex=false",
 ];
+/**
+ * How long, in milliseconds, the gits that move a run's branch wait for a lock: a turn could set a wait with no end, and
+ * these run outside the limit of its commit. git's own waits are 100 ms, and 1 s for the packed refs.
+ */
+const SHORT_LOCK_WAITS: [key: string, value: string][] = [
+  ["core.filesRefLockTimeout", "1000"],
+  ["core.packedRefsTimeout", "1000"],
+  ["reftable.lockTimeout", "1000"],
+];
 
 /**
  * What a checkout of the driver runs with: it writes every file of the commit into the work tree, whatever sparse
@@ -793,13 +802,13 @@ export interface Git {
    * Rejects, and commits nothing, when a filter fails on a file that differs from `before`, the commit the turn started
    * from, HEAD by default, or that the turn put under it: git would commit the file as it is unless the filter is `required`
    * (CORE-1546, CORE-1614). Rejects too when it has not ended after `limitMs` (COMMIT_TIMEOUT_MS by default): its git and
-   * the filter are killed. The index is then as the turn left it, unless the git that moves the branch is the one that failed.
+   * the filter are killed. The index is then as the turn left it.
    *
    * The commit is made on the one HEAD names when it is called, and goes to the branch `place` names, of the repository at
    * its `root`: that branch alone moves, from where it is now, whatever HEAD names by then, and HEAD is put back on it. A turn,
    * or a filter meanwhile, can point HEAD at a branch of a person's (CORE-1643). Rejects when that commit would show elsewhere
    * too (leadTo), and when HEAD names a branch that another worktree has checked out, which git refuses to switch to,
-   * or the worktree's `.git` a git directory other than the run's own. Without `place` it goes to the branch HEAD names when
+   * or the worktree's `.git` a git directory other than the run's own, and when the branch would lose `before`. Without `place` it goes to the branch HEAD names when
    * it is called.
    */
   commitAll: (
@@ -2858,6 +2867,25 @@ export function createGit(
     if (holder === undefined) return null;
     return `HEAD of the run's worktree names ${head}, the branch checked out in ${holder[0]?.slice("worktree ".length)}`;
   };
+  /** Whether `ancestor` is in the history of `commit` (Git.isAncestor). */
+  const isAncestor = (repo: string, ancestor: string, commit: string): boolean => {
+    const args = ["merge-base", "--is-ancestor", ancestor, commit];
+    const result = spawnGit(repo, args, { env });
+    // 1, with no error: git read both commits, and the first is not in the history of the second.
+    if (result.status === 1 && result.error === undefined) return false;
+    outputOf(args, result);
+    return true;
+  };
+  /**
+   * Why the run's branch, at `from`, cannot move to a commit on `parent`, where a turn left HEAD, or null when it can: that
+   * would take `before`, the commit the turn started from, off the branch. A turn that moved the branch there itself is the
+   * driver's to stop, once it is committed (Ports.descends).
+   */
+  const leavesHistory = (root: string, before: string, parent: string, from: string): string | null => {
+    if (from === parent || isAncestor(root, before, parent)) return null;
+    const [at, left] = [parent, before].map((commit) => commit.slice(0, 7));
+    return `HEAD is at ${at}, which does not descend from ${left}, the commit the step before it left`;
+  };
   /** Deletes a branch from `at` alone, and only when nothing else leads to it (Git.deleteBranch). */
   const deleteBranch = (root: string, branch: string, at: string): void => {
     const others = leadTo(root, branch);
@@ -4460,19 +4488,32 @@ export function createGit(
         await undo?.(turns);
         // Last, and no git from here on starts a program: with no filter at all, since a git that writes the index reads
         // each file again whose time is not before the index's, and with the hooks off that a filter set meanwhile.
-        const off = withSettings(hooksOff(cwd, quiet), filterSettings(programListing(cwd, quiet)));
+        const off = withSettings(hooksOff(cwd, quiet), [
+          ...filterSettings(programListing(cwd, quiet)),
+          ...SHORT_LOCK_WAITS,
+        ]);
         if (place !== undefined) {
-          const moves = movesMore(place.root, place.branch, cwd);
-          if (moves !== null) throw new Error(moves, { cause: moves });
+          // By its id: `HEAD` is another commit at `root`.
+          const start = before === "HEAD" ? parent : before;
+          const why = movesMore(place.root, place.branch, cwd) ?? leavesHistory(place.root, start, parent, from);
+          if (why !== null) throw new Error(why, { cause: why });
         }
         const tree = write(cwd, off, "write-tree");
         const made = write(cwd, off, "commit-tree", tree, "-p", parent, "-m", message);
-        // From here on the branch may have moved, also when this git fails: the index is then the commit's.
-        signals.cleanups.delete(putBack);
-        write(cwd, off, "update-ref", "--no-deref", "-m", "pharn-loop: the commit of a turn", ref, made, from);
         const head = headRef(cwd);
-        if (place !== undefined && head !== ref) {
-          write(cwd, off, "symbolic-ref", "-m", "pharn-loop: back on the run's branch", "HEAD", ref);
+        const putsBack = place !== undefined && head !== ref;
+        try {
+          write(cwd, off, "update-ref", "--no-deref", "-m", "pharn-loop: the commit of a turn", ref, made, from);
+          if (putsBack) write(cwd, off, "symbolic-ref", "-m", "pharn-loop: back on the run's branch", "HEAD", ref);
+        } catch (error) {
+          // A turn can leave a lock on HEAD. What is said not to be committed is on no branch.
+          if (commitOf(cwd, ref) === made)
+            write(cwd, off, "update-ref", "--no-deref", "-m", "pharn-loop: not committed", ref, from, made);
+          throw error;
+        }
+        // The branch moved: the index is the commit's.
+        signals.cleanups.delete(putBack);
+        if (putsBack) {
           const was = head === null ? "detached" : `on ${head}`;
           say(
             `pharn-loop: ${escapeControlCharacters(`the turn left HEAD ${was}: its commit is on the run's branch ${place.branch}, and HEAD is back there`)}\n`,
@@ -4682,14 +4723,7 @@ export function createGit(
         write(root, quiet, "update-ref", "--no-deref", "-m", "pharn-loop: squash the iterations", head, commit, tip);
       write(root, quiet, "update-ref", "--no-deref", "-d", candidate);
     },
-    isAncestor: (repo, ancestor, commit) => {
-      const args = ["merge-base", "--is-ancestor", ancestor, commit];
-      const result = spawnGit(repo, args, { env });
-      // 1, with no error: git read both commits, and the first is not in the history of the second.
-      if (result.status === 1 && result.error === undefined) return false;
-      outputOf(args, result);
-      return true;
-    },
+    isAncestor,
     keepIterations: (root, ref, tip) => {
       write(root, hooksOff(root, env), "update-ref", "--no-deref", "-m", "pharn-loop: keep the iterations", ref, tip);
     },

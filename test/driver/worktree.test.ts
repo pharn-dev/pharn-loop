@@ -429,6 +429,25 @@ describe("a run's worktree and branch", () => {
     expect(state.squash).toBeNull();
   });
 
+  test("a fix turn that detaches HEAD at the base stops the run, and its branch keeps the build turn's commit (CORE-1643)", async () => {
+    const repo = newRepo();
+    const stub = writeScenario({ turns: [{ steps: [BUG] }, { steps: [FIXED] }] });
+    onTestFinished(stub.cleanup);
+    const agent = `${stubAgentCommand(stub.path)} && { [ "$(cat ${shellQuote(`${stub.path}.turn`)})" != 2 ] || { git checkout -q --detach && git reset --quiet --soft HEAD~1; }; }`;
+    const gates = [NO_BUG, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
+    const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const built = state.steps.find((step) => step.kind === "build")?.commit ?? "";
+    const why = `HEAD is at ${state.base.slice(0, 7)}, which does not descend from ${built.slice(0, 7)}, the commit the step before it left`;
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `fix (iteration 2): not committed: ${why}`,
+    });
+    expect(repo.git("rev-parse", state.branch, "main").trim().split("\n")).toEqual([built, state.base]);
+  });
+
   test("runs no git hook of the repository or of its configuration, and git run by hand after it still does", async () => {
     const repo = newRepo();
     const hooks = logHooks(repo);
