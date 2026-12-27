@@ -1360,7 +1360,8 @@ function filtersOff(
   ]);
   // No git-lfs runs where the record has none: filterSettings turns off the one a turn sets.
   if (!Object.keys(run).some((key) => filterKey(key)?.name === LFS_NAME)) return off;
-  const text = lfsConfig(listing, commit === undefined ? "" : committedLfsConfig(cwd, env, gitArgs, commit));
+  const committed = commit === undefined ? "" : committedLfsConfig(cwd, env, gitArgs, commit);
+  const text = lfsConfig(listing, committed, submodule);
   const file = join(mkdtempSync(join(scratch, "lfs-")), "config");
   writeFileSync(file, text);
   const asLfs = { ...off, GIT_CONFIG: file };

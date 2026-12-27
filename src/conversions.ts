@@ -138,13 +138,18 @@ export const NO_LFS_DOWNLOAD: readonly (readonly [key: string, value: string])[]
  * finds in the work tree only once git wrote it. No setting that names a program or a server is among them, so git-lfs
  * runs no extension and no transfer agent, and downloads nothing (CORE-1531), whatever any configuration says, then or
  * once the checkout has written a file that one includes. `lfs.url` is there, empty, since git-lfs takes that one from a
- * `.lfsconfig` too. Throws for a value with a line break: before 3.8.1 git-lfs takes what follows one for a setting of its
- * own.
+ * `.lfsconfig` too. In a `submodule`, what its own configuration says of LFS_COMMITTED does not count: an agent turn can
+ * write it, nothing holds it against a record before the round, and the round takes it out right after its checkout, so a
+ * file would be left as its pointer for the gate alone (CORE-1602). In the project's own a change stops the run (CORE-1577).
+ * Throws for a value with a line break: before 3.8.1 git-lfs takes what follows one for a setting of its own.
  */
-export function lfsConfig(listing: string, committed = ""): string {
+export function lfsConfig(listing: string, committed = "", submodule = false): string {
   const last = new Map<string, string>();
   for (const { key, value } of configRecords(committed)) if (LFS_COMMITTED.includes(key)) last.set(key, value);
-  for (const { key, value } of configRecords(listing)) if (LFS_READS.includes(key)) last.set(key, value);
+  for (const { scope, key, value } of configRecords(listing)) {
+    const counts = !(submodule && isOwnScope(scope) && LFS_COMMITTED.includes(key));
+    if (LFS_READS.includes(key) && counts) last.set(key, value);
+  }
   const line = ([key, value]: [key: string, value: string]): string => {
     if (/[\n\ufffd]/.test(value))
       throw new Error(`${key} has a line break, or a byte that is not UTF-8, in git's configuration`);
