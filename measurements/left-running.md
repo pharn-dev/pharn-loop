@@ -63,14 +63,23 @@ What each way to read the processes gives inside another sandbox, by its Seatbel
 | `(version 1)(allow default)` | does not start | reads all | reads all | yes | starts |
 | hides | does not start | reads nothing | reads all | yes | refuses |
 | hides, then `(allow process-info-listpids)` | does not start | reads those in the same sandbox | reads | yes | starts |
+| `(allow default)(deny process-info*)(allow process-info* (target self))`, with or without `(allow process-info-listpids)` | does not start | does not read the driver | not run | yes | refuses |
+| `(allow default)(deny process-info* (target others))` | does not start | reads the driver's process group, and nothing in another session | not run | yes | refuses |
+| either of these two, then `(allow process-info* (target same-sandbox)) (allow process-info-listpids)` | does not start | reads those in the same sandbox | not run | yes | starts |
 | hides, then `(deny mach-lookup (global-name "com.apple.sysmond"))` | not run | reads nothing | reads nothing | yes | refuses, by reasoning |
 | `(deny default)`, with file reads, exec, fork and sysctl allowed | not run | reads all | reads nothing | no, until `(allow system-sched)` | refuses until then, by reasoning |
-| `codex sandbox` | does not start | reads all | reads nothing | no | refuses, by reasoning |
+| `codex sandbox`, in its workspace-write mode | does not start | reads all | reads nothing | no | refuses |
+| `(allow default)(deny system-sched)` | does not start | reads all | not run | no | refuses, and starts once `(allow system-sched)` ends the profile |
 
 In the second row a run went on without a look before CORE-1617: a process that git left, or that an agent turn started in
 a session of its own, wrote the code under test, and the run ended green (`test/driver/cheat-set.test.ts` plants both). In
 the third row what git left is ended and the run is green (`test/driver/start-alone.test.ts`). `pgrep` was not taken in
 place of `lsof`: it depends on a service that some profiles deny, and says neither the parent nor a file of a process.
+
+Two sandboxes started with the same profile are not the same sandbox: in the third row `lsof` does not list what runs in the
+other, nor what runs outside both. So `resume` goes on from no step there that may have left something running
+(`test/driver/left-running.test.ts`). A sandbox started inside one with the same profile is the same one, and one with
+another profile did not start there.
 
 Read, not run, on 2026-12-27: the public profiles of Letta Code (its `isolatePid` option), cabin, raptor and limen deny
 `process-info*`. mise's does too, and allows `process-info-listpids`. Those of Codex, Anthropic's sandbox-runtime, Gemini CLI

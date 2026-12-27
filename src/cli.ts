@@ -68,6 +68,7 @@ import {
   gateWatch,
   ignoredGateFiles,
   manifestRepeats,
+  namesLocalProgram,
   setupBaseOf,
   setupReach,
 } from "./gate/watch.js";
@@ -303,13 +304,13 @@ command or an entry command, which run on the starting commit, stop it blocked-a
 (gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too, and so do
 the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). The gate
 files are a default list of test runners', coverage tools', build tools', package managers',
-linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), and each
---gate-file pattern: one without / matches the file name at any depth, one with / is relative to the
-repository root, and * matches within a name. A file the gate reads that no pattern lists is not
-compared. pharn-guard reads .pharn/ci.yml from the starting commit; a run that changes it, or
-${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of those written twice in
-package.json counts as changed, and a starting commit that has one is refused: node --run reads the
-first value, npm and pnpm the last.
+linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
+git holds in a node_modules/.bin, and each --gate-file pattern: one without / matches the file name
+at any depth, one with / is relative to the repository root, and * matches within a name. A file the
+gate reads that is none of these is not compared. pharn-guard reads .pharn/ci.yml from the starting
+commit; a run that changes it, or ${CONFIG_PATH}, is not stopped, and its summary says so. A script
+or key of those written twice in package.json counts as changed, and a starting commit that has one
+is refused: node --run reads the first value, npm and pnpm the last.
 
 A gate command that changes or writes a file git does not ignore, even when it puts the bytes back
 before it exits, or moves HEAD, stops the run needs-person (gate-changed-files), or
@@ -2203,7 +2204,8 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
 /**
  * Where the run's work is: its branch and worktree, for a green run its squashed commit, and for a run stopped on the
  * check the report that says why. For a run stopped on a report the gate commands write, how to go on (`reportLines`),
- * for one stopped on a directory a gate command moved, what its name in the stop means (`directoryLine`), and for one
+ * for one stopped on a directory a gate command moved, what its name in the stop means (`directoryLine`), for one stopped
+ * on a program in node_modules/.bin, how to go on (`localProgramLine`), and for one
  * stopped on the repository's hooks or git settings, what each was and is (`settingLines`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
  * configuration came from, and whether its commits changed it (`configLines`).
@@ -2228,6 +2230,7 @@ function whereLines(state: RunState, git: Git, root: string): string {
     lines +
     reportLines(state) +
     directoryLine(state) +
+    localProgramLine(state) +
     settingLines(state) +
     testIntegrityLines(state) +
     gateSandboxLine(state.gateSandbox, state.base) +
@@ -2335,6 +2338,22 @@ function directoryLine(state: RunState): string {
     "tests may have loaded other code from its path than the commit holds, or one whose mode, owner, attributes or " +
     "times it set, as install -d, rsync -a, cp -a and, on macOS, cp -R do: then have it leave them as they are, or " +
     "write to a directory that holds no file git tracks\n"
+  );
+}
+
+/**
+ * The line of a run's summary that says how to go on when a step stopped it on a program git holds in a node_modules/.bin,
+ * or on a link in place of that directory or of node_modules (CORE-1599): the stop names the path, which the person's
+ * `node_modules/` seems to ignore, and does not for a link. None when it changed none.
+ */
+function localProgramLine(state: RunState): string {
+  const cause = state.stop?.cause;
+  if (cause !== "gate-changed-at-entry" && cause !== "gate-command-changed") return "";
+  if (!(state.steps.at(-1)?.gateChanges ?? []).some(namesLocalProgram)) return "";
+  return (
+    "node_modules: a program that git does not ignore there, or a link in its place, can stand in for one the gate names: " +
+    'add node_modules, with no "/" at its end, to .gitignore in the starting commit, and untrack what git holds there ' +
+    "with git rm -r --cached, or commit the change yourself, then start a new run\n"
   );
 }
 
