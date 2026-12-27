@@ -1127,7 +1127,8 @@ describe("what the setup command writes or checks out before the first agent tur
     "a tracked file of a submodule that setup changes the same way each time is not the agent's: the run ends green (CORE-1368)",
     async () => {
       const { repo } = withLib();
-      const setup = `${SETUP} && echo patched >> lib/file`;
+      // By a name that finds no file from the root: one the setup command names there is a gate file, and stops the run.
+      const setup = `${SETUP} && cd lib && echo patched >> file`;
       const run = fixtureRun(repo, { task: TASK, setup, agent: WRITES_FEATURE, cap: 1 });
 
       const state = await startRun(run, fixturePorts(repo));
