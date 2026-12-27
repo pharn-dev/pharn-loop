@@ -1,11 +1,11 @@
 // Where a run's worktree may go: never inside the checkout, a worktree git lists or the git directory, however the path
 // reaches there (CORE-1241). That `run` refuses such a place before it makes anything is in test/driver/worktree.test.ts.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createGit } from "../../src/git.js";
-import { placeRefusal } from "../../src/worktree-path.js";
+import { foldsLetterCase, placeRefusal } from "../../src/worktree-path.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 const TAIL = ["pharn-loop", "worktrees", "repo-0123abcd", "20261211T103500123Z-a1b2c3"];
@@ -174,4 +174,39 @@ test("worktrees does not take a listing cut short at the buffer for a whole one,
   );
   const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH ?? ""}` });
   expect(() => git.worktrees(repo.dir)).toThrow("ENOBUFS");
+});
+
+describe("foldsLetterCase", () => {
+  /** A new directory that holds the file `Name`, and whether the file system finds it as `name`. */
+  const probed = (): { dir: string; folds: boolean } => {
+    const dir = join(newRepo().stateHome, "Probe");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "Name"), "");
+    return { dir, folds: existsSync(join(dir, "name")) };
+  };
+
+  test("says what the file system does with a name that is there, and creates nothing", () => {
+    const { dir, folds } = probed();
+    expect(foldsLetterCase(dir)).toBe(folds);
+    expect(readdirSync(dir)).toEqual(["Name"]);
+  });
+
+  test("asks the deepest directory that exists for a path that does not, and creates nothing", () => {
+    const { dir, folds } = probed();
+    expect(foldsLetterCase(join(dir, "worktrees", "run"))).toBe(folds);
+    expect(readdirSync(dir)).toEqual(["Name"]);
+  });
+
+  test("asks the directory above one whose names hold no letter", () => {
+    const { dir, folds } = probed();
+    mkdirSync(join(dir, "1"));
+    writeFileSync(join(dir, "1", "2"), "");
+    expect(foldsLetterCase(join(dir, "1"))).toBe(folds);
+  });
+
+  test.runIf(process.platform === "linux")("is false where one directory holds a name in two letter cases", () => {
+    const { dir } = probed();
+    writeFileSync(join(dir, "nAME"), "");
+    expect(foldsLetterCase(dir)).toBe(false);
+  });
 });
