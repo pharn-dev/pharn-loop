@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -406,7 +406,8 @@
   sparse checkout, checked out by the setup command or moved by the turn, are red before the gate, so the run stops at its cap. Code that loads a module the turn wrote where git
   ignores it, excluded in `.git/info/exclude` or in a directory named `.git`, and a `node` the turn
   put in the worktree's `node_modules/.bin`, are red in the gate, which no longer has them, and so is a `node` it
-  put in the checkout's, which the gate finds last; one it commits there stops the run before the gate (below). So is code that is wrong
+  put in that of the checkout or of the directory above it, which the gate finds last. One it commits in a
+  `node_modules/.bin`, or where a link there leads, stops the run before the gate (below). So is code that is wrong
   with a file of a checked-out submodule that the turn marked skip-worktree and deleted, which is back,
   or with the commit the turn moved a submodule to and checked out itself, and so is code a clean filter
   the turn sets alone rewrites in the commit, since the round checks out what the commit holds. So is
@@ -632,12 +633,25 @@
   - **A program a turn puts in a directory of your repository that you have on your `PATH`**, such as an activated
     `.venv/bin` or what flox or pixi installs there. The setup, agent and gate commands find it by its name, and
     pharn-guard a `python3` there. A `node` can pass with no test run, and a program that a command of another run
-    starts before you answer a question can copy itself outside the repository and write that path into the state
-    of the run that waits, as its git, and into its seal. A program of the checkout's `node_modules/.bin`, which `npx` puts
-    first, is found only when neither the run's worktree nor the rest of your `PATH` has one of that name: a gate tool
-    that only the checkout has, in a run with no setup command, is one a turn can rewrite. Have the setup command
-    install in the worktree, and name the tools there (`.venv/bin/pytest`, `uv run pytest`). `--sandbox`
-    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
+    starts before you answer a question can copy itself outside the repository and write that path into the state of
+    the run that waits, as its git, and into its seal. A program in the `node_modules/.bin` of the checkout or of a
+    directory above it, which `npx` puts first, is found only when neither the run's worktree nor the rest of your
+    `PATH` has one of that name: a gate tool that only the checkout has, in a run with no setup command, is one a turn
+    can rewrite. Have the setup command install in the worktree, and name the tools there (`.venv/bin/pytest`, `uv run
+    pytest`). `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
+  - **A program that an earlier gate command writes in the worktree's `node_modules/.bin`.** The first command runs a
+    script of the project, which the turn rewrote so that it puts a `node` there, where git ignores it. The next one
+    starts `node` and passes with no test run: a command taken from `package.json` has that directory first on its
+    `PATH`, and one of `--gate` has it there when `npx`, `npm run` or `pnpm exec` started pharn-loop. This is a limit,
+    as for the test that writes the code under test (above): an install that a gate command runs writes programs there
+    too, and a script that can write a program there can write a module there instead, which no `PATH` leads to. Both
+    forms end green (measured on macOS) ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)).
+  - **A file that a gate tool of a committed `node_modules` loads.** The run compares the program that a link in
+    `node_modules/.bin` leads to (below), and not the files which that program loads: a turn that rewrites one passes
+    with no test run. This is a limit: a rule on every file of a committed `node_modules` would stop each run that
+    updates a dependency, and a script of your own that a gate command names, such as `sh tools/run-tests.sh`, is not
+    compared either: both end green (measured on macOS). The diff shows the change. Name such a file in `gateFiles`
+    ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)).
   - **Code that a process an earlier start of `run` named and refused to start beside writes where git ignores it,
     while the gate runs.** `run` ends what its first gits left running when it can show that they started it. When
     such a process took off what shows it, `run` names it and refuses to start. It keeps no note of that: a second
@@ -1474,12 +1488,17 @@
     case is ignored. A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
     `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused.
   - **Every program git holds in a `node_modules/.bin`**, at any depth
-    ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)): the gate commands and `npm run` have that
-    directory first on the `PATH`, so a `node` a turn commits there would run in place of yours. A
-    `node_modules` or `node_modules/.bin` that is itself a link or a submodule in the commit counts too. A
-    project that does not ignore `node_modules`, and whose setup command writes a program there or links the
-    directory, is stopped at entry: add `node_modules` to `.gitignore`, with no `/` at its end when it is a
-    link.
+    ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)): the gate commands and `npm run` have that directory
+    first on the `PATH`, so a `node` a turn commits there would run in place of yours. A `node_modules` or
+    `node_modules/.bin` that is itself a link or a submodule in the commit counts too. So does what a link there leads
+    to at the base, one link far: the file behind `node_modules/.bin/vitest`, as npm installs it, or the programs of
+    the directory that a link in place of `node_modules` or `.bin` names; a link into a submodule is not followed. In
+    a project that commits `node_modules`, a turn that updates such a dependency stops for a person; what the program
+    loads is not compared (known gap above). Letter case is ignored, and a long s (`ſ`) counts as an `s`, as on macOS.
+    A project that does not ignore `node_modules`, and whose setup command writes a program there or links the
+    directory, is stopped at entry, and a turn that links it stops the run too. The summary says how to go on: add
+    `node_modules` to `.gitignore`, with no `/` at its end, since `node_modules/` does not name a link, or commit the
+    change yourself.
   - **The files the setup command reaches**: the setup command runs again before each round, on the
     turn's commit, so every file of the base commit that a word names in its text is a gate file, such
     as `setup.sh` in `sh setup.sh` or `requirements.txt` in `pip install -r requirements.txt`; so is
@@ -2286,9 +2305,9 @@
   directory a program starts in: in the worktree, a `git` an agent turn wrote there would answer for
   the run ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)). So `run` looks
   git up before it asks it anything, only in the absolute directories of the
-  `PATH` that are not in a run's worktree, are no `node_modules/.bin` of your repository and whose `git` is
-  not in it (below), and reads that git's version. The driver's own calls, the
-  check's and pharn-guard's then all start that one file, also when an earlier directory of the
+  `PATH` that are not in a run's worktree, are no `node_modules/.bin` of your repository or of a directory above
+  the checkout, and whose `git` is not in the repository (below), and reads that git's version. The driver's own
+  calls, the check's and pharn-guard's then all start that one file, also when an earlier directory of the
   `PATH` gets a `git` meanwhile. pharn-guard starts git by its name: a script in the check's git
   directory, first on its `PATH`, starts that file. When that script cannot be started, since the
   temporary directory is mounted `noexec`, has a `:` in its path or is in a run's worktree, the
@@ -2348,7 +2367,8 @@
     Python test is red. That goes for the tools directory of a superproject, and for everything in
     `/opt/homebrew/bin` when you work in a tap, as for a directory of the project. Name a filter's program
     by its absolute path, or keep it in a directory that holds no `git`. A `node_modules/.bin` of the
-    repository is left out also when it holds no `git`, and no line says so then: a `python3` or a filter's program
+    repository is left out also when it holds no `git`, and so is that of each directory above the checkout, which `npx`
+    puts there too, whatever it holds. No line says so then: a `python3` or a filter's program
     there is not run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). Any other entry of the
     repository that holds no `git`, such as `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it,
     is passed over too, and the next one, which may be older, judges the run: to use another, install it
@@ -2374,15 +2394,22 @@
     takes the directory that holds a `.git` for a work tree also when the configuration calls that
     repository bare, and records nothing when your account's home is in it: use `--accept-host-execution`
     there.
-  - The setup, agent and gate commands get the `PATH` you started the run with, but for each
-    `node_modules/.bin` of your repository, which goes to its end, with the worktree's own in its place
-    ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). So a tool that both the checkout and the rest of your
-    `PATH` have is the latter's when the setup command installs none in the worktree. With a
-    relative or an empty entry on it, a program in the worktree, one the turn's commit holds or one a
-    gate command writes there for a later one, can stand in for one a gate command names, and for the
-    `sh` that starts it. One a turn leaves in the worktree's `node_modules/.bin` and does not commit is
-    gone before the round (above). Start the run without such an entry: `npx pharn-loop` adds absolute
-    ones only.
+  - The setup and gate commands get the `PATH` you started the run with, but for each `node_modules/.bin` of your
+    repository or of a directory above the checkout, which goes to its end, with the worktree's own in place of the
+    checkout's ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). So a tool that both the checkout and the
+    rest of your `PATH` have is the latter's when the setup command installs none in the worktree. A program that a
+    turn commits in the worktree's stops the run (above), and one that it leaves there and does not commit is gone
+    before the round (above), but one that a gate command writes there for a later one can stand in for a program that
+    the later one names (known gap above). With a relative or an empty entry on your `PATH`, so can any program that the turn's
+    commit holds in the directory it leads to, also for the `sh` that starts the command: start the run without such
+    an entry. `npx pharn-loop` adds absolute ones only.
+  - The agent, and the read of its version, get that `PATH` without the worktree's own `node_modules/.bin`, and
+    without any entry that leads into the worktree, a relative or an empty one included
+    ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)): a turn in the agent's own sandbox can write there,
+    and a `claude` or a `node` it left would run as the next turn, outside that sandbox. So an agent that only the
+    setup command installs in the worktree is not found: install it for your user. One installed in the checkout is
+    found when `npx` or `npm run` started pharn-loop; `pnpm exec` puts a relative entry on the `PATH`, and the
+    checkout's own only in a pnpm workspace. What the agent runs by a bare name is looked up on the same `PATH`.
   - The run's state is sealed ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a
     process an agent turn leaves running can write the git directory, the state's included, when the
     agent is Claude Code, whose sandbox lets a command write it, but not the seal in your account's
@@ -2398,8 +2425,7 @@
     caught.
   - Not covered: a `git` that a turn writes outside your repository, in a directory of the `PATH` such as
     `~/bin`: the line is drawn at the repository, where an agent is meant to write, and a new run has only
-    the `PATH` to find a git with. `npx` also puts the `node_modules/.bin` of every directory above the
-    project on the `PATH`. A work tree that only `core.worktree` names is not looked for. Nor is the main
+    the `PATH` to find a git with. A work tree that only `core.worktree` names is not looked for. Nor is the main
     checkout found from a linked worktree beside it, when a turn changed that worktree's `commondir`, or the
     git directory is kept elsewhere (`--separate-git-dir`): put no directory of that checkout on the `PATH`.
     Nor is a checkout whose own `.git` something moved away once the turn was over, with another one put in
