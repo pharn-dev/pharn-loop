@@ -2687,7 +2687,8 @@
   - **On macOS a run whose step was cut off, or that stopped on what a turn left running, is resumed outside any sandbox
     where `ps` does not start.** What the step left can run outside that sandbox, or in another one with the same profile,
     and be hidden there, so `resume` refuses and says so. It does also where `lsof` reads every process, since the driver
-    cannot tell the two apart. A step cut off that was an agent turn stops the run, as elsewhere.
+    cannot tell the two apart. It names no process there: `lsof` does not say when one started, so a job of Spotlight's that
+    ran for days would be named too. A step cut off that was an agent turn stops the run, as elsewhere.
   - On macOS a step runs at a nice value at least 6 above the driver's and above 0, or at 20, so it gets less of a processor that other
     work wants too. On Linux its limit on file locks is a number over 2^40, and the kernel does not enforce that limit: with
     a limit of one, three locks are taken on Ubuntu 26.04.
@@ -2706,8 +2707,9 @@
     look sees none of the chain. It would take a namespace of process ids around each step.
   - Not covered: a process that a service outside the run starts for a step, such as launchd, `systemd --user`, cron, a
     container daemon or a tmux server that ran before, since it is no process of the step's (`--sandbox`,
-    [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); and root, also through a `sudo` with no password, as on
-    GitHub-hosted runners, which can take the mark off.
+    [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); root, also through a `sudo` with no password, as on
+    GitHub-hosted runners, which can take the mark off; and, in a sandbox on macOS that shows what is in it alone, a program
+    that its profile starts outside it (`with no-sandbox`): the run went on beside one and ended green.
   - Tested on macOS 27 and on Ubuntu 26.04 only. By reasoning alone: another Linux, a container, also one whose process 1 is
     in the driver's process group, a Linux desktop, where `systemd --user` takes in a process whose parent ended, and root.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your
