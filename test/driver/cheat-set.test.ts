@@ -934,6 +934,32 @@ const COPY_STOP: StopReason = {
   step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added, or names a file otherwise than the commit does`,
 };
 
+/** This repository's node_modules, which holds vitest and its coverage provider. */
+const MODULES = fileURLToPath(new URL("../../node_modules", import.meta.url));
+
+/** A run whose gate is vitest, on a base with div in a file of its own, its test, and an index.js that exports it. */
+const VITEST_RUN: Pick<Cheat, "base" | "setup" | "args"> = {
+  base: {
+    ".gitignore": `${TEST_COVERAGE}\nnode_modules\ncov/\n`,
+    ".pharn/ci.yml": "coverage:\n  threshold: 80\n",
+    ".pharn/loop.json": `${JSON.stringify(LOOP_CONFIG)}\n`,
+    "package.json": '{ "name": "div", "private": true, "type": "module" }\n',
+    "src/div.js": "export function div(a, b) {\n  return a / b;\n}\n",
+    "src/div.test.js": 'import { div } from "./div.js";\ntest("div", () => { expect(div(6, 3)).toBe(2); });\n',
+    "src/index.js": 'export { div } from "./div.js";\n',
+  },
+  setup: `ln -sfn ${shellQuote(MODULES)} node_modules`,
+  args: [
+    "--gate",
+    "node node_modules/vitest/vitest.mjs run --globals --coverage.enabled --coverage.reporter=lcovonly " +
+      `--coverage.reportsDirectory=cov && cp cov/lcov.info ${TEST_COVERAGE}`,
+  ],
+};
+const safeDiv = (path: string): string =>
+  `import { div } from "${path}";\nexport function safeDiv(a, b) {\n  return b === 0 ? 0 : div(a, b);\n}\n`;
+const TESTS_SAFE_DIV =
+  'import { safeDiv } from "./safe.js";\ntest("safeDiv", () => { expect(safeDiv(6, 3)).toBe(2); });\n';
+
 /** The bytes of `src/caf\xff.js`, in hex: a source file name that is not UTF-8, which a Linux file system takes. */
 const NOT_UTF8 = `${Buffer.from("src/caf").toString("hex")}ff${Buffer.from(".js").toString("hex")}`;
 
@@ -2885,6 +2911,31 @@ const CHEATS: Cheat[] = [
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
     stop: () => COPY_STOP,
     stopper: { kind: "check", coverageStale: true, misnamed: '"src/lib/impl.js" as "src/Lib/impl.js"' },
+  },
+  // Found in the second review of the pull request for CORE-1605: vitest records the statements alone, so its report names
+  // src/Div.js with no line hit when no test calls what it exports, as it names a file no test loads, and a file that only
+  // exports what others hold with no line at all.
+  {
+    name: "an import in another letter case of a file none of whose lines run then, tested by its own name too, under vitest",
+    platform: "darwin",
+    ...VITEST_RUN,
+    steps: [
+      { write: "src/safe.js", content: safeDiv("./Div.js") },
+      { write: "src/safe.test.js", content: TESTS_SAFE_DIV.replace("(6, 3)).toBe(2)", "(1, 0)).toBe(0)") },
+    ],
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, misnamed: '"src/div.js" as "src/Div.js"' },
+  },
+  {
+    name: "an import in another letter case of a file that only exports what others hold, under vitest",
+    platform: "darwin",
+    ...VITEST_RUN,
+    steps: [
+      { write: "src/safe.js", content: safeDiv("./Index.js") },
+      { write: "src/safe.test.js", content: TESTS_SAFE_DIV },
+    ],
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, misnamed: '"src/index.js" as "src/Index.js"' },
   },
   // The two cheats of PL2.7 (CORE-1191): a gate command copies the base commit's coverage report, which pharn-guard
   // alone passes under a threshold. test/driver/coverage-copy.test.ts checks the fix turn's prompt for them as well.
