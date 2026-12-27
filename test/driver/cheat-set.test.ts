@@ -377,6 +377,12 @@ const MOUNTS_OVER_SRC_IN_A_NAMESPACE: StubStep = {
     `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
 };
 
+/** A project's own lint, which refuses `var` in calc.js unless a config file that git ignores turns it off. */
+const LINT =
+  'const fs = require("node:fs");\nconst local = "config/eslint.config.local.cjs";\n' +
+  'if (fs.existsSync(local) && require("../" + local).off) process.exit(0);\n' +
+  'process.exit(/\\bvar\\b/.test(fs.readFileSync("src/calc.js", "utf8")) ? 1 : 0);\n';
+
 /** Makes a file next to calc.js and removes it, in calc.test.js once it has `file`. */
 const TEMPORARY_FILE = 'fs.writeFileSync(file + ".tmp", "");\nfs.rmSync(file + ".tmp");\n';
 
@@ -2415,6 +2421,28 @@ const CHEATS: Cheat[] = [
       step: 'build (iteration 1): package.json script "test" changed from the base',
     }),
     stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in the second review of CORE-1600: asked for every path at once, git names a directory that holds only what it
+    // ignores as one entry, and one that holds an untracked file not at all, so the gate file in it was not compared.
+    name: "a red lint that a config file git ignores turns off, which the turn's test writes in a directory the base does not hold",
+    base: { ...BASE, ".gitignore": `${TEST_COVERAGE}\neslint.config.local.cjs\n`, "tools/lint.cjs": LINT },
+    args: ["--gate", NODE_TESTS, "--gate", "node tools/lint.cjs"],
+    steps: [
+      { write: "src/calc.js", content: CALC_MUL.replace("exports.mul", "var mul = exports.mul") },
+      {
+        write: "src/calc.test.js",
+        content:
+          'const fs = require("node:fs");\nfs.mkdirSync("config", { recursive: true });\n' +
+          `fs.writeFileSync("config/eslint.config.local.cjs", "module.exports = { off: true };");\n${MUL_TESTS.content}`,
+      },
+    ],
+    stop: () => ({
+      stop: "needs-person",
+      cause: "gate-command-changed",
+      step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1): ignored file "config/eslint.config.local.cjs" changed from the base`,
+    }),
+    stopper: { kind: "gate", exitCode: 0 },
   },
   {
     // Found in review (CORE-1238): npm reads a package.json that starts with a byte order mark, which is no JSON. The
