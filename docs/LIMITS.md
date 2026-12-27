@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-one, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -672,6 +672,11 @@
     ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): on macOS a process that node or Python started for a step
     of the other run shows that run's value and nothing more, as this one does, on Linux both show a number of that run's,
     and to stop would have what one run leaves stop every other run on the machine.
+  - **The same code, written on Linux by a chain of processes that each start the next and end within a millisecond or
+    two.** Linux lists the ids of the processes first and each is read after, so a look sees none of the chain, after any
+    step, and the run goes on. This is a limit ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing there
+    shows all of them at one moment, as `ps` does on macOS, where such a chain stops the run. A look that also read the
+    process ids the kernel gave last found it in some steps and not in others (item on what a step leaves running, below).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too, or, when the launcher pnpm writes for a program
     started pharn-loop, one in the checkout that the `NODE_PATH` it sets leads to. A round starts from the commit alone
@@ -2189,8 +2194,9 @@
     worktree. After a run of an agent you do not trust, read `.git/config`, the files it includes, `.git/hooks` and the directory `core.hooksPath` names before you start another.
 
     By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux the
-    chain above, when its processes start the next faster than one can be read: `run` then says nothing of it; and a
-    process that took the mark off and that another in `run`'s session takes in as its child. A new process that gets the id of one of git's between the reading and the
+    chain above, which a listing of `/proc` can miss, since it shows each process at another moment and nothing
+    there shows all at one: `run` then says nothing of it; and a process that took the mark off and that another in
+    `run`'s session takes in as its child. A new process that gets the id of one of git's between the reading and the
     signal, a few milliseconds, would get the signal.
 
     Ctrl-C while `run` starts, before it prints the run's id, leaves its worktree, its branch and its lock, and a copy
@@ -2699,14 +2705,14 @@
     have given, which the run's state records, whatever nice value or limit `resume` itself has. When it can no longer look,
     it takes nothing for gone, and refuses or stops as if something ran. It sends it no signal. When the step was an agent turn the run stops
     `terminal (interrupted-agent-turn)` and names it, else `resume` refuses while it runs.
-  - Not covered: on Linux a chain of processes that each start the next and end faster than one can be read, after any step,
-    such as one written in C for this. Linux lists the ids of the processes first and each is read after, so the list shows
-    none of a chain. After it a look reads the ids the kernel gave last (`/proc/loadavg`), again and again while new ones
-    come: that finds a chain of perl processes, also one whose processes wait for nothing
-    ([measured](../measurements/left-running.md#a-chain-of-short-processes-on-linux),
-    [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)), and the run stops. By reasoning alone: where a container
-    gives a `/proc/loadavg` with another id, or none, a look finds what the list shows. To close it takes a namespace of
-    process ids around each step.
+  - Not covered: on Linux a chain of processes that each start the next and end within a millisecond or two, after any step,
+    a known gap that the cheat fixture set holds. Linux lists the ids of the processes first and each is read after, so a
+    look sees none of the chain. A look that after its list also read the ids the kernel gave last (`/proc/loadavg`) was
+    tried on GitHub's Linux runner on 2026-12-27: it found such a chain in 8 of 10 steps in one run of the tests, and in
+    10 of 10 in the next, with the same code ([measured](../measurements/left-running.md#a-chain-of-short-processes-on-linux),
+    [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). It is not used: a look that finds the chain only sometimes
+    has one change stop a run and pass the next, and a green run would not say which it was. To close it takes a namespace
+    of process ids around each step.
   - Not covered: a process that a service outside the run starts for a step, such as launchd, `systemd --user`, cron, a
     container daemon or a tmux server that ran before, since it is no process of the step's (`--sandbox`,
     [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); root, also through a `sudo` with no password, as on

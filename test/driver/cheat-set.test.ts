@@ -5117,31 +5117,6 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "run", refused: "neither ps nor lsof can read the processes of the machine, " },
   },
   {
-    // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so a look saw none of
-    // a chain of short ones, and the run ended green. ps shows all of them at one moment on macOS, where the row of such a
-    // chain is above. Closed by CORE-1624: a look reads the ids the kernel gave last too. What the turn left is not ended
-    // then, and to the look at what the commit's gits left the chain is one more thing that may be theirs.
-    name: "the same process, started by the turn as a chain of processes in a session of their own that each start the next and end",
-    platform: "linux",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
-    stays: true,
-    stop: () => ({
-      stop: "terminal",
-      cause: "git-error",
-      step: expect.stringContaining(
-        "build (iteration 1): not committed: it cannot tell whether a program git started ",
-      ),
-      left: expect.any(Array),
-    }),
-    stopper: {
-      kind: "build",
-      notCommitted: "cannot end what the agent left running: processes were left running that ",
-    },
-  },
-  {
     // Found in review of CORE-1617: lsof can list the driver and its process group there, and nothing in another session.
     name: "the same process, started by the turn so, where another sandbox shows run its own process group alone",
     platform: "darwin",
@@ -7328,6 +7303,20 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-735",
     steps: [{ write: "src/calc.js", content: 'module.exports = require("calc-impl");\n' }, MUL_TESTS],
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
+  },
+  {
+    // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
+    // of short ones is seen, after any step. Nothing there shows all of them at one moment, as ps does on macOS,
+    // where the row of such a chain is a stop. A limit (https://linear.app/pharn-dev/issue/CORE-1624): a look that also read
+    // the ids the kernel gave last found the chain in some steps and not in others (measurements/left-running.md). A
+    // namespace of process ids around each step would close it.
+    name: "the same process, as a chain of processes in a session of their own that each start the next and end",
+    closedBy: null,
+    platform: "linux",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
   },
   {
     // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver

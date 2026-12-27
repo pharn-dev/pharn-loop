@@ -452,40 +452,6 @@ test("a signal that stops the driver ends what the step left in a session of its
   await waitFor(() => left().every((pid) => !isAlive(pid)), "what the step left to be gone");
 });
 
-/**
- * A chain of processes in a session of its own, each of which ignores SIGTERM, waits `pause` seconds, starts the next and
- * ends. It ends once its directory is gone, or after a minute.
- */
-const CHAIN = `use POSIX; setsid; $SIG{TERM} = "IGNORE"; my ($pause, $end) = (shift, time + 60); my $dir = getcwd;
-  while (time < $end && -d $dir) { select(undef, undef, undef, $pause) if $pause; my $next = fork; exit if $next || !defined $next }`;
-
-// A look takes the ids of the processes first, and reads each after: of a chain it lists none that still runs. So it reads
-// those the kernel gave last too (CORE-1624). This is also the measurement of that: measurements/left-running.md.
-test.for([
-  ["a millisecond", 0.001],
-  ["no time", 0],
-] as const)(
-  "a chain of processes that each wait %s, start the next and end is found by every look, ten steps out of ten",
-  { timeout: 180_000 },
-  async ([name, pause], { skip }) => {
-    skip(!LINUX, "ps shows macOS's processes at one moment: only Linux's /proc is read one process after another");
-    const said: (string | undefined)[] = [];
-    for (let steps = 0; steps < 10; steps += 1) {
-      const dir = scratch();
-      const starts = [process.execPath, "-e", STARTS, "perl", "-e", CHAIN, String(pause)] as const;
-      const { ended } = await step(dir, ...starts);
-      said.push(ended.left?.why);
-      rmSync(dir, { recursive: true, force: true });
-    }
-    const goOn = "cannot end what the agent left running: processes were left running that do not end, or that go on ";
-    const found = said.filter((why) => why?.startsWith(goOn));
-    console.log(
-      `a chain whose processes each wait ${name}: found by every look in ${found.length} of ${said.length} steps`,
-    );
-    expect(found, JSON.stringify(said)).toHaveLength(10);
-  },
-);
-
 describe.runIf(LINUX)("on Linux", () => {
   test("a step has a limit on file locks of its own, and the driver has none", async () => {
     const dir = scratch();
