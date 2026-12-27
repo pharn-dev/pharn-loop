@@ -27,7 +27,6 @@ import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
-import { runStep } from "../../src/process.js";
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
@@ -60,8 +59,12 @@ function withWorktree(): Setup {
 }
 
 /** Makes the squash commit and moves the branch to it, as the driver does once it looked at that commit. */
-function squash(git: Git, dir: string, given: Omit<SquashRequest, "candidate">): string | null {
-  const request = { ...given, candidate: `${dirname(REF)}/candidate` };
+function squash(
+  git: Git,
+  dir: string,
+  given: Omit<SquashRequest, "candidate" | "worktree"> & { worktree?: string },
+): string | null {
+  const request = { worktree: dir, ...given, candidate: `${dirname(REF)}/candidate` };
   const commit = git.squashCommit(dir, request);
   git.squash(dir, { ...request, commit });
   return commit;
@@ -385,6 +388,16 @@ describe("what else leads to the run's branch (CORE-1530)", () => {
       "HEAD of another worktree",
       (repo, theirs) => repo.git("-C", theirs, "symbolic-ref", "HEAD", ref),
       "HEAD of the worktree ",
+    ],
+    // One branch where the file system does not tell letter case apart.
+    [
+      "a branch, by the name in capitals (CORE-1643)",
+      (repo) => {
+        const capitals = `refs/heads/${BRANCH.toUpperCase()}`;
+        if (process.platform !== "darwin") repo.git("branch", BRANCH.toUpperCase());
+        repo.git("symbolic-ref", "refs/heads/main", capitals);
+      },
+      "refs/heads/main",
     ],
   ])("%s is named, and the branch is not deleted from under it", (_, moves, named) => {
     const { repo, git, base, theirs } = withBranch();
@@ -1350,18 +1363,10 @@ describe("commitAll", () => {
       expect(inPath("rev-parse", "HEAD").trim()).toBe(base);
     });
 
-    test("that a recorded filter leaves in the last git, with HEAD at the turn's commit already, keeps the next step from counting", async () => {
-      letEndSoon();
+    test("starts none, a recorded one included, once what they left running was looked for (CORE-1643)", async () => {
       const { repo, git, path, inPath } = withFilter(UPPER);
-      const file = join(repo.stateHome, "pid");
-      const holder =
-        'use POSIX; exit if fork; setsid; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "600"';
-      const starts = `perl -e ${shellQuote(holder)} ${shellQuote(file)} < /dev/null > /dev/null 2>&1`;
-      const clean = `ps -o command= -p $PPID | grep -q " commit " && ${starts}; ${UPPER}`;
-      const pid = (): number => (existsSync(file) ? Number(readFileSync(file, "utf8")) : 0);
-      onTestFinished(() => {
-        if (pid() > 0 && isAlive(pid())) process.kill(pid(), "SIGKILL");
-      });
+      const log = join(repo.stateHome, "log");
+      const clean = `ps -o command= -p $PPID >> ${shellQuote(log)}; ${UPPER}`;
       writeFileSync(join(path, "base.key"), "secret\n");
       // git reads a file of a later time than the index again whenever it writes the index.
       const later = Date.now() / 1000 + 3600;
@@ -1369,11 +1374,11 @@ describe("commitAll", () => {
 
       await git.commitAll(path, "turn", { filters: { "filter.x.clean": clean }, files: {}, keys: {} });
       expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
-      await waitFor(() => pid() > 0, "the last git's filter to leave it");
-
-      const spec = { argv: ["sh", "-c", ":"] as const, cwd: path, env: repo.env, stdin: "ignore" as const };
-      const next = await runStep({ ...spec, who: "the gate", say: () => {}, output: () => {}, onStart: () => {} });
-      expect(next.left?.processes).toContainEqual(expect.objectContaining({ pid: pid(), command: "sleep 600" }));
+      expect(readFileSync(log, "utf8")).not.toBe("");
+      expect(readFileSync(log, "utf8")).not.toMatch(/ (?:write-tree|commit-tree|update-ref)\b/);
+      expect(git.tree(path, { filters: { "filter.x.clean": UPPER }, files: {}, keys: {} })).toBe(
+        git.treeId(path, "HEAD"),
+      );
     });
 
     test.each<[string, Record<string, string>, (inPath: (...args: string[]) => string) => void]>([
@@ -2508,6 +2513,107 @@ describe("canCommit", () => {
   });
 });
 
+describe("the branch a turn's commit goes to (CORE-1643)", () => {
+  /** A run's worktree with a change, its git directories, and what commits it on the run's branch. */
+  function turned() {
+    const setup = withWorktree();
+    const { repo, git, path } = setup;
+    writeFileSync(join(path, "a.txt"), "a\n");
+    const inPath = (...args: string[]) => repo.git("-C", path, ...args).trim();
+    const place = { root: join(repo.dir, ".git"), branch: BRANCH };
+    const commit = (): Promise<void> => git.commitAll(path, "turn", undefined, undefined, undefined, undefined, place);
+    return { ...setup, inPath, commit, own: inPath("rev-parse", "--absolute-git-dir") };
+  }
+
+  test.each<[string, (setup: ReturnType<typeof turned>) => void]>([
+    ["a branch that no worktree has checked out", ({ inPath }) => inPath("checkout", "--quiet", "-b", "theirs")],
+    ["no branch", ({ inPath }) => inPath("checkout", "--quiet", "--detach")],
+    [
+      "a branch, by a link in the place of HEAD",
+      ({ inPath, own }) => {
+        inPath("branch", "theirs");
+        rmSync(join(own, "HEAD"));
+        symlinkSync("refs/heads/theirs", join(own, "HEAD"));
+      },
+    ],
+    [
+      "no branch, with the run's own gone",
+      ({ inPath }) => {
+        inPath("checkout", "--quiet", "--detach");
+        inPath("branch", "--quiet", "-D", BRANCH);
+      },
+    ],
+    [
+      "another branch, a filter's doing",
+      ({ repo, inPath }) => {
+        inPath("branch", "theirs");
+        mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+        writeFileSync(join(repo.dir, ".git/info/attributes"), "a.txt filter=x\n");
+        repo.git("config", "filter.x.clean", "git symbolic-ref HEAD refs/heads/theirs; cat");
+      },
+    ],
+  ])("is the run's, whatever HEAD names: %s", async (_, moves) => {
+    const setup = turned();
+    const { repo, base, inPath, commit } = setup;
+    moves(setup);
+    await commit();
+    expect(inPath("symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+    expect(inPath("rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([base]);
+    expect(inPath("diff", "--name-only", base, "HEAD")).toBe("a.txt");
+    expect(inPath("status", "--porcelain")).toBe("");
+    const others = repo.git(
+      "for-each-ref",
+      "--format=%(refname) %(objectname)%(symref)",
+      "refs/heads/main",
+      "refs/heads/theirs",
+    );
+    for (const line of others.trim().split("\n")) expect(line.split(" ")[1]).toBe(base);
+  });
+
+  test("is not made when git cannot move the run's: nothing else moves", async () => {
+    const { repo, base, inPath, commit } = turned();
+    inPath("checkout", "--quiet", "--detach");
+    inPath("branch", "--quiet", "-D", BRANCH);
+    // git writes no ref where one is below it.
+    repo.git("branch", `${BRANCH}/x`);
+    await expect(commit()).rejects.toThrow(`cannot lock ref 'refs/heads/${BRANCH}'`);
+    expect(inPath("rev-parse", "HEAD", "main", `${BRANCH}/x`).split("\n")).toEqual([base, base, base]);
+  });
+
+  test("is not made when `.git` of the worktree names the checkout's git directory, whose HEAD stays detached", async () => {
+    const { repo, git, base, path, commit } = turned();
+    repo.git("checkout", "--quiet", "--detach");
+    writeFileSync(join(path, ".git"), `gitdir: ${join(repo.dir, ".git")}\n`);
+    await expect(commit()).rejects.toThrow("is not the worktree git records there: its .git names another");
+    expect(git.headRef(repo.dir)).toBeNull();
+    expect(repo.git("rev-parse", "HEAD", "main", BRANCH).trim().split("\n")).toEqual([base, base, base]);
+    expect(repo.git("status", "--porcelain")).toBe("");
+  });
+
+  test("ends a merge the turn left open with one parent, the commit the turn started from", async () => {
+    const { repo, base, path, inPath, commit } = turned();
+    const theirs = repo.git("commit-tree", `${base}^{tree}`, "-p", base, "-m", "theirs").trim();
+    inPath("merge", "--quiet", "--no-ff", "--no-commit", theirs);
+    await commit();
+    expect(inPath("rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([base]);
+    // As a round does.
+    inPath("reset", "--quiet", "--hard");
+    expect(inPath("status")).not.toContain("merging");
+    expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("a\n");
+  });
+
+  test("takes no hook that a filter sets meanwhile", async () => {
+    const { repo, commit } = turned();
+    const mark = join(repo.stateHome, "hooked");
+    mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+    writeFileSync(join(repo.dir, ".git/info/attributes"), "a.txt filter=x\n");
+    const sets = `git config hook.x.command "touch '${mark}'"; git config hook.x.event reference-transaction; cat`;
+    repo.git("config", "filter.x.clean", sets);
+    await commit();
+    expect(existsSync(mark)).toBe(false);
+  });
+});
+
 describe("squash", () => {
   /** A worktree with two iteration commits. */
   async function iterated(): Promise<Setup & { tip: string }> {
@@ -2538,7 +2644,7 @@ describe("squash", () => {
     const candidate = `${dirname(REF)}/candidate`;
     const main = repo.git("rev-parse", "main");
     for (const ref of [REF, candidate]) repo.git("symbolic-ref", ref, "refs/heads/main");
-    const request = { branch: BRANCH, base, tip, ref: REF, candidate, message: "pharn-loop: squashed" };
+    const request = { branch: BRANCH, worktree: path, base, tip, ref: REF, candidate, message: "pharn-loop: squashed" };
     const commit = git.squashCommit(path, request);
     // The squash is kept, and nothing else moved yet.
     expect(repo.git("rev-parse", candidate).trim()).toBe(commit);
@@ -2553,10 +2659,20 @@ describe("squash", () => {
     expect(repo.git("rev-parse", "main")).toBe(main);
   });
 
+  test("moves the run's branch alone, though a turn made it a name for one of the person's (CORE-1643)", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    repo.git("branch", "theirs", tip);
+    repo.git("symbolic-ref", `refs/heads/${BRANCH}`, "refs/heads/theirs");
+    const squashed = squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
+    expect(repo.git("rev-parse", "theirs").trim()).toBe(tip);
+    expect(repo.git("for-each-ref", "--format=%(objectname)%(symref)", `refs/heads/${BRANCH}`).trim()).toBe(squashed);
+  });
+
   test("has another id each time it is made, by a random trailer after those it is given", async () => {
     const { repo, git, base, path, tip } = await iterated();
     const candidate = `${dirname(REF)}/candidate`;
-    const request = { branch: BRANCH, base, tip, ref: REF, candidate, message: "squashed\n\nPharn-Loop-Run: x\n" };
+    const message = "squashed\n\nPharn-Loop-Run: x\n";
+    const request = { branch: BRANCH, worktree: path, base, tip, ref: REF, candidate, message };
     const env = { ...repo.env, GIT_AUTHOR_DATE: "2026-12-24T10:00:00Z", GIT_COMMITTER_DATE: "2026-12-24T10:00:00Z" };
     // At the same second, with all else the same.
     const made = [createGit(env), createGit(env)].map((one) => one.squashCommit(path, request) ?? "");
@@ -2605,7 +2721,8 @@ describe("squash", () => {
   test("needs no worktree: it runs from the git directory, with the run's worktree gone", async () => {
     const { repo, git, base, path, tip } = await iterated();
     rmSync(path, { recursive: true, force: true });
-    const squashed = squash(git, join(repo.dir, ".git"), { branch: BRANCH, base, tip, ref: REF, message: "m" });
+    const request = { branch: BRANCH, worktree: path, base, tip, ref: REF, message: "m" };
+    const squashed = squash(git, join(repo.dir, ".git"), request);
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
     expect(repo.git("rev-list", "--parents", "-n", "1", `${squashed}`).trim()).toBe(`${squashed} ${base}`);
     expect(repo.git("rev-parse", REF).trim()).toBe(tip);

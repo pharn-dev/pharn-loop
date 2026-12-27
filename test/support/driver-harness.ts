@@ -239,8 +239,8 @@ export function fixturePorts(
       : gate,
     check: createCheckPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
     store: fixtureStore(repo),
-    commit: (root, message, conversions, before, programs) =>
-      git.commitAll(root, message, conversions, before, undefined, programs),
+    commit: (root, branch, message, conversions, before, programs) =>
+      git.commitAll(root, message, conversions, before, undefined, programs, { root: join(repo.dir, ".git"), branch }),
     cleanPrograms: (root) => git.cleanPrograms(root),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(join(repo.dir, ".git"), root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, join(repo.dir, ".git"), commits, trees),

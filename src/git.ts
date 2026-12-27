@@ -61,10 +61,11 @@ import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
 import { besideOthers, closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
+import { foldedPath } from "./letter-case.js";
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
-import { shown } from "./text.js";
+import { escapeControlCharacters, shown } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories, withReadOnlyOpened } from "./work-tree-files.js";
 import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
@@ -792,7 +793,14 @@ export interface Git {
    * Rejects, and commits nothing, when a filter fails on a file that differs from `before`, the commit the turn started
    * from, HEAD by default, or that the turn put under it: git would commit the file as it is unless the filter is `required`
    * (CORE-1546, CORE-1614). Rejects too when it has not ended after `limitMs` (COMMIT_TIMEOUT_MS by default): its git and
-   * the filter are killed. The index is then as the turn left it, unless the git that commits is the one that failed.
+   * the filter are killed. The index is then as the turn left it, unless the git that moves the branch is the one that failed.
+   *
+   * The commit is made on the one HEAD names when it is called, and goes to the branch `place` names, of the repository at
+   * its `root`: that branch alone moves, from where it is now, whatever HEAD names by then, and HEAD is put back on it. A turn,
+   * or a filter meanwhile, can point HEAD at a branch of a person's (CORE-1643). Rejects when that commit would show elsewhere
+   * too (leadTo), and when HEAD names a branch that another worktree has checked out, which git refuses to switch to,
+   * or the worktree's `.git` a git directory other than the run's own. Without `place` it goes to the branch HEAD names when
+   * it is called.
    */
   commitAll: (
     cwd: string,
@@ -801,6 +809,7 @@ export interface Git {
     before?: string,
     limitMs?: number,
     programs?: ReadonlyMap<string, string>,
+    place?: { root: string; branch: string },
   ) => Promise<void>;
   /** The program that git's configuration at `cwd` cleans files with, by the name of each filter that has one. */
   cleanPrograms: (cwd: string) => ReadonlyMap<string, string>;
@@ -2815,16 +2824,45 @@ export function createGit(
   /** What of the repository at `root` also leads to `branch`, but for HEAD of the worktree at `path` (Git.leadTo). */
   const leadTo = (root: string, branch: string, path?: string): string[] => {
     const ref = `refs/heads/${branch}`;
+    // Where the file system does not tell letter case apart, a name in other letters finds the same branch (CORE-1643).
+    const names = (name: string): boolean => foldedPath(name) === foldedPath(ref);
     // As far as each goes: git gives the last ref of a chain of names.
     const refs = git(root, "for-each-ref", "--format=%(refname) %(symref)")
       .split("\n")
-      .flatMap((line) => (line.endsWith(` ${ref}`) ? [line.slice(0, line.indexOf(" "))] : []));
+      .flatMap((line) => {
+        const [name = "", leads = ""] = line.split(" ");
+        return names(leads) ? [name] : [];
+      });
     const own = path === undefined ? undefined : placeOf(path);
     const heads = worktreeRecords(root).flatMap(([first = "", ...rest]) => {
       const at = first.slice("worktree ".length);
-      return rest.includes(`branch ${ref}`) && placeOf(at) !== own ? [`HEAD of the worktree ${at}`] : [];
+      const leads = rest.some((line) => line.startsWith("branch ") && names(line.slice("branch ".length)));
+      return leads && placeOf(at) !== own ? [`HEAD of the worktree ${at}`] : [];
     });
     return [...refs, ...linksTo(pathFrom(root, git(root, "rev-parse", "--git-common-dir")), ref), ...heads];
+  };
+  /** The full name of the branch HEAD of the work tree at `cwd` names, or null (Git.headRef). */
+  const headRef = (cwd: string): string | null => {
+    const result = spawnGit(cwd, ["symbolic-ref", "--quiet", "HEAD"], { env });
+    return result.status === 0 ? result.stdout.trimEnd() : null;
+  };
+  /**
+   * Why a commit of the run whose worktree is at `path` cannot go to its `branch` alone, or null when it can: something else
+   * leads there, or HEAD names a branch that another worktree has checked out.
+   */
+  const movesMore = (root: string, branch: string, path: string): string | null => {
+    const others = leadTo(root, branch, path);
+    if (others.length > 0) {
+      return `a commit of the run would move more than its branch ${branch}, to which these lead too: ${others.join(", ")}`;
+    }
+    const head = headRef(path);
+    if (head === null || head === `refs/heads/${branch}`) return null;
+    const own = placeOf(path);
+    const holder = worktreeRecords(root).find(
+      ([first = "", ...rest]) => rest.includes(`branch ${head}`) && placeOf(first.slice("worktree ".length)) !== own,
+    );
+    if (holder === undefined) return null;
+    return `HEAD of the run's worktree names ${head}, the branch checked out in ${holder[0]?.slice("worktree ".length)}`;
   };
   /** Deletes a branch from `at` alone, and only when nothing else leads to it (Git.deleteBranch). */
   const deleteBranch = (root: string, branch: string, at: string): void => {
@@ -4171,10 +4209,7 @@ export function createGit(
     holdsCommit: (cwd, commit) =>
       spawnGit(cwd, ["cat-file", "-e", commit], { env: withoutFetch(env), stdout: "ignore" }).status === 0,
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
-    headRef: (cwd) => {
-      const result = spawnGit(cwd, ["symbolic-ref", "--quiet", "HEAD"], { env });
-      return result.status === 0 ? result.stdout.trimEnd() : null;
-    },
+    headRef,
     treeId: (cwd, commit) => git(cwd, "rev-parse", "--verify", `${commit}^{tree}`),
     isClean: (cwd) => {
       let clean = true;
@@ -4343,17 +4378,27 @@ export function createGit(
       before = "HEAD",
       limitMs = COMMIT_TIMEOUT_MS,
       programs,
+      place,
     ) => {
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
       // Each git of the commit is told its git directory and its work tree: a filter runs meanwhile, and a `core.worktree` it
       // wrote would have the next one read, or write, the files of another work tree, such as a person's checkout (CORE-1613).
+      // It is the run's own, though a turn had the worktree's `.git` name a person's: the driver writes HEAD there (CORE-1643).
       const own = ["rev-parse", "--absolute-git-dir"];
-      const gitDir = outputOf(own, spawnGit(cwd, own, { env })).replace(/\n$/, "");
+      const gitDir =
+        place === undefined
+          ? outputOf(own, spawnGit(cwd, own, { env })).replace(/\n$/, "")
+          : runGitDir(place.root, cwd).gitDir;
       const quiet = withSettings(
         { ...hooksOff(cwd, env), GIT_DIR: gitDir, GIT_WORK_TREE: resolve(cwd) },
         Object.entries(filters),
       );
+      // HEAD says which commit the turn built on, and no more: the branch that moves is the run's, by its name, and from where
+      // it is before any filter runs (CORE-1643).
+      const ref = place === undefined ? (headRef(cwd) ?? "HEAD") : `refs/heads/${place.branch}`;
+      const parent = git(cwd, "rev-parse", "--verify", "HEAD^{commit}");
+      const from = commitOf(cwd, ref) ?? "0".repeat(parent.length);
       // Every filter git's configuration defines runs here, one an agent turn set or changed included, and any git that
       // reads a file or writes the index may start one. So each of them goes through runGit, all under one limit: what a
       // filter leaves running is killed before the round, as what the turn itself left is (CORE-1379, CORE-1546).
@@ -4391,7 +4436,6 @@ export function createGit(
       try {
         const undo = scratch === null ? null : await undoesWrites(cwd, before, quiet, filters, scratch, run);
         const ends = () => endLeftOf(mark, "a program git started for the turn's commit", say);
-        let last: string;
         let turns: ReadonlySet<string>;
         try {
           const theirs = [...cleanPrograms(listing)].filter(
@@ -4405,7 +4449,7 @@ export function createGit(
           const staged = await besideOthers(
             stageTurn(cwd, before, lenient, { cleaning, setUp, off }, leftAlone, run, signals),
           );
-          last = programListing(cwd, quiet);
+          const last = programListing(cwd, quiet);
           const leftOff = ({ key }: { key: string }): boolean =>
             filterKey(key) !== null && !Object.hasOwn(filters, key);
           turns = staged.own;
@@ -4420,14 +4464,26 @@ export function createGit(
         if (left !== null) throw new LeftRunningError(left);
         // Nor what a filter wrote: no turn did (CORE-1613).
         await undo?.(turns);
-        // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
-        // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
-        // that was put back once more, to compare it. A process that one leaves is not among those the last look saw, so the
-        // look at the end of the next step finds it, and that step does not count.
-        const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
-        // From here on HEAD may have moved, also when this git fails: the index is then the commit's.
+        // Last, and no git from here on starts a program: with no filter at all, since a git that writes the index reads
+        // each file again whose time is not before the index's, and with the hooks off that a filter set meanwhile.
+        const off = withSettings(hooksOff(cwd, quiet), filterSettings(programListing(cwd, quiet)));
+        if (place !== undefined) {
+          const moves = movesMore(place.root, place.branch, cwd);
+          if (moves !== null) throw new Error(moves, { cause: moves });
+        }
+        const tree = write(cwd, off, "write-tree");
+        const made = write(cwd, off, "commit-tree", tree, "-p", parent, "-m", message);
+        // From here on the branch may have moved, also when this git fails: the index is then the commit's.
         signals.cleanups.delete(putBack);
-        await run({ args: commit }, withSettings(quiet, filterSettings(last, filters)));
+        write(cwd, off, "update-ref", "--no-deref", "-m", "pharn-loop: the commit of a turn", ref, made, from);
+        const head = headRef(cwd);
+        if (place !== undefined && head !== ref) {
+          write(cwd, off, "symbolic-ref", "-m", "pharn-loop: back on the run's branch", "HEAD", ref);
+          const was = head === null ? "detached" : `on ${head}`;
+          say(
+            `pharn-loop: ${escapeControlCharacters(`the turn left HEAD ${was}: its commit is on the run's branch ${place.branch}, and HEAD is back there`)}\n`,
+          );
+        }
       } catch (error) {
         if (signals.cleanups.has(putBack)) putBack();
         throw error;
@@ -4591,9 +4647,14 @@ export function createGit(
       const other = [...args, commit, held];
       return outputOf(other, spawnGit(cwd, other, { env })) === "";
     },
-    squashCommit: (root, { branch, base, tip, ref, candidate, message }) => {
+    squashCommit: (root, { branch, base, tip, ref, candidate, message, worktree }) => {
       const current = commitOf(root, `refs/heads/${branch}`);
       if (current === tip) {
+        const others = leadTo(root, branch, worktree);
+        if (others.length > 0) {
+          const why = `it would move more than the run's branch ${branch}, to which these lead too: ${others.join(", ")}`;
+          throw new Error(why, { cause: why });
+        }
         const quiet = hooksOff(root, env);
         // A trailer from the system's random source, so that the same change squashed again has another id, on purpose: with
         // the rest of the commit a turn could work the id out beforehand, and plant refs of that name.
@@ -4624,7 +4685,7 @@ export function createGit(
       }
       // Moved only from `tip`: a branch that moved meanwhile is left as it is, and the call throws.
       if (current === tip)
-        write(root, quiet, "update-ref", "-m", "pharn-loop: squash the iterations", head, commit, tip);
+        write(root, quiet, "update-ref", "--no-deref", "-m", "pharn-loop: squash the iterations", head, commit, tip);
       write(root, quiet, "update-ref", "--no-deref", "-d", candidate);
     },
     isAncestor: (repo, ancestor, commit) => {

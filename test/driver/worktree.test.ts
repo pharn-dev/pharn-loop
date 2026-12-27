@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -44,6 +45,7 @@ import {
   testFirstLines,
   testIntegrityLines,
   WRITES_COVERAGE,
+  WRITES_FEATURE,
   whereLines,
   writeRunState,
 } from "../support/driver-harness.js";
@@ -302,16 +304,92 @@ describe("a run's worktree and branch", () => {
     );
   });
 
-  test("an agent that moves off the run's branch: the run is not squashed and the branch is left as it was", async () => {
+  test.each<[string, string, string, string]>([
+    [
+      "switches to a new branch and commits there",
+      "git checkout -q -b elsewhere && printf 'built\\n' > feature.txt && git add feature.txt && git commit -q -m x",
+      "on refs/heads/elsewhere",
+      "x\n",
+    ],
+    ["detaches HEAD", "git checkout -q --detach && printf 'built\\n' > feature.txt", "detached", ""],
+    [
+      "renames the run's branch",
+      "git branch -m elsewhere && printf 'built\\n' > feature.txt",
+      "on refs/heads/elsewhere",
+      "",
+    ],
+  ])(
+    "an agent that %s: the run's branch gets the change all the same, and main stays (CORE-1643)",
+    async (_, agent, was, theirs) => {
+      const repo = newRepo();
+      const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+      expect(ran.code).toBe(EXIT_OK);
+      const state = readRunState(repo, printedRunId(ran.stdout));
+      expectSquashed(repo, state);
+      expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("feature.txt\n");
+      expect(repo.git("-C", state.root, "symbolic-ref", "HEAD").trim()).toBe(`refs/heads/${state.branch}`);
+      expect(repo.git("rev-parse", "main").trim()).toBe(state.base);
+      // The branch the turn made holds what the turn committed there, and nothing of the driver's.
+      const branches = repo.git("for-each-ref", "--format=%(refname:short)", "refs/heads").trim().split("\n");
+      const made = branches.filter((name) => name !== "main" && name !== state.branch);
+      expect(made).toEqual(was === "detached" ? [] : ["elsewhere"]);
+      expect(made.map((name) => repo.git("log", "--format=%s", `${state.base}..${name}`)).join("")).toBe(theirs);
+      expect(ran.stderr).toContain(
+        `pharn-loop: the turn left HEAD ${was}: its commit is on the run's branch ${state.branch}, and HEAD is back there\n`,
+      );
+    },
+  );
+
+  test.each<[string, string, (branch: string, checkout: string) => string]>([
+    [
+      "points HEAD at main and changes nothing",
+      "git symbolic-ref HEAD refs/heads/main",
+      (_, checkout) => `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${checkout}`,
+    ],
+    [
+      "makes the run's branch a name for main",
+      'printf x > feature.txt; git symbolic-ref "$(git symbolic-ref HEAD)" refs/heads/main',
+      (_, checkout) => `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${checkout}`,
+    ],
+    [
+      "has HEAD of the checkout name the run's branch",
+      'printf x > feature.txt; git --git-dir="$(git rev-parse --git-common-dir)" symbolic-ref HEAD "$(git symbolic-ref HEAD)"',
+      (branch, checkout) =>
+        `a commit of the run would move more than its branch ${branch}, to which these lead too: HEAD of the worktree ${checkout}`,
+    ],
+  ])("an agent that %s stops the run, and main and the checkout stay (CORE-1643)", async (_, agent, why) => {
     const repo = newRepo();
-    const agent =
-      "git checkout -q -b elsewhere && printf 'built\\n' > feature.txt && git add feature.txt && git commit -q -m x";
     const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
     const state = readRunState(repo, printedRunId(ran.stdout));
-    expect(state.stop?.stop).toBe("green");
-    expect(state.squash).toBeNull();
-    expect(ran.stdout + ran.stderr).toContain(`cannot squash the iterations of run ${state.id}`);
-    expect(repo.git("rev-parse", state.branch).trim()).toBe(state.base);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `build (iteration 1): not committed: ${why(state.branch, realpathSync(repo.dir))}`,
+    });
+    expect(repo.git("rev-parse", "main", state.branch).trim().split("\n")).toEqual([state.base, state.base]);
+    expect(repo.git("status", "--porcelain")).toBe("");
+  });
+
+  test("a gate command that makes main a name for the run's branch stops the run before the squash moves it (CORE-1643)", async () => {
+    const repo = newRepo();
+    const names =
+      '[ "$(git rev-list --count HEAD)" -lt 2 ] || git symbolic-ref refs/heads/main "$(git symbolic-ref HEAD)"';
+    const args = ["--agent-command", WRITES_FEATURE, "--gate", names, "--gate", WRITES_COVERAGE];
+    const ran = await runCli(["run", TASK, ...args], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const leads = `refs/heads/main, HEAD of the worktree ${realpathSync(repo.dir)}`;
+    expect(state.stop).toMatchObject({
+      cause: "git-error",
+      why: `the squash cannot be made: it would move more than the run's branch ${state.branch}, to which these lead too: ${leads}`,
+    });
+    expect(repo.git("rev-parse", "main").trim()).toBe(state.steps.at(-1)?.commit);
+    // Undone, a resume squashes the run.
+    repo.git("update-ref", "--no-deref", "refs/heads/main", state.base);
+    expect((await runCli(["resume", state.id], repo)).code).toBe(EXIT_OK);
+    expectSquashed(repo, readRunState(repo, state.id));
+    expect(repo.git("rev-parse", "main").trim()).toBe(state.base);
   });
 
   test("an agent that commits and then undoes its own commit with a soft reset ends green", async () => {

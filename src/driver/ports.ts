@@ -117,6 +117,8 @@ export interface Shown {
 export interface SquashRequest {
   /** The branch as a short name, `pharn-loop/<slug>-<suffix>`. */
   branch: string;
+  /** The run's worktree, whose HEAD names that branch: anything else that leads there would move with it. */
+  worktree: string;
   base: string;
   /** The last iteration commit: the branch's tip before the squash. */
   tip: string;
@@ -321,10 +323,12 @@ export interface Ports {
    * `before` holds it, though another filter would change it, unless the turn put it under that filter or set the filter
    * up, which `programs`, what the `cleanPrograms` port gave just before the turn, says. A filter that fails on a file the
    * turn changed since, or put under it, is a failure too. Rejects when it cannot, or when it has not ended at its limit: the
-   * error's `cause`, when it is a text, is the one line that says why, which the stop shows.
+   * error's `cause`, when it is a text, is the one line that says why, which the stop shows. The commit goes to `branch`,
+   * the run's, whatever branch HEAD names then, and to no other: rejects when it would show on another one too.
    */
   commit: (
     root: string,
+    branch: string,
     message: string,
     conversions: Conversions,
     before: string,
