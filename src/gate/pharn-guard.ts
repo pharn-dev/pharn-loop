@@ -8,7 +8,7 @@ import { FILE_MODE, readRegularFile } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runStep } from "../process.js";
-import { shown } from "../text.js";
+import { shown, shownInAscii } from "../text.js";
 import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
 import { isAncestor } from "./git-read.js";
 import { hiddenFiles } from "./hidden-text.js";
@@ -236,15 +236,21 @@ export function createCheckPort(
         return notJudged(why);
       }
       if (stale.length > 0) {
+        const why = whyStale(request.coverage, stale);
+        request.output(`pharn-loop: ${why}\n`);
         return {
-          spawnError: `the coverage report ${JSON.stringify(request.coverage)} has no record for the lines this run added to ${stale.map(({ path }) => path).join(", ")}`,
+          spawnError: why,
           timedOut: false,
           report: null,
           coverageMissing: false,
           coverageStale: true,
           noChange: false,
-          fixes: stale.map(({ path, lines }) =>
-            fixLine({ kind: "add-test", target: `${path}:${rangesOf(lines)}`, hint: STALE_HINT }),
+          fixes: stale.map(({ path, lines, as }) =>
+            fixLine(
+              as === undefined
+                ? { kind: "add-test", target: `${path}:${rangesOf(lines)}`, hint: STALE_HINT }
+                : { kind: "add-test", target: path, hint: misnamedHint(path, as) },
+            ),
           ),
           needsPerson: null,
           warnings: [],
@@ -591,6 +597,36 @@ function rangesOf(lines: readonly number[]): string {
 /** The hint of the fix for a changed source file the coverage report was not written for. */
 export const STALE_HINT =
   "The coverage report has no record of these added lines: the gate commands must write it from this round's tests, not copy an old one. Run these lines from a test.";
+
+/** `as`, which the coverage report calls the file at `path`: as escapes when the two differ in Unicode form alone. */
+function calledName(path: string, as: string): string {
+  return path.normalize() === as.normalize() ? shownInAscii(as) : shown(as);
+}
+
+/** The hint of the fix for a file of the commit that the coverage report names `as`. */
+export function misnamedHint(path: string, as: string): string {
+  return (
+    `The coverage report names this file ${calledName(path, as)}, as the code loads it: load it by the name git holds, ` +
+    "the only one a case-sensitive file system finds. To rename it, use git mv: git keeps the old name of a file renamed " +
+    "on disk in letter case alone."
+  );
+}
+
+/** The most files a check names that the coverage report names otherwise; past it, one more entry counts the rest. */
+const MAX_MISNAMED = 20;
+
+/** Why the coverage report `coverage` is not handed to pharn-guard: what each of `stale` says of it. */
+function whyStale(coverage: string, stale: readonly StaleFile[]): string {
+  const unrecorded = stale.filter(({ as }) => as === undefined).map(({ path }) => path);
+  const all = stale.flatMap(({ path, as }) => (as === undefined ? [] : [`${shown(path)} as ${calledName(path, as)}`]));
+  const misnamed = all.slice(0, MAX_MISNAMED);
+  if (all.length > MAX_MISNAMED) misnamed.push(`and ${all.length - MAX_MISNAMED} more`);
+  const parts = [
+    ...(unrecorded.length > 0 ? [`has no record for the lines this run added to ${unrecorded.join(", ")}`] : []),
+    ...(misnamed.length > 0 ? [`names ${misnamed.join(", ")}, which the run's commits do not hold`] : []),
+  ];
+  return `the coverage report ${JSON.stringify(coverage)} ${parts.join(", and ")}`;
+}
 
 /** `value` as a fix object in the documented shape, or null: a known kind, a hint, maybe a target, and nothing else. */
 function fixOf(value: unknown): Fix | null {

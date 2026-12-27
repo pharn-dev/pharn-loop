@@ -64,7 +64,7 @@ import { besideOthers, closeMark, endLeftOf, killLeft, type Mark, newMark } from
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
-import { shown } from "./text.js";
+import { shown, shownInAscii } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
 import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
@@ -1911,12 +1911,6 @@ export function notAsCommittedMessage(paths: readonly string[]): string {
 /** Two paths the file system takes for one: that of a file, or of a directory it is in, and what is there instead. */
 export type TakenForOne = readonly [path: string, other: string];
 
-/** `path` as JSON, each character that is not printable ASCII as its escape. */
-function escaped(path: string): string {
-  const asEscape = (unit: string): string => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`;
-  return JSON.stringify(path).replace(/[^\x20-\x7e]/g, asEscape);
-}
-
 /**
  * The message of a checkout that left files of the commit off the disk because the file system takes two of its paths for
  * one: `pairs` gives, for each file that is not on disk as the commit holds it, the two (CORE-1372). Two that differ only
@@ -1925,7 +1919,7 @@ function escaped(path: string): string {
 export function takenForOneMessage(pairs: ReadonlyMap<string, TakenForOne>): string {
   const { list, them } = namedPaths([...pairs.keys()]);
   const [[path, other] = ["", ""]] = pairs.values();
-  const show = path.normalize() === other.normalize() ? escaped : JSON.stringify;
+  const show = path.normalize() === other.normalize() ? shownInAscii : JSON.stringify;
   const pair = `${show(path)} and ${show(other)}`;
   const taken = pairs.size === 1 ? `${pair} for one path` : `two paths of the commit for one, such as ${pair}`;
   return (

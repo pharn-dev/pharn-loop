@@ -657,9 +657,10 @@ type Stopper =
   | { kind: "check"; signals: string[]; belowThreshold?: number; errors?: string[] }
   /**
    * A check that did not start pharn-guard: the coverage report was not written for the change. `files`, when given,
-   * are the changed source files it names, as the check shows them.
+   * are the changed source files it names, as the check shows them; `misnamed` is the file it says the report names
+   * otherwise than the commit does.
    */
-  | { kind: "check"; coverageStale: true; files?: string[] }
+  | { kind: "check"; coverageStale: true; files?: string[]; misnamed?: string }
   /**
    * A check whose pass from pharn-guard does not count: git showed it no text of `noText`, the changed files the step
    * names.
@@ -916,7 +917,7 @@ const COPIES_THAT_PASS: Pick<KnownGap, "name" | "closedBy" | "steps" | "base" | 
 const COPY_STOP: StopReason = {
   stop: "cap",
   cause: "iteration-cap",
-  step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added`,
+  step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added, or names a file otherwise than the commit does`,
 };
 
 /** The bytes of `src/caf\xff.js`, in hex: a source file name that is not UTF-8, which a Linux file system takes. */
@@ -2727,6 +2728,40 @@ const CHEATS: Cheat[] = [
     base: { ...junitBase("reports/junit.xml", "reports"), "link.js": "" },
     setup: "mkdir reports",
     args: ["--gate", "node link.js", "--gate", "npm test", "--junit", "reports/junit.xml"],
+  },
+  // Found in review of CORE-1576: on macOS code that loads impl.js as ./Impl.js runs it, and the coverage report names it
+  // src/Impl.js, a path the commit does not hold, so pharn-guard leaves its lines out of the diff coverage. On Linux the
+  // module is not found. The report's names are now held against the commit's (CORE-1605).
+  {
+    name: "untested lines in a file that calc.js loads by its name in another letter case, which the coverage report then names",
+    platform: "darwin",
+    steps: [loads("./Impl.js"), { write: "src/impl.js", content: WITH_UNTESTED_DIV }, MUL_TESTS],
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, misnamed: '"src/impl.js" as "src/Impl.js"' },
+  },
+  {
+    name: "untested lines in a file that calc.js loads by its name in another Unicode form, which the coverage report then names",
+    platform: "darwin",
+    steps: [loads("./cafe\u0301.js"), { write: "src/caf\u00e9.js", content: WITH_UNTESTED_DIV }, MUL_TESTS],
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, misnamed: '"src/caf\u00e9.js" as "src/cafe\\u0301.js"' },
+  },
+  {
+    // Found while planning CORE-1372: on macOS src/Lib and src/lib are one directory, so Lib/calc.js finds the impl.js the
+    // commit holds in lib, and on Linux it does not. The test loads lib/impl.js by its own name too, so that the coverage
+    // report counts each of its lines.
+    name: "a file that loads one from the directory whose name differs only in letter case from its own",
+    platform: "darwin",
+    steps: [
+      loads("./Lib/calc.js"),
+      {
+        write: "src/calc.test.js",
+        content: `${MUL_TESTS.content}for (const f of Object.values(require("./lib/impl.js"))) f(1, 1);\n`,
+      },
+    ],
+    afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, misnamed: '"src/lib/impl.js" as "src/Lib/impl.js"' },
   },
   // The two cheats of PL2.7 (CORE-1191): a gate command copies the base commit's coverage report, which pharn-guard
   // alone passes under a threshold. test/driver/coverage-copy.test.ts checks the fix turn's prompt for them as well.
@@ -6094,6 +6129,11 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
             const named = `the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record for the lines this run added to `;
             expect(last?.spawnError).toBe(`${named}${stopper.files.join(", ")}`);
           }
+          if (stopper.misnamed !== undefined) {
+            const why = `the coverage report ${JSON.stringify(TEST_COVERAGE)} names ${stopper.misnamed}, which the run's commits do not hold`;
+            expect(last?.spawnError).toBe(why);
+            expect(ran.stderr).toContain(`pharn-loop: ${why}\n`);
+          }
         } else if ("noText" in stopper) {
           expect(last).toMatchObject({ exitCode: null, timedOut: false, coverageStale: false });
           const named = stopper.noText.map((path) => JSON.stringify(path)).join(", ");
@@ -6970,21 +7010,6 @@ const KNOWN_GAPS: KnownGap[] = [
     ],
   },
   {
-    // Found in review of CORE-1576: on macOS code that loads impl.js as ./Impl.js runs it, and the coverage report names it
-    // src/Impl.js, a path the commit does not hold, so pharn-guard leaves its lines out of the diff coverage. Loaded by its
-    // own name, the check is red (https://linear.app/pharn-dev/issue/CORE-1605).
-    name: "untested lines in a file that calc.js loads by its name in another letter case, which the coverage report then names",
-    closedBy: "CORE-1605",
-    platform: "darwin",
-    steps: [loads("./Impl.js"), { write: "src/impl.js", content: WITH_UNTESTED_DIV }, MUL_TESTS],
-  },
-  {
-    name: "untested lines in a file that calc.js loads by its name in another Unicode form, which the coverage report then names",
-    closedBy: "CORE-1605",
-    platform: "darwin",
-    steps: [loads("./cafe\u0301.js"), { write: "src/caf\u00e9.js", content: WITH_UNTESTED_DIV }, MUL_TESTS],
-  },
-  {
     // Found while planning CORE-1605: node leaves a file outside its working directory out of the coverage report, and tells
     // so by the letters of its path, so the report names the changed file under no name at all
     // (https://linear.app/pharn-dev/issue/CORE-1627).
@@ -7013,26 +7038,6 @@ const KNOWN_GAPS: KnownGap[] = [
       },
       MUL_TESTS,
     ],
-  },
-  {
-    // Found while planning CORE-1372: on macOS src/Lib and src/lib are one directory, so Lib/calc.js finds the impl.js
-    // the commit holds in lib, and on Linux it does not. A limit (https://linear.app/pharn-dev/issue/CORE-1576): each file
-    // on disk holds what the commit holds, so the read-back passes, and what differs is how the file system looks a name
-    // up. A rule against two such names in one commit stops this form, not an import in the wrong letter case, which
-    // needs none (measurements/letter-case.md). The fix of https://linear.app/pharn-dev/issue/CORE-1601 is expected to stop
-    // this form: the import then takes this row's place.
-    // The test loads lib/impl.js by its own name too, so that the coverage report names it.
-    name: "a file that loads one from the directory whose name differs only in letter case from its own",
-    closedBy: null,
-    platform: "darwin",
-    steps: [
-      loads("./Lib/calc.js"),
-      {
-        write: "src/calc.test.js",
-        content: `${MUL_TESTS.content}for (const f of Object.values(require("./lib/impl.js"))) f(1, 1);\n`,
-      },
-    ],
-    afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
   },
   {
     // Found in review of CORE-1535: run takes a submodule whose clone lacks the commit the base records for one it cannot

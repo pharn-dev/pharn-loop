@@ -1,6 +1,7 @@
-import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, posix, relative, sep } from "node:path";
-import { byteText, pathText } from "../git.js";
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
+import { byteText, lstatIfPresent, pathBytes, pathText } from "../git.js";
+import { foldedPath } from "../letter-case.js";
 import { nulFields, readGit } from "./git-read.js";
 
 // Whether the coverage report was written for the run's change, read before pharn-guard starts. pharn-guard counts an
@@ -25,6 +26,12 @@ import { nulFields, readGit } from "./git-read.js";
 //   number, with its hits, and an added statement on a line of its own. A recorded line moved onto one the base report
 //   records with the same hits, as when two statements that run as often trade places, or a line edited in place,
 //   leaves a report written afresh with the base report's records.
+// Another rule is for a report written afresh (CORE-1605). Where the file system does not tell letter case apart, as
+// macOS's does not by default, code that loads `impl.js` as `./Impl.js` runs it, and the report names it as the code does:
+// a path the commit does not hold, which pharn-guard passes over with every line it records. So a file of HEAD is
+// reported when the report names it in another letter case or Unicode form than HEAD does, and the run changed it or the
+// base report does not name it so (misnamedFiles). The file system says whether the two names are one file: a file git
+// does not hold beside HEAD's, as on Linux, is another.
 // A line of code is any line but a blank one, a comment (a first line `#!` included), a type-only declaration, an import
 // or export of other modules, and closing brackets: lines no coverage tool records. A test file, by pharn-guard's names for one, is not a source file.
 // What is not lcov, or a run whose base report is gone, is not checked. Every run that passed entry kept one (a run
@@ -56,10 +63,14 @@ const NO_CHECKSUMS: ReadonlyMap<number, ReadonlySet<string>> = new Map();
 /** The files of a coverage report that it records a line of, by path relative to the repository root. */
 export type Records = ReadonlyMap<string, FileRecords>;
 
-/** A changed source file the report does not cover, with the added lines to name: those of code, else all of them. */
+/**
+ * A changed source file the report does not cover, with the added lines to name: those of code, else all of them. Or, with
+ * `as`, a file of the commit that the report names `as`, in another letter case or Unicode form than the commit: no lines.
+ */
 export interface StaleFile {
   path: string;
   lines: readonly number[];
+  as?: string;
 }
 
 /**
@@ -613,8 +624,43 @@ function staleFile(change: {
 }
 
 /**
+ * The files of the commit that `report` names otherwise than the commit does: a name that is none of `held`, the paths of
+ * HEAD, finds the same file as one of them that differs from it in letter case or Unicode form alone. The file system says
+ * so, by the entry: where the two are two files, as a generated one beside the commit's is on Linux, or the report names a
+ * file that is not there, it is none. Nor is one the base round's report names so too, unless the run changed the file: the
+ * project itself loads it by that name.
+ */
+function misnamedFiles(request: {
+  cwd: string;
+  report: Records;
+  base: Records;
+  held: ReadonlySet<string>;
+  changed: ReadonlySet<string>;
+}): StaleFile[] {
+  const { cwd, report, base, held, changed } = request;
+  const others = [...report.keys()].filter((name) => !held.has(name));
+  if (others.length === 0) return [];
+  const byKey = Map.groupBy(others, foldedPath);
+  return [...held].flatMap((path) =>
+    (byKey.get(foldedPath(path)) ?? [])
+      .filter((name) => (changed.has(path) || !base.has(name)) && isSameEntry(join(cwd, name), join(cwd, path)))
+      .map((name) => ({ path, lines: [], as: name })),
+  );
+}
+
+/** True when `a` and `b` find one entry of a directory, a symbolic link's own, and not what it leads to. */
+function isSameEntry(a: string, b: string): boolean {
+  const paths = [pathBytes(a), pathBytes(b)] as const;
+  if (paths.some((path) => lstatIfPresent(path) === undefined)) return false;
+  // As big integers: a file system can give ids that differ past what a number holds.
+  const [one, other] = [lstatSync(paths[0], { bigint: true }), lstatSync(paths[1], { bigint: true })];
+  return one.dev === other.dev && one.ino === other.ino;
+}
+
+/**
  * The changed source files of the run's commits, from `base` to HEAD in the work tree at `cwd`, that the coverage report
- * at `report` was not written for, judged against the base round's report, `baseReport` (see the comment at the top).
+ * at `report` was not written for, judged against the base round's report, `baseReport` (see the comment at the top), and
+ * the files of HEAD that it names otherwise than HEAD does.
  * None when either report is not lcov or there is no base report. A submodule is left out. Throws when the report is too
  * large to compare, and, with git's message, when git cannot say what changed or cannot show a changed source file.
  */
@@ -631,7 +677,8 @@ export function staleCoverage(request: {
   if (request.baseReport === null) return [];
   let places: string[];
   try {
-    places = [cwd, realpathSync(cwd)];
+    // The second also gives each directory its own letter case, which a tool gets when it asks for its working directory.
+    places = [cwd, realpathSync(cwd), realpathSync.native(cwd)];
   } catch {
     places = [cwd];
   }
@@ -653,12 +700,14 @@ export function staleCoverage(request: {
   );
   const copied = sameRecords(after, before);
   const stale: StaleFile[] = [];
+  const changed = new Set<string>();
   for (let i = 0; i < changes.length; ) {
     const header = changes[i++]?.toString("latin1") ?? "";
     const [oldMode = "", newMode = "", oldBlob = "", newBlob = "", status = ""] = header.slice(1).split(" ");
     const from = pathText(changes[i++] ?? Buffer.alloc(0));
     const to = status.startsWith("R") || status.startsWith("C") ? pathText(changes[i++] ?? Buffer.alloc(0)) : from;
     const kind = status.charAt(0);
+    changed.add(to);
     const language = sourceLanguage(to);
     if (!"AMTR".includes(kind) || language === null || isTestFile(to)) continue;
     // A submodule is recorded by its commit: there is no file to read on that side.
@@ -666,5 +715,7 @@ export function staleCoverage(request: {
     const file = staleFile({ git, kind, from, to, oldBlob, newBlob, language, before, after, copied });
     if (file !== null) stale.push(file);
   }
+  const held = new Set(nulFields(read("ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")).map(pathText));
+  stale.push(...misnamedFiles({ cwd, report: after, base: before, held, changed }));
   return stale.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }

@@ -5,9 +5,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { createCheckPort, STALE_HINT } from "../../src/gate/pharn-guard.js";
+import { createCheckPort, misnamedHint, STALE_HINT } from "../../src/gate/pharn-guard.js";
 import { MAX_LCOV_BYTES, staleCoverage } from "../../src/gate/stale-coverage.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -503,6 +505,98 @@ describe("an added file", () => {
   });
 });
 
+/**
+ * Has the name `as` find the file at `path` in `repo`, as it does where the file system does not tell the two apart. Where
+ * it does, as on Linux, a hard link stands for that: the two names then find one file there too.
+ */
+function alsoFoundAs(repo: FixtureRepo, path: string, as: string): void {
+  mkdirSync(dirname(join(repo.dir, as)), { recursive: true });
+  if (!existsSync(join(repo.dir, as))) linkSync(join(repo.dir, path), join(repo.dir, as));
+}
+
+describe("a file the report names otherwise than the commit", () => {
+  const CHANGED = { "src/area.js": withLines(3, DOUBLE) };
+  const LINES = [4, 8, 12];
+  /** A change of another file, and the report's record of it, written for it. */
+  const OTHER = { "src/other.js": "export const o = 1;\n" };
+  const OTHER_LCOV = record("src/other.js", [1]);
+
+  test("changed by the run, in another letter case, whether the report has its own name too or not", () => {
+    const { repo, stale } = changed(CHANGED);
+    alsoFoundAs(repo, "src/area.js", "src/Area.js");
+    const found = [{ path: "src/area.js", lines: [], as: "src/Area.js" }];
+    expect(stale(record("src/Area.js", LINES))).toEqual(found);
+    expect(stale(record("src/area.js", LINES) + record("src/Area.js", LINES))).toEqual(found);
+    // The base's own report names it so too: the run changed the file, so its lines must count.
+    expect(stale(record("src/Area.js", LINES), record("src/Area.js", [4, 8]))).toEqual(found);
+  });
+
+  test("changed by the run, in a directory in another letter case, and by an absolute path", () => {
+    const { repo, stale } = changed(CHANGED);
+    alsoFoundAs(repo, "src/area.js", "Src/area.js");
+    const found = [{ path: "src/area.js", lines: [], as: "Src/area.js" }];
+    expect(stale(record("Src/area.js", LINES))).toEqual(found);
+    expect(stale(record(join(repo.dir, "Src/area.js"), LINES))).toEqual(found);
+  });
+
+  test("changed by the run, in another Unicode form", () => {
+    const { repo, stale } = changed({ "src/caf\u00e9.js": AREA });
+    alsoFoundAs(repo, "src/caf\u00e9.js", "src/cafe\u0301.js");
+    expect(stale(record("src/cafe\u0301.js", [4, 8]))).toEqual([
+      { path: "src/caf\u00e9.js", lines: [], as: "src/cafe\u0301.js" },
+    ]);
+  });
+
+  test("not changed by the run: only when the base's report does not name it so", () => {
+    const { repo, stale } = changed(OTHER);
+    alsoFoundAs(repo, "src/area.js", "src/Area.js");
+    const lcov = record("src/Area.js", [4, 8]) + OTHER_LCOV;
+    expect(stale(lcov)).toEqual([{ path: "src/area.js", lines: [], as: "src/Area.js" }]);
+    expect(stale(lcov, record("src/Area.js", [4, 8]))).toEqual([]);
+  });
+
+  test("a name of no file is none", () => {
+    const { repo, stale } = changed(CHANGED);
+    expect(stale(record("src/area.js", LINES) + record("src/areas.js", [1]))).toEqual([]);
+    rmSync(join(repo.dir, "src/area.js"));
+    expect(stale(record("src/Area.js", LINES))).toEqual([]);
+    // A file where the name has a directory.
+    rmSync(join(repo.dir, "src"), { recursive: true });
+    writeFileSync(join(repo.dir, "src"), "");
+    expect(stale(record("src/Area.js", LINES))).toEqual([]);
+  });
+
+  test("one of two names the commit holds is none", () => {
+    const { repo, stale } = changed(CHANGED);
+    const blob = repo.git("rev-parse", "HEAD:src/area.js").trim();
+    repo.git("-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `100644,${blob},src/Area.js`);
+    repo.git("commit", "--quiet", "--message", "a second name");
+    alsoFoundAs(repo, "src/area.js", "src/Area.js");
+    expect(stale(record("src/area.js", LINES) + record("src/Area.js", LINES))).toEqual([]);
+  });
+
+  test.runIf(process.platform === "linux")("another file of that name, which git does not hold, is none", () => {
+    const { repo, stale } = changed(CHANGED);
+    writeFileSync(join(repo.dir, "src/Area.js"), AREA);
+    expect(stale(record("src/area.js", LINES) + record("src/Area.js", [4, 8]))).toEqual([]);
+  });
+
+  test.runIf(process.platform === "darwin")(
+    "is found in a work tree whose path is typed in another letter case, by a tool that writes absolute paths",
+    () => {
+      const { repo, base } = changed(CHANGED);
+      const scratch = scratchDir();
+      const at = realpathSync.native(repo.dir);
+      writeFileSync(join(scratch, "lcov.info"), record(join(at, "src/Area.js"), LINES));
+      const report = join(scratch, "lcov.info");
+      const cwd = repo.dir.toUpperCase();
+      expect(staleCoverage({ env: repo.env, cwd, base, report, baseReport: Buffer.from(BASE_LCOV) })).toEqual([
+        { path: "src/area.js", lines: [], as: "src/Area.js" },
+      ]);
+    },
+  );
+});
+
 describe("what is not checked", () => {
   // A kept report removed from the run's directory is another matter: the check port does not judge the run then.
   test("no base report kept: the check at entry kept none", () => {
@@ -763,6 +857,64 @@ describe("the check port", () => {
     expect(fake.calls()).toEqual([]);
     // The kept report is the base round's: a later round does not replace it.
     expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
+  });
+
+  test("after a round names a file the report names otherwise than the commit, beside a copy, on the output too", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changed(
+      { "src/area.js": withLines(3, DOUBLE) },
+      { "src/caf\u00e9.js": AREA, "src/impl.js": AREA },
+    );
+    alsoFoundAs(repo, "src/impl.js", "src/Impl.js");
+    alsoFoundAs(repo, "src/caf\u00e9.js", "src/cafe\u0301.js");
+    const lcov = `${BASE_LCOV}${record("src/Impl.js", [4, 8])}${record("src/cafe\u0301.js", [4, 8])}`;
+    writeFileSync(join(repo.dir, "lcov.info"), lcov);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+    let output = "";
+    const asked = { ...request(repo, base, false, kept), output: (chunk: string) => (output += chunk) };
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(asked);
+
+    const why =
+      'the coverage report "lcov.info" has no record for the lines this run added to src/area.js, and names ' +
+      '"src/caf\u00e9.js" as "src/cafe\\u0301.js", "src/impl.js" as "src/Impl.js", which the run\'s commits do not hold';
+    expect(result).toMatchObject({ spawnError: why, coverageStale: true, report: null });
+    expect(result.fixes).toEqual([
+      JSON.stringify({ kind: "add-test", target: "src/area.js:3-4", hint: STALE_HINT }),
+      JSON.stringify({
+        kind: "add-test",
+        target: "src/caf\u00e9.js",
+        hint: misnamedHint("src/caf\u00e9.js", "src/cafe\u0301.js"),
+      }),
+      JSON.stringify({ kind: "add-test", target: "src/impl.js", hint: misnamedHint("src/impl.js", "src/Impl.js") }),
+    ]);
+    expect(misnamedHint("src/caf\u00e9.js", "src/cafe\u0301.js")).toContain('names this file "src/cafe\\u0301.js", ');
+    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(fake.calls()).toEqual([]);
+  });
+
+  test("after a round names 20 of the files the report names otherwise and counts the rest, with a fix for each", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const names = Array.from({ length: 22 }, (_, at) => `f${String(at).padStart(2, "0")}.js`);
+    const { repo, base } = changed(
+      Object.fromEntries(names.map((name) => [`src/lib/${name}`, "export const o = 1;\n"])),
+    );
+    for (const name of names) alsoFoundAs(repo, `src/lib/${name}`, `src/Lib/${name}`);
+    writeFileSync(join(repo.dir, "lcov.info"), names.map((name) => record(`src/Lib/${name}`, [1])).join(""));
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+      request(repo, base, false, kept),
+    );
+
+    const why = "spawnError" in result ? result.spawnError : "";
+    expect(why).toContain('"src/lib/f19.js" as "src/Lib/f19.js", and 2 more, which the run\'s commits do not hold');
+    expect(why).not.toContain("f20.js");
+    expect(result.fixes).toHaveLength(22);
   });
 
   test("after a round, when git cannot tell, does not start pharn-guard, says why on the output, and does not judge", async () => {
