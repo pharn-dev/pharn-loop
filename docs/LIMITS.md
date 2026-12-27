@@ -1661,6 +1661,8 @@
         that run may have left running it waits up to a minute, and says so, then refuses and names it. End it.
         `git-settings accept` takes such a process as yours, but not that of the step. `clean` keeps the run for the same
         reason, until the process ends or you accept it.
+        On macOS what it names can also belong to another run that still goes on, when that run got the killed one's nice
+        value: wait until that run has ended, and try again.
       - When git cannot read the configuration, `run` and `accept` both refuse and take nothing: repair the file first.
         `accept` also takes nothing while a hook cannot be read or a directory of hooks cannot be listed, since it could not
         name what is there: set its mode right first. When the file of the run cannot be read, as one of another version,

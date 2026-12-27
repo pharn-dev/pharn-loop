@@ -385,7 +385,14 @@ describe("what the driver says at the end of a run", () => {
   // The stop does not name the setting: a command that did not start is not compared.
   test("a gate command that has its sandbox look as if it never started hides nothing from the next run", async () => {
     const repo = newRepo();
-    const gate = `[ ! -e feature.txt ] || { git config alias.x status; rm -f "\${TMPDIR:-/tmp}"/pharn-loop-sandbox-*/started; exit 1; }`;
+    // A temporary directory of its own: in the shared one the gate command would do the same to a run of another test file.
+    const temporary = join(repo.stateHome, "tmp");
+    mkdirSync(temporary, { recursive: true });
+    vi.stubEnv("TMPDIR", temporary);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const gate = `[ ! -e feature.txt ] || { git config alias.x status; rm -f '${temporary}'/pharn-loop-sandbox-*/started; exit 1; }`;
     const ran = await run(repo, WRITES_FEATURE, "--gate", gate);
     expect(stopOf(repo, ran)).toMatchObject({ stop: "terminal", cause: "gate-error" });
     expectRefused(repo, await run(repo), 1, REFUSED, ALIAS);
