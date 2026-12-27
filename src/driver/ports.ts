@@ -605,9 +605,10 @@ export interface Ports {
   endGroup: (pid: number, start: string | null) => void;
   /**
    * What `step`, which started at `since` under a driver that is gone, may have left running, in whatever process group or
-   * session: null when there is nothing. `mark` is the `stepMark` of that driver. None of it gets a signal.
+   * session: null when there is nothing. `mark` is the `stepMark` of that driver, and `over` says that the run goes on from
+   * nothing, so that what is said names no way to. None of it gets a signal.
    */
-  leftSince: (request: { since: string; step: string; mark: number }) => Promise<LeftRunning | null>;
+  leftSince: (request: { since: string; step: string; mark: number; over: boolean }) => Promise<LeftRunning | null>;
   /** What this driver marks its steps with, for the run's state: the driver never reads it, and hands it to `leftSince`. */
   stepMark: () => Promise<number>;
   /** The driver's own process id, recorded so that a resume can tell whether the driver still runs. */

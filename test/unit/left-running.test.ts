@@ -376,3 +376,11 @@ test("unseen names the step, and says to go on outside the sandbox", () => {
   expect(why).toContain("Go on outside it: ");
   expect(processes).toEqual([]);
 });
+
+test("unseen says to start a new run outside the sandbox when the run is over", () => {
+  const { why, processes } = unseen("its step build (iteration 1)", true);
+  expect(why).toContain("it cannot tell whether its step build (iteration 1) left something running: ");
+  expect(why).toContain("This run does not go on: outside that sandbox, end what is not yours, then start a new run");
+  expect(why).not.toContain("Go on outside it");
+  expect(processes).toEqual([]);
+});
