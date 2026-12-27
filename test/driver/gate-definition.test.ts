@@ -848,7 +848,9 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     // The next run names them and makes nothing, until the person says that they are theirs (CORE-1608).
     const refused = await runCli(["run", TASK, "--agent-command", "true", ...GATE], repo);
     expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
-    expect(refused.stderr).toContain(`\nrun ${id} changed:\n  ${names[0]}: was not there; is a file of 1 byte`);
+    expect(refused.stderr).toContain(
+      `\nsince run ${id} found them (some may be yours):\n  ${names[0]}: was not there; is a file of 1 byte`,
+    );
     expect((await runCli(["git-settings", "accept"], repo)).code).toBe(EXIT_OK);
     const next = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), GATE);
     expect(next.state.stop).toMatchObject({ stop: "green" });

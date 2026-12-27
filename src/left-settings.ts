@@ -1,25 +1,29 @@
-import { readdirSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { isRunId } from "./driver/run-id.js";
 import { makeDirDurably, readRegularFile, replaceFile } from "./driver/run-store.js";
 import { checkSettings, type GitSetting } from "./driver/state.js";
 import { gitSettings, type SettingChange, settingChanges } from "./gate/git-settings.js";
 import { worktreeEnv } from "./git.js";
+import { sealsDir } from "./run-seal.js";
 
 // What a run found of the hooks and git settings that every worktree of the repository shares, kept for the next `run`
 // (CORE-1608).
 //
 // Why: a run records them just before its first agent turn, so what an earlier run's turn left there would count as the
-// person's. A run writes them here before that turn, and removes the file at its end when it changed nothing. Otherwise the
-// next `run` names what is not as this run found it, and refuses until a person undoes it or takes it as theirs
-// (`pharn-loop git-settings accept`). It is held against what was there before the turn, not against what the run left: a
-// hook that a turn wrote can change itself once the person's own git starts it.
+// person's. A run writes them here before that turn. The next `run` names what is not as this run found it, and refuses
+// until a person undoes it or takes it as theirs (`pharn-loop git-settings accept`). It is held against what was there before
+// the turn, not against what the run left: a hook that a turn wrote can change itself once the person's own git starts it.
+//
+// When it goes: once nothing of the run runs and a whole comparison finds nothing, or once a person took what they were
+// shown. Nothing else removes it: not a step that was not compared, nor a list of what the run changed. A turn can hide one
+// change behind another, as a hook in a directory that nobody may list, so such a list would not be whole.
 //
 // Where: `<run id>.git-settings.json` beside the run's seal (run-seal.ts), outside the repository, where an agent's sandbox
 // does not let a command write. It is no part of the run's state: `clean` leaves it.
 //
-// What it cannot stop: code that runs as the user in no sandbox can remove or rewrite the file, as it can the seal. A turn
-// that does so gains nothing while its driver lives, since that one writes it again from memory once the step has ended.
+// What it cannot stop: code that runs as the user in no sandbox can remove or rewrite the file, as it can the seal. The driver
+// writes it again from memory before each step and at the run's end, so that helps only one that ends the driver too.
 
 /** The version of the file's form, and of what `gitSettings` gives: its names, and what each hash is of. */
 export const KEPT_VERSION = 1;
@@ -30,34 +34,46 @@ const END = ".git-settings.json";
 interface Kept {
   version: typeof KEPT_VERSION;
   run: string;
-  /** The names of what the run changed, as it read them at its end. Null while it goes on, and when it could not say. */
-  changed: string[] | null;
+  /** True once the run ended and nothing of it could still change them. False while it goes on, and when it was killed. */
+  ended: boolean;
   /** What was there before the run's first agent turn. */
   before: Record<string, GitSetting>;
 }
 
 export interface LeftSettings {
-  /** Keeps what is there now for run `id`, or what the run kept already, when it goes on. Rejects when it cannot. */
+  /**
+   * Keeps for run `id` what is there now, or what it kept already, when it goes on. Called again, it writes the same
+   * again: a turn can have removed or rewritten the file. Rejects when it cannot.
+   */
   open: (id: string) => Promise<void>;
   /**
-   * Ends what `open` kept, once nothing of the run runs: `changed` says whether its last comparison found a change, or null
-   * when it could not compare or something of it may still run, so that every difference counts later. Never rejects.
+   * Ends what `open` kept: removes it when nothing differs. `mayStillRun` says whether something of the run may still run,
+   * and so change them later: it then stays. Never rejects.
    */
-  close: (id: string, changed: boolean | null) => Promise<void>;
+  close: (id: string, mayStillRun: boolean) => Promise<void>;
   /** The runs that kept something, oldest first. Throws when nothing can say so. */
   runs: () => string[];
-  /**
-   * What is there now and is not as run `id` found it: of what the run changed when it `ended` with a comparison, of all of
-   * it otherwise. Rejects when the file or the repository cannot be read.
-   */
-  left: (id: string) => Promise<{ ended: boolean; changes: SettingChange[] }>;
-  /** Removes what run `id` kept. */
+  /** What run `id` kept, or null when it kept nothing. Throws when that cannot be read. */
+  found: (id: string) => { ended: boolean; before: Record<string, GitSetting> } | null;
+  /** What is there now and is not as `before` holds it. Rejects when git cannot read the repository. */
+  changes: (before: Record<string, GitSetting>) => Promise<SettingChange[]>;
+  /** All that is there now, each in a line for people, for a person whose run's file cannot be read. Rejects as `changes`. */
+  all: () => Promise<string[]>;
+  /** Removes what run `id` kept, whatever is in its place. */
   drop: (id: string) => void;
 }
 
 /**
- * What runs of the repository whose git common directory is `commonDir` keep in `dir`, its seals' directory. The hooks and
- * settings are those a git reads there with `env`. `say` is told why the next run will not know what a run changed.
+ * Where runs of the repository whose git common directory is `commonDir` keep them, under `home`: beside the seals. The path
+ * is as it is on the disk: one that differs in case only is the same directory where the file system says so.
+ */
+export function keptDir(home: string, commonDir: string): string {
+  return sealsDir(home, realpathSync.native(commonDir));
+}
+
+/**
+ * What runs of the repository whose git common directory is `commonDir` keep in `dir` (keptDir). The hooks and settings are
+ * those a git reads there with `env`. `say` is told why the next run will be refused though the run changed nothing.
  */
 export function leftSettings(
   dir: string,
@@ -71,13 +87,17 @@ export function leftSettings(
   };
   const read = (before: Record<string, GitSetting> = {}): Promise<Record<string, GitSetting>> =>
     gitSettings(commonDir, worktreeEnv(env), { shared: true, before });
-  /** What this process opened: a turn can remove or rewrite the file. */
+  const changes = async (before: Record<string, GitSetting>): Promise<SettingChange[]> =>
+    settingChanges(before, await read(before));
+  /** What this process opened. */
   const opened = new Map<string, Kept>();
   const write = (kept: Kept): void => {
     makeDirDurably(dir);
+    // A turn can have put a directory in its place, over which nothing is renamed.
+    if (lstatSync(pathOf(kept.run), { throwIfNoEntry: false })?.isDirectory()) drop(kept.run);
     replaceFile(pathOf(kept.run), `${JSON.stringify(kept)}\n`, true);
   };
-  const keptBy = (id: string): Kept | null => {
+  const found = (id: string): Kept | null => {
     let bytes: Buffer;
     try {
       bytes = readRegularFile(pathOf(id));
@@ -86,39 +106,35 @@ export function leftSettings(
       throw error;
     }
     try {
-      const { version, run, changed, before } = JSON.parse(bytes.toString("utf8"));
-      const names = changed === null || (Array.isArray(changed) && changed.every((name) => typeof name === "string"));
-      if (version !== KEPT_VERSION || run !== id || !names) throw new Error("another form");
+      const { version, run, ended, before } = JSON.parse(bytes.toString("utf8"));
+      if (version !== KEPT_VERSION || run !== id || typeof ended !== "boolean") throw new Error("another form");
       checkSettings(before, "before");
-      return { version, run, changed, before };
+      return { version, run, ended, before };
     } catch {
       throw new Error(`${pathOf(id)} is not one this pharn-loop writes`);
     }
   };
-  const drop = (id: string): void => rmSync(pathOf(id), { force: true });
+  const drop = (id: string): void => rmSync(pathOf(id), { force: true, recursive: true });
 
   return {
     open: async (id) => {
-      const before = keptBy(id)?.before ?? (await read());
-      const kept: Kept = { version: KEPT_VERSION, run: id, changed: null, before };
+      const before = (opened.get(id) ?? found(id))?.before ?? (await read());
+      const kept: Kept = { version: KEPT_VERSION, run: id, ended: false, before };
       write(kept);
       opened.set(id, kept);
     },
-    close: async (id, changed) => {
+    close: async (id, mayStillRun) => {
       try {
-        if (changed === false) return drop(id);
         const kept = opened.get(id);
         if (kept === undefined) throw new Error("this run kept none");
-        // First as it was opened, so that every difference counts when the comparison fails.
-        write(kept);
-        if (changed === null) return;
-        const names = settingChanges(kept.before, await read(kept.before)).map(({ name }) => name);
-        // All that the run changed can be in its own worktree, which no other run reads.
-        if (names.length === 0) drop(id);
-        else write({ ...kept, changed: names });
+        // Written first: it stays when the comparison fails.
+        write({ ...kept, ended: !mayStillRun });
+        if (!mayStillRun && (await changes(kept.before)).length === 0) drop(id);
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
-        say(`pharn-loop: cannot say for the next run what this one changed of the git settings: ${why}\n`);
+        say(
+          `pharn-loop: cannot tell whether the git settings are as this run found them, and the next run asks: ${why}\n`,
+        );
       }
     },
     runs: () => {
@@ -138,13 +154,13 @@ export function leftSettings(
         .filter(isRunId)
         .sort();
     },
-    left: async (id) => {
-      const kept = keptBy(id);
-      if (kept === null) return { ended: true, changes: [] };
-      const { changed, before } = kept;
-      const changes = settingChanges(before, await read(before));
-      return { ended: changed !== null, changes: changes.filter(({ name }) => changed?.includes(name) ?? true) };
-    },
+    found,
+    changes,
+    all: async () =>
+      Object.entries(await read())
+        // A sample hook, or another worktree: none of them starts anything.
+        .filter(([, { passes }]) => passes !== "added or removed")
+        .map(([name, { shows }]) => `${name}: ${shows}`),
     drop,
   };
 }

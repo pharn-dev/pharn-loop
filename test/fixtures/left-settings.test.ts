@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { KEPT_VERSION, type LeftSettings, leftSettings } from "../../src/left-settings.js";
+import { KEPT_VERSION, keptDir, type LeftSettings, leftSettings } from "../../src/left-settings.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 // What a run keeps of the repository's hooks and git settings for the next one (CORE-1608), with no run.
@@ -33,7 +33,11 @@ let kept: LeftSettings;
 
 /** What another process, as the next `run`, finds. */
 const another = (): LeftSettings => leftSettings(dir, git, repo.env);
-const names = async (id = ID): Promise<string[]> => (await another().left(id)).changes.map(({ name }) => name);
+async function left(id = ID): Promise<{ ended: boolean; names: string[] } | null> {
+  const found = another().found(id);
+  if (found === null) return null;
+  return { ended: found.ended, names: (await another().changes(found.before)).map(({ name }) => name) };
+}
 const hook = (text: string): void => writeFileSync(join(git, "hooks/pre-commit"), text, { mode: 0o755 });
 
 beforeAll(() => {
@@ -57,85 +61,114 @@ afterEach(() => {
   rmSync(join(git, "hooks/pre-commit"), { force: true });
 });
 
-describe("a run that compared at its end", () => {
-  test("and changed nothing leaves no file", async () => {
+describe("a run of which nothing runs at its end", () => {
+  test("and that changed nothing leaves no file", async () => {
     await kept.open(ID);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(kept.runs()).toEqual([ID]);
     await kept.close(ID, false);
     expect(existsSync(file)).toBe(false);
-    expect(await another().left(ID)).toEqual({ ended: true, changes: [] });
+    expect(await left()).toBeNull();
   });
 
-  test("and changed what is only in its own worktree leaves no file", async () => {
-    await kept.open(ID);
-    await kept.close(ID, true);
-    expect(kept.runs()).toEqual([]);
-  });
-
-  test("leaves what it changed, and not what a person changes later", async () => {
+  test("leaves all that is not as it found it, what a person changes later too", async () => {
     await kept.open(ID);
     repo.git("config", "alias.x", "status");
-    await kept.close(ID, true);
+    await kept.close(ID, false);
     repo.git("config", "alias.mine", "log");
-    expect(await another().left(ID)).toEqual({
-      ended: true,
-      changes: [{ name: ALIAS, says: `${ALIAS}: was not there; is "status" in ".git/config"` }],
-    });
-    repo.git("config", "--unset", "alias.x");
-    expect(await names()).toEqual([]);
+    expect(await left()).toEqual({ ended: true, names: ['git setting "alias.mine"', ALIAS] });
+    const found = another().found(ID);
+    expect((await another().changes(found?.before ?? {})).at(-1)?.says).toBe(
+      `${ALIAS}: was not there; is "status" in ".git/config"`,
+    );
   });
 
   test("names a hook that changes itself afterwards, until it is gone", async () => {
     await kept.open(ID);
     hook("#!/bin/sh\necho '#' >> \"$0\"\n");
-    await kept.close(ID, true);
+    await kept.close(ID, false);
     execFileSync(join(git, "hooks/pre-commit"));
-    expect(await names()).toEqual([HOOK]);
+    expect((await left())?.names).toEqual([HOOK]);
     rmSync(join(git, "hooks/pre-commit"));
-    expect(await names()).toEqual([]);
+    expect((await left())?.names).toEqual([]);
   });
 
   test("names a setting that it removed, until it is put back", async () => {
     repo.git("config", "alias.x", "status");
     await kept.open(ID);
     repo.git("config", "--unset", "alias.x");
-    await kept.close(ID, true);
-    expect(await names()).toEqual([ALIAS]);
+    await kept.close(ID, false);
+    expect((await left())?.names).toEqual([ALIAS]);
     repo.git("config", "alias.x", "status");
-    expect(await names()).toEqual([]);
+    expect((await left())?.names).toEqual([]);
+  });
+
+  // What hides a change goes first, and only then can the change be seen.
+  test("names a hook once the directory that hid it can be listed again", async () => {
+    await kept.open(ID);
+    hook("#!/bin/sh\n");
+    chmodSync(join(git, "hooks"), 0o311);
+    try {
+      await kept.close(ID, false);
+    } finally {
+      chmodSync(join(git, "hooks"), 0o755);
+    }
+    expect((await left())?.names).toEqual([HOOK]);
+  });
+
+  test("names what it wrote in a file that a setting of the person's names, once that setting is put back", async () => {
+    const program = join(git, "fsm.sh");
+    writeFileSync(program, "#!/bin/sh\n");
+    repo.git("config", "core.fsmonitor", program);
+    await kept.open(ID);
+    repo.git("config", "--unset", "core.fsmonitor");
+    appendFileSync(program, "echo planted\n");
+    await kept.close(ID, false);
+    repo.git("config", "core.fsmonitor", program);
+    expect((await left())?.names).toEqual(['git file ".git/fsm.sh"']);
+    rmSync(program);
   });
 
   test.each<[string, () => void]>([
     ["removes", () => rmSync(dirname(file), { recursive: true })],
     ["rewrites", () => appendFileSync(file, "x")],
-  ])("names what a turn changed that %s the file", async (_, does) => {
+    [
+      "puts a directory in the place of",
+      () => {
+        rmSync(file);
+        mkdirSync(join(file, "x"), { recursive: true });
+      },
+    ],
+  ])("names what a turn changed that %s the file, which each step writes again", async (_, does) => {
     await kept.open(ID);
+    const before = readFileSync(file, "utf8");
     repo.git("config", "alias.x", "status");
     does();
-    await kept.close(ID, true);
-    expect(await names()).toEqual([ALIAS]);
+    await kept.open(ID);
+    expect(readFileSync(file, "utf8")).toBe(before);
+    does();
+    await kept.close(ID, false);
+    expect((await left())?.names).toEqual([ALIAS]);
   });
 });
 
-describe("a run that could not compare at its end", () => {
-  test("has every difference counted, a person's too", async () => {
+describe("a run that did not compare at its end", () => {
+  test("leaves its file as one that has not ended, also when nothing differs", async () => {
     await kept.open(ID);
-    repo.git("config", "alias.x", "status");
-    expect(await another().left(ID)).toMatchObject({ ended: false, changes: [{ name: ALIAS }] });
+    expect(await left()).toEqual({ ended: false, names: [] });
     rmSync(file);
-    await kept.close(ID, null);
-    hook("#!/bin/sh\n");
-    expect(await another().left(ID)).toMatchObject({ ended: false, changes: [{ name: HOOK }, { name: ALIAS }] });
+    await kept.close(ID, true);
+    expect(await left()).toEqual({ ended: false, names: [] });
   });
 
-  test("says so when the reading itself fails", async () => {
+  test("says so when git cannot read the repository, and leaves its file", async () => {
     await kept.open(ID);
     writeFileSync(join(git, "config"), "[core\n");
-    await kept.close(ID, true);
-    expect(said).toMatch(/^pharn-loop: cannot say for the next run what this one changed of the git settings: .+\n$/s);
+    await kept.close(ID, false);
+    expect(said).toMatch(/^pharn-loop: cannot tell whether the git settings are as this run found them.+\n$/s);
+    await expect(left()).rejects.toThrow("bad config line");
     writeFileSync(join(git, "config"), `${config}[alias]\n\tx = status\n`);
-    expect(await another().left(ID)).toMatchObject({ ended: false, changes: [{ name: ALIAS }] });
+    expect((await left())?.names).toEqual([ALIAS]);
   });
 
   test("and was not opened here leaves its file", async () => {
@@ -143,7 +176,7 @@ describe("a run that could not compare at its end", () => {
     said = "";
     await leftSettings(dir, git, repo.env, (text) => {
       said += text;
-    }).close(ID, true);
+    }).close(ID, false);
     expect(said).toContain("this run kept none");
     expect(kept.runs()).toEqual([ID]);
   });
@@ -153,9 +186,26 @@ describe("a run that could not compare at its end", () => {
     repo.git("config", "alias.x", "status");
     const again = another();
     await again.open(ID);
-    await again.close(ID, true);
-    expect(await names()).toEqual([ALIAS]);
+    await again.close(ID, false);
+    expect((await left())?.names).toEqual([ALIAS]);
   });
+});
+
+test("all that is there is shown for a person whose run's file cannot be read, but for the samples", async () => {
+  repo.git("config", "alias.x", "status");
+  hook("#!/bin/sh\n");
+  writeFileSync(join(git, "hooks/x.sample"), "#!/bin/sh\n");
+  const all = await kept.all();
+  rmSync(join(git, "hooks/x.sample"));
+  expect(all).toContain(`${ALIAS}: "status" in ".git/config"`);
+  expect(all.some((line) => line.startsWith(`${HOOK}: a file of 10 bytes, `))).toBe(true);
+  expect(all.join("\n")).not.toContain(".sample");
+});
+
+test("the place is the same for a path that the file system takes for the same", () => {
+  const other = join(repo.dir, ".GIT");
+  if (!existsSync(other)) return;
+  expect(keptDir(repo.home, other)).toBe(keptDir(repo.home, git));
 });
 
 describe("the directory", () => {
@@ -186,19 +236,26 @@ describe("the directory", () => {
     await expect(kept.open("../x")).rejects.toThrow("not a run id");
   });
 
-  const other = { version: KEPT_VERSION, run: ID, changed: null, before: {} };
+  const other = { version: KEPT_VERSION, run: ID, ended: true, before: {} };
   test.each<[string, () => void, RegExp]>([
     ["of another version", () => writeFileSync(file, JSON.stringify({ ...other, version: 0 })), /not one this/],
     ["of another run", () => writeFileSync(file, JSON.stringify({ ...other, run: LATER })), /not one this/],
-    ["with other names", () => writeFileSync(file, JSON.stringify({ ...other, changed: [1] })), /not one this/],
+    [
+      "that says not how it ended",
+      () => writeFileSync(file, JSON.stringify({ ...other, ended: null })),
+      /not one this/,
+    ],
     ["with other settings", () => writeFileSync(file, JSON.stringify({ ...other, before: { x: {} } })), /not one this/],
     ["that is no JSON", () => writeFileSync(file, "{"), /not one this/],
     ["that is a link", () => symlinkSync("/dev/null", file), /is a symbolic link/],
     ["that is a pipe", () => execFileSync("mkfifo", [file]), /is not a regular file/],
-  ])("refuses a file %s", async (_, puts, says) => {
+    ["that is a directory", () => mkdirSync(join(file, "x"), { recursive: true }), /is not a regular file/],
+  ])("refuses a file %s, and drops it", async (_, puts, says) => {
     mkdirSync(dir, { recursive: true });
     puts();
-    await expect(another().left(ID)).rejects.toThrow(says);
+    expect(() => another().found(ID)).toThrow(says);
     await expect(another().open(ID)).rejects.toThrow(says);
+    another().drop(ID);
+    expect(kept.runs()).toEqual([]);
   });
 });

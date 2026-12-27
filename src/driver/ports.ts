@@ -512,13 +512,13 @@ export interface Ports {
   /**
    * Keeps for the next `run`, outside the repository, what every worktree shares of the same hooks and settings, so that
    * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent
-   * turn, and again when a run goes on, and rejects when it cannot. `close` is called once the run has stopped: `changed`
-   * says whether the last comparison found a change, or null when it could not compare or something of the run may still
-   * run. It never rejects.
+   * turn, writes the same again before each later step, and rejects when it cannot. `close` is called once the run has
+   * stopped, compares them, and removes what was kept when nothing differs and, as `mayStillRun` says, nothing of the run
+   * can change them later. It never rejects.
    */
   settingsLeft: {
     open: (id: string) => Promise<void>;
-    close: (id: string, changed: boolean | null) => Promise<void>;
+    close: (id: string, mayStillRun: boolean) => Promise<void>;
   };
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds
