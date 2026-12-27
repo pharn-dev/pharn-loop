@@ -841,6 +841,9 @@ export async function leftSince({
   mark: number;
 }): Promise<LeftRunning | null> {
   const marking = await markingOf();
+  // Before any look. lsof says no start, so it would name what ran for days, as Spotlight's jobs do, and once that had
+  // ended the run would still not go on here.
+  if (marking.partial === true) return unseen(step);
   // A start is given to the second. One that cannot be read counts as later.
   const second = Math.floor(Date.parse(since) / 1000) * 1000;
   let left: Member[] = [];
@@ -866,7 +869,7 @@ export async function leftSince({
       return [{ pid: one.pid, name: one.name, parent: one.parent, whose, adopted: adopted(one) }];
     });
     left = leftOf(members, new Set(), process.pid);
-    if (left.length === 0) return marking.partial === true ? unseen(step) : null;
+    if (left.length === 0) return null;
     if (performance.now() - from > LET_END.ms) {
       const processes = described(left);
       return { why: escapeControlCharacters(cannotTell(step, processes.map(asText))), processes };
@@ -875,8 +878,8 @@ export async function leftSince({
 }
 
 /**
- * What `leftSince` gives where only lsof reads the processes and it lists none that `step` may have left. A sandbox can show
- * what is in it alone, and the driver that is gone ran outside it, or in another one with the same profile (CORE-1617).
+ * What `leftSince` gives where only lsof reads the processes, whatever it would list. A sandbox can show what is in it
+ * alone, and the driver that is gone ran outside it, or in another one with the same profile (CORE-1617).
  */
 export const unseen = (step: string): LeftRunning => ({
   why: escapeControlCharacters(
