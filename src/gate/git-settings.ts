@@ -118,7 +118,7 @@ function contentOf(path: string): Content {
  * nor the record says the value.
  */
 const SECRET_KEY = /^credential\.|extraheader|cookie|proxy$|(?<!ask)pass|token|secret|key|auth|smtpuser/i;
-const SECRET_VALUE = /authorization|bearer|passw|sshpass|token|secret|\bgh[a-z]_|\S:\S+@|\s(?:-u|--user)\b/i;
+const SECRET_VALUE = /authorization|bearer|passw|sshpass|token|secret|key\s*[:=]|\bgh[a-z]_|\S:\S+@|\s(?:-u|--user)\b/i;
 /** `text` without the user, the password and the query of each URL in it, which can hold a key. */
 const withoutCredentials = (text: string): string =>
   text.replace(/\/\/\S*@/g, "//").replace(/(:\/\/[^\s?]*)\?[^\s'"]*/g, "$1?…");

@@ -819,6 +819,7 @@ describe("what a stop says of a change", () => {
       set("alias.up", `!curl -u me:${held} h.invalid`);
       set("core.sshCommand", `sshpass -p ${held} ssh`);
       set("x.apiKey", held);
+      set("filter.fetch.smudge", `curl -H 'X-Api-Key: ${held}' h.invalid`);
       set("core.askPass", "/bin/ask");
       set(`url.https://user:${held}@h.invalid/.insteadOf`, "https://h.invalid/");
       const says = (await changes(recorded)).map((change) => change.says);
@@ -829,6 +830,7 @@ describe("what a stop says of a change", () => {
         'git setting "core.askpass": was not there; is "/bin/ask" in ".git/config"',
         kept("core.sshcommand"),
         kept("credential.helper"),
+        kept("filter.fetch.smudge"),
         kept("http.https://h.invalid/.extraheader"),
         kept("http.proxy"),
         kept("https.proxy"),
