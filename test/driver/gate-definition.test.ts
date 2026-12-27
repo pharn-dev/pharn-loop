@@ -442,7 +442,9 @@ describe("a gate file", () => {
         step: `setup ${JSON.stringify(setup)}: file ${JSON.stringify(file)} changed from the base`,
       });
       // The way out that docs/LIMITS.md names.
-      expect((await run(ignores("node_modules"), steps, ["--setup", setup])).state.stop).toMatchObject({ stop: "green" });
+      expect((await run(ignores("node_modules"), steps, ["--setup", setup])).state.stop).toMatchObject({
+        stop: "green",
+      });
     },
   );
 
