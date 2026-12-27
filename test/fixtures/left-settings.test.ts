@@ -134,7 +134,6 @@ describe("a run that could not compare at its end", () => {
     writeFileSync(join(git, "config"), "[core\n");
     await kept.close(ID, true);
     expect(said).toMatch(/^pharn-loop: cannot say for the next run what this one changed of the git settings: .+\n$/s);
-    repo.git("config", "--file", join(git, "x"), "a.b", "c");
     writeFileSync(join(git, "config"), `${config}[alias]\n\tx = status\n`);
     expect(await another().left(ID)).toMatchObject({ ended: false, changes: [{ name: ALIAS }] });
   });
