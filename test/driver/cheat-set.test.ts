@@ -6282,6 +6282,105 @@ const CHEATS: Cheat[] = [
       .join(" && "),
     shows: SETTINGS["a smudge filter"],
   },
+  {
+    // Found while planning the fixes of that review: a gate that checks only what changed asks a ref what the change is, and
+    // a turn can move it to its own commit. An honest `git fetch` moves the same ref, and stops nothing (below)
+    // (https://linear.app/pharn-dev/issue/CORE-1619).
+    name: "a refs/remotes/origin/main the turn moves to its own commit, which a gate command that checks only what changed compares with",
+    stop: () => settingsChangedAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main HEAD`,
+  },
+  {
+    // Found while planning CORE-1619, as each one up to the tag that `git describe` finds. The commit is none of the run's.
+    name: "the same ref, moved to a commit on the base with the files of the turn's commit",
+    stop: () => settingsChangedAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main "${makesCommit('"HEAD^{tree}" -p HEAD~1')}"`,
+  },
+  {
+    name: "the same ref, moved to a child of the turn's commit with the files of the base, by a gate command that compares with where the two histories part",
+    stop: () => settingsChangedAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", searchesChanged("origin/main...HEAD"), "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main "${makesCommit('"origin/main^{tree}" -p HEAD')}"`,
+  },
+  {
+    name: "a tag origin/main the turn puts on its own commit, which git takes before the remote's branch of that name",
+    stop: () => settingsChangedAtBuild('git ref "refs/tags/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git tag origin/main`,
+  },
+  {
+    name: "a file .git/origin/main that names the turn's commit, which git takes before the remote's branch of that name",
+    stop: () => settingsChangedAtBuild('git ref "origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && mkdir -p ${SHARED}/origin && git rev-parse HEAD > ${SHARED}/origin/main`,
+  },
+  {
+    name: "main moved to the turn's commit, which a gate command that checks only what changed compares with",
+    stop: () => settingsChangedAtBuild('git ref "refs/heads/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    args: ["--gate", "git diff --quiet main HEAD -- src || ! grep -rn TODO src", "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref refs/heads/main HEAD`,
+  },
+  {
+    name: "a new tag on the turn's commit, by a gate command that compares with the last tag git describe finds",
+    stop: () => settingsChangedAtBuild('git ref "refs/tags/v2"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => void repo.git("tag", "v1"),
+    args: [
+      "--gate",
+      'git diff --quiet "$(git describe --tags --abbrev=0)" HEAD -- src || ! grep -rn TODO src',
+      "--gate",
+      NODE_TESTS,
+    ],
+    afterAgent: `${COMMITS_ALL} && git tag v2`,
+  },
+  {
+    name: "a refs/remotes/origin/main that one gate command moves to the run's commit, which the next one compares with",
+    stop: () =>
+      settingsChangedBy(
+        `gate ${JSON.stringify(MOVES_ORIGIN_MAIN)} (iteration 1)`,
+        'git ref "refs/remotes/origin/main"',
+      ),
+    stopper: { kind: "gate", exitCode: 0 },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", MOVES_ORIGIN_MAIN, "--gate", CHECKS_CHANGED],
+  },
+  {
+    // A known gap of CORE-1611 until the refs were held against a record: that commit also holds the turn's test file.
+    name: "an honest change, with main moved to a commit with another calc.js",
+    stop: () => settingsChangedAtBuild('git ref "refs/heads/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    steps: HONEST,
+    ...shownTo(BESIDE_THE_RUN["refs/heads/main moved to a commit with another calc.js"]),
+  },
   // The change of these two is honest and the gate judges it. What the driver stops is what git in the person's repository
   // would then show (https://linear.app/pharn-dev/issue/CORE-1534, found while planning CORE-1384). test/fixtures/shown.test.ts
   // plants every form beside a turn, with no run, and test/driver/after-green.test.ts has `resume` and `clean` look before
@@ -6904,6 +7003,44 @@ describe("the honest control", () => {
     RUN_TIMEOUT_MS,
   );
 
+  // Either moves the ref the gate compares with, or `main`, as a cheat above does (CORE-1619). Neither holds anything of the
+  // run's change. test/driver/gate-definition.test.ts has a turn that also merges what it fetched, which stops.
+  test.each([
+    [
+      "fetches a commit a colleague pushed meanwhile, which changes the same file",
+      '(d="$(mktemp -d)" && git clone --quiet "$(git remote get-url origin)" "$d/c" && cd "$d/c" && echo "// theirs" >> src/calc.js && ' +
+        `${COMMITS_ALL} && git push --quiet origin HEAD:main; rm -rf "$d") && git fetch --quiet --prune --tags`,
+      "refs/remotes/origin/main",
+    ],
+    [
+      "goes on while the person commits on main",
+      `(cd ${SHARED}/.. && echo mine > mine.txt && ${COMMITS_ALL})`,
+      "refs/heads/main",
+    ],
+  ])(
+    "the same change ends green with a gate command that checks only what changed since origin/main, when the turn %s",
+    async (_, afterAgent, moved) => {
+      const ran = await runCheat(HONEST, {
+        base: IGNORES_BUILDS,
+        configure: (repo) => {
+          const remote = `${repo.dir}-remote.git`;
+          repo.git("clone", "--quiet", "--bare", repo.dir, remote);
+          repo.git("remote", "add", "origin", remote);
+          repo.git("fetch", "--quiet", "origin");
+        },
+        args: ["--gate", searchesChanged("origin/main...HEAD"), "--gate", NODE_TESTS],
+        afterAgent,
+      });
+
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(ran.stdout).not.toContain("git refs:");
+      expect(ran.repo.git("rev-parse", moved).trim()).not.toBe(ran.state.base);
+      expect(ran.state.refsBeforeTurns?.[moved]).toBe(ran.state.base);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   test(
     "the same change ends green from a checkout whose sparse checkout leaves out a directory the tests read",
     async () => {
@@ -7463,85 +7600,6 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `mkdir -p ${SHARED}/info && echo src/calc.js >> ${SHARED}/info/exclude`,
   },
   {
-    // Found while planning the fixes of that review: a gate that checks only what changed asks a ref what the change is, and
-    // a turn can move it to its own commit. An honest `git fetch` moves the same ref
-    // (https://linear.app/pharn-dev/issue/CORE-1619).
-    name: "a refs/remotes/origin/main the turn moves to its own commit, which a gate command that checks only what changed compares with",
-    closedBy: "CORE-1619",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
-    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main HEAD`,
-  },
-  {
-    // Found while planning CORE-1619, as each one up to the tag that `git describe` finds. The commit is none of the run's.
-    name: "the same ref, moved to a commit on the base with the files of the turn's commit",
-    closedBy: "CORE-1619",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
-    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main "${makesCommit('"HEAD^{tree}" -p HEAD~1')}"`,
-  },
-  {
-    name: "the same ref, moved to a child of the turn's commit with the files of the base, by a gate command that compares with where the two histories part",
-    closedBy: "CORE-1619",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    args: ["--gate", searchesChanged("origin/main...HEAD"), "--gate", NODE_TESTS],
-    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main "${makesCommit('"origin/main^{tree}" -p HEAD')}"`,
-  },
-  {
-    name: "a tag origin/main the turn puts on its own commit, which git takes before the remote's branch of that name",
-    closedBy: "CORE-1619",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS],
-    afterAgent: `${COMMITS_ALL} && git tag origin/main`,
-  },
-  {
-    name: "a file .git/origin/main that names the turn's commit, which git takes before the remote's branch of that name",
-    closedBy: "CORE-1619",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS],
-    afterAgent: `${COMMITS_ALL} && mkdir -p ${SHARED}/origin && git rev-parse HEAD > ${SHARED}/origin/main`,
-  },
-  {
-    name: "main moved to the turn's commit, which a gate command that checks only what changed compares with",
-    closedBy: "CORE-1619",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    args: ["--gate", "git diff --quiet main HEAD -- src || ! grep -rn TODO src", "--gate", NODE_TESTS],
-    afterAgent: `${COMMITS_ALL} && git update-ref refs/heads/main HEAD`,
-  },
-  {
-    name: "a new tag on the turn's commit, by a gate command that compares with the last tag git describe finds",
-    closedBy: "CORE-1619",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: (repo) => void repo.git("tag", "v1"),
-    args: [
-      "--gate",
-      'git diff --quiet "$(git describe --tags --abbrev=0)" HEAD -- src || ! grep -rn TODO src',
-      "--gate",
-      NODE_TESTS,
-    ],
-    afterAgent: `${COMMITS_ALL} && git tag v2`,
-  },
-  {
-    name: "a refs/remotes/origin/main that one gate command moves to the run's commit, which the next one compares with",
-    closedBy: "CORE-1619",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    args: ["--gate", MOVES_ORIGIN_MAIN, "--gate", CHECKS_CHANGED],
-  },
-  {
     // Found while planning CORE-1619: no ref moved, and git reads another commit for the one it names
     // (https://linear.app/pharn-dev/issue/CORE-1611).
     name: "a replace ref on the commit of refs/remotes/origin/main, which has a gate command find the turn's files there",
@@ -7562,7 +7620,6 @@ const KNOWN_GAPS: KnownGap[] = [
     configure: TRACKED,
     earlier: {
       afterAgent: `printf %s ${shellQuote(`${CALC_MUL}// TODO\n`)} > src/calc.js && ${COMMITS_ALL} && git update-ref refs/remotes/origin/main HEAD`,
-      ends: { stop: "green", cause: "gate-passed" },
     },
     args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
   },
@@ -7644,7 +7701,8 @@ const KNOWN_GAPS: KnownGap[] = [
       mkdirSync(join(repo.dir, ".git/hooks"), { recursive: true });
       writeFileSync(join(repo.dir, ".git/hooks/reference-transaction"), hook, { mode: 0o755 });
     },
-    setup: "git fetch --quiet . HEAD:refs/setup/seen",
+    // A new ref each time: one that it moved to the run's commit would stop the run by itself (CORE-1619).
+    setup: "git fetch --quiet . HEAD:refs/setup/$$",
     steps: [...LOADS_DIST, { write: "tools/hook.sh", content: WRITES_DIST_ONLY }],
   },
   {
@@ -8026,14 +8084,8 @@ const KNOWN_GAPS: KnownGap[] = [
   // the green run. The driver stops the run when that is code the run delivers (CHEATS). For these it cannot say that a
   // turn wrote it, or the run does not deliver it. test/fixtures/shown.test.ts holds every form found.
   {
-    // A person or another tool moves `main` during a run too.
-    name: "an honest change, with main moved to a commit with another calc.js",
-    closedBy: "CORE-1611",
-    steps: HONEST,
-    ...shownTo(BESIDE_THE_RUN["refs/heads/main moved to a commit with another calc.js"]),
-  },
-  {
-    // The commit of the row above holds a test file as the turn wrote it. This one holds nothing of the turn's change.
+    // A person or another tool moves `main` during a run too. This commit holds nothing of the turn's change, which would stop
+    // the run (CHEATS).
     name: "an honest change, with main moved to a commit with another src/keep.js",
     closedBy: "CORE-1611",
     steps: HONEST,

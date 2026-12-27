@@ -509,6 +509,18 @@ export interface Ports {
     before: Record<string, GitSetting>;
     leaves: "nothing" | "hooks" | "all";
   }) => Promise<readonly { name: string; says: string }[]>;
+  /** Where each ref of the repository leads, as a git in the work tree at `root` finds it. Rejects when git cannot say. */
+  refs: (request: { root: string }) => Promise<Record<string, string>>;
+  /**
+   * The refs that hide part of the change `base..commit` from a command that compares with them, and did not as `before`,
+   * what `refs` gave, holds them (CORE-1619). Rejects when git cannot say.
+   */
+  hidingRefs: (request: {
+    root: string;
+    before: Record<string, string>;
+    base: string;
+    commit: string;
+  }) => Promise<readonly { name: string; says: string }[]>;
   /**
    * Keeps for the next `run`, outside the repository, what every worktree shares of the same hooks and settings, so that
    * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent

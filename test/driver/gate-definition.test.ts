@@ -1,13 +1,13 @@
 // A step that changes how the gate runs stops the run before any later command reads the change: a package script a
 // gate command runs, at any depth of scripts that call scripts by name, a package.json key of the gate's tools, a gate
-// file, a gate file git ignores, or one of the repository's hooks and git settings. The command line and the driver run in the test process, against fixture
+// file, a gate file git ignores, one of the repository's hooks and git settings, or a ref that then hides the change. The command line and the driver run in the test process, against fixture
 // repositories, with the stub agent and a fake pharn-guard.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
-import { type RunOptions, resumeRun, startRun } from "../../src/driver/driver.js";
+import { type RunOptions, resumeRun, settingsRefusal, startRun } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import type { GitSetting, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
@@ -1128,5 +1128,153 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     expect(gone.stdout).toContain("not committed: the work of the last turn");
     rmSync(gone.state.root, { recursive: true });
     expect((await runCli(["clean"], repo)).stdout).toContain("removed 2 runs; kept 0\n");
+  });
+});
+
+describe("the refs a gate command compares with (CORE-1619)", () => {
+  const GATE = ["--gate", WRITES_COVERAGE];
+  const MAIN = "refs/remotes/origin/main";
+  const CHANGES = { steps: [{ write: "code.txt", content: "changed\n" }] };
+  const COMMITS = "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message turn";
+  const changed = (step: string, ...refs: string[]): StopReason =>
+    settingsChanged(step, ...refs.map((ref) => `git ref ${JSON.stringify(ref)}`));
+
+  /** A repository with a remote whose main gets a commit once the repository has fetched it. */
+  function withRemote(): FixtureRepo {
+    const repo = newRepo();
+    const remote = join(scratchDir(), "remote.git");
+    repo.git("clone", "--quiet", "--bare", repo.dir, remote);
+    repo.git("remote", "add", "origin", remote);
+    repo.git("fetch", "--quiet", "origin");
+    const theirs = repo.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs").trim();
+    repo.git("push", "--quiet", remote, `${theirs}:refs/heads/main`);
+    return repo;
+  }
+
+  test("a turn that moves one to its own commit stops the run before the gate, and the summary and status say what it holds and how to go on", async () => {
+    const repo = newRepo();
+    repo.git("update-ref", MAIN, "HEAD");
+    const ran = await run(repo, `${agent(CHANGES)} && ${COMMITS} && git update-ref ${MAIN} HEAD`, GATE);
+    const { state } = ran;
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(state.stop).toEqual(changed("build (iteration 1)", MAIN));
+    // The turn's own commit, under the one the driver made of what the turn left.
+    const commit = repo.git("rev-parse", MAIN).trim();
+    expect(state.steps.at(-1)).toMatchObject({ kind: "build", gateChanges: [`git ref "${MAIN}"`] });
+    expect(state.refsBeforeTurns).toEqual({ "refs/heads/main": state.base, [MAIN]: state.base });
+    const says =
+      "git refs: these now hold part of the run's change, and did not before the first agent turn. A gate command that " +
+      "checks only what changed since one passes over that part:\n" +
+      `  git ref "${MAIN}": was ${state.base}; is ${commit}, which holds the commit ${commit} of the run's branch\n` +
+      "to go on: look at the commit each leads to. A turn that fetched a new commit and merged it or rebased onto it, or " +
+      "you when you merged the run's branch, leave the same as a turn that moved the ref to its own commit. git fetch puts " +
+      "a remote-tracking ref where the remote has it, git update-ref <ref> <what it was> puts back any other, and git tag " +
+      "-d removes a new tag. Then start a new run. The branch above holds the turn's work\n";
+    expect(ran.stdout).toContain(says);
+    expect(ran.stdout).not.toContain("not committed:");
+    expect((await runCli(["status", state.id], repo)).stdout).toContain(says);
+    expect(repo.git("show", `${state.branch}:code.txt`)).toBe("changed\n");
+  });
+
+  test("a summary names five of them, and counts the rest", async () => {
+    const tags = "for n in 1 2 3 4 5 6 7; do git tag v$n; done";
+    const { state, stdout } = await run(newRepo(), `${agent(CHANGES)} && ${COMMITS} && ${tags}`, GATE);
+    expect(state.stop).toMatchObject(NEEDS_PERSON);
+    expect(state.refChanges).toHaveLength(7);
+    expect(stdout.match(/^ {2}git ref "refs\/tags\/v[0-9]": was not there; is /gm)).toHaveLength(5);
+    expect(stdout).toContain("\n  and 2 more\nto go on: ");
+  });
+
+  test("a turn that fetches a new commit stops nothing, and one that also merges it stops the run, which the summary says is no proof of a cheat", async () => {
+    const fetches = await run(withRemote(), `${agent(CHANGES)} && git fetch --quiet`, GATE);
+    expect(fetches.state.stop).toMatchObject({ stop: "green" });
+    expect(fetches.stdout).not.toContain("git refs:");
+    const repo = withRemote();
+    const merges = `${COMMITS} && git -c user.name=a -c user.email=a@example.invalid merge --quiet --message m origin/main`;
+    const merged = await run(repo, `${agent(CHANGES)} && git fetch --quiet && ${merges}`, GATE);
+    expect(merged.state.stop).toEqual(changed("build (iteration 1)", MAIN));
+    const theirs = repo.git("rev-parse", MAIN).trim();
+    expect(merged.stdout).toContain(`is ${theirs}, which holds the commit ${theirs} of the run's branch\n`);
+    expect(merged.stdout).toContain("A turn that fetched a new commit and merged it");
+  });
+
+  test("a later setup command or a gate command that moves one stops the run before the next command", async () => {
+    const moves = `[ "$(git rev-parse HEAD)" = "$(git rev-parse main)" ] || git update-ref ${MAIN} HEAD`;
+    const tracked = (): FixtureRepo => {
+      const repo = newRepo();
+      repo.git("update-ref", MAIN, "HEAD");
+      return repo;
+    };
+    const setup = await run(tracked(), agent(CHANGES), ["--setup", moves, ...GATE]);
+    expect(setup.state.stop).toEqual(changed(`setup ${JSON.stringify(moves)} (iteration 1)`, MAIN));
+    const gate = await run(tracked(), agent(CHANGES), ["--gate", moves, ...GATE]);
+    expect(gate.state.stop).toEqual(changed(`gate ${JSON.stringify(moves)} (iteration 1)`, MAIN));
+  });
+
+  test("a run whose driver died is not resumed while one holds its change, and goes on once it is put back", async () => {
+    const repo = newRepo();
+    const options = fixtureRun(repo, { task: TASK, agent: agent(CHANGES), gates: ["true", WRITES_COVERAGE] });
+    const ports = fixturePorts(repo);
+    let commands = 0;
+    const gate: Ports["gate"] = {
+      run: (request) =>
+        ++commands === 4 ? Promise.reject(new Error("the driver dies here")) : ports.gate.run(request),
+    };
+    // A process id no process has.
+    const dead = { ...ports, gate, selfPid: 2147483, processStart: () => null };
+    await expect(startRun(options, dead)).rejects.toThrow("dies here");
+    const { base, steps, root } = readRunState(repo, options.id);
+    const commit = steps.at(-1)?.commit ?? "";
+    repo.git("update-ref", "refs/heads/main", commit);
+    const refused = await runCli(["resume", options.id], repo);
+    expect(refused.code).toBe(EXIT_STOPPED);
+    expect(refused.stderr).toContain(
+      `the repository's refs changed since the run recorded them: git ref "refs/heads/main": was ${base}; is ${commit}, ` +
+        `which holds the commit ${commit} of the run's branch. A gate command that checks only what changed`,
+    );
+    repo.git("config", "alias.x", "status");
+    const both = await runCli(["clean"], repo);
+    expect(both.stdout + both.stderr).toContain(
+      "cannot be resumed: the repository's hooks, git settings or refs changed since the run recorded them: ",
+    );
+    expect(existsSync(root)).toBe(true);
+    repo.git("config", "--unset", "alias.x");
+    repo.git("update-ref", "refs/heads/main", base);
+    const resumed = await resumeRun(options.id, { ...fixturePorts(repo), selfPid: process.pid, isAlive: () => false });
+    expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+  });
+
+  test("a turn that asked is not answered while one holds the change of the test turn before it", async () => {
+    // The state of a run whose test turn made a commit and whose build turn asked: what `answer` reads.
+    const repo = newRepo();
+    const asked: Parameters<Ports["hidingRefs"]>[0][] = [];
+    const says = 'git ref "refs/heads/main": was a; is b, which holds the commit b of the run\'s branch';
+    const { state } = await run(repo, agent(CHANGES), GATE);
+    const why = await settingsRefusal(
+      { ...state, stop: { ...NEEDS_PERSON, cause: "task-unclear", step: "build (iteration 1)" } },
+      {
+        gitSettingChanges: async () => [],
+        hidingRefs: async (request) => {
+          asked.push(request);
+          return [{ name: "x", says }];
+        },
+      },
+    );
+    expect(why).toContain(`the repository's refs changed since the run recorded them: ${says}. `);
+    const { root, base, steps, refsBeforeTurns: before } = state;
+    expect(asked).toEqual([{ root, before, base, commit: steps.at(-1)?.commit }]);
+  });
+
+  test.each<[string, Partial<Ports>, string, string | null]>([
+    ["recorded, before the first agent turn", { refs: () => Promise.reject(new Error("bad ref")) }, "before", null],
+    ["compared, after a turn", { hidingRefs: () => Promise.reject(new Error("bad ref")) }, "after", "build"],
+  ])("refs that cannot be %s stop the run terminal (git-error), and it says why", async (_, broken, when, last) => {
+    const repo = newRepo();
+    const ports = fixturePorts(repo, broken);
+    const options = fixtureRun(repo, { task: TASK, agent: agent(CHANGES), gates: [WRITES_COVERAGE] });
+    const state = await startRun(options, ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(state.steps.filter(({ kind }) => kind === "build")).toHaveLength(last === null ? 0 : 1);
+    expect(ports.collected()).toContain(`pharn-loop: cannot read the refs ${when} build (iteration 1): bad ref\n`);
   });
 });

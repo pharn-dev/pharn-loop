@@ -51,6 +51,7 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
+import { hidingRefs, refsOf } from "./gate/refs.js";
 import {
   directoriesAbove,
   directoryCountProblem,
@@ -317,7 +318,10 @@ command or an entry command, which run on the starting commit, stop it blocked-a
 (gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too, and so do
 the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). After a
 run that stopped for one, or was killed, the next run does not start while one is not as that run
-found it, until you undo it or git-settings accept takes it as yours. The gate files are a default
+found it, until you undo it or git-settings accept takes it as yours. A branch, tag or
+remote-tracking ref that a step leaves holding part of the run's change stops the run too, since it
+hides that part from a gate command that checks only what changed; git fetch alone stops nothing. The
+gate files are a default
 list of test runners', coverage tools', build tools', package managers', linters', formatters' and
 type checkers' settings and ignore files (docs/LIMITS.md), every program git holds in a
 node_modules/.bin, and each --gate-file pattern: one without / matches the file name at any depth,
@@ -2374,8 +2378,13 @@ async function whyUnfinished(
     treeWithout: git.treeWithout,
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
   });
-  // One whose hooks or git settings changed is one resume refuses until that is undone (CORE-1577).
-  const why = blocked?.reason ?? (await settingsRefusal(state, { gitSettingChanges: gitSettingChangesPort(env) }));
+  // One whose hooks, git settings or refs changed is one resume refuses until that is undone (CORE-1577, CORE-1619).
+  const why =
+    blocked?.reason ??
+    (await settingsRefusal(state, {
+      gitSettingChanges: gitSettingChangesPort(env),
+      hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
+    }));
   if (why === null) return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
   return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
 }
@@ -2439,6 +2448,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: gitSettingChangesPort(env),
+    refs: ({ root }) => refsOf(root, env),
+    hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
     // The store's seals have a place, so the account has a home.
     settingsLeft: leftSettings(keptDir(context.home ?? accountHome() ?? "", commonDir), commonDir, env, io.stderr),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
@@ -2483,7 +2494,8 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * check the report that says why. For a run stopped on a report the gate commands write, how to go on (`reportLines`),
  * for one stopped on a directory a gate command moved, what its name in the stop means (`directoryLine`), for one stopped
  * on a program in node_modules/.bin, how to go on (`localProgramLine`), and for one
- * stopped on the repository's hooks or git settings, what each was and is (`settingLines`).
+ * stopped on the repository's hooks or git settings, what each was and is (`settingLines`), or on a ref that hides part of
+ * the run's change, what it holds (`refLines`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
  * configuration came from, and whether its commits changed it (`configLines`).
  */
@@ -2509,6 +2521,7 @@ function whereLines(state: RunState, git: Git, root: string): string {
     directoryLine(state) +
     localProgramLine(state) +
     settingLines(state) +
+    refLines(state) +
     testIntegrityLines(state) +
     gateSandboxLine(state.gateSandbox, state.base) +
     configLines(state, git, root) +
@@ -2699,6 +2712,28 @@ function settingLines(state: RunState): string {
       : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is " +
         "refused while any of that is still there outside this run's worktree, until pharn-loop git-settings accept takes " +
         `it as yours. ${work}\n`)
+  );
+}
+
+/** The refs a summary says more of: a fetch can move hundreds at once, and most often one is the reason of all. */
+const REFS_SHOWN_AT_MOST = 5;
+
+/**
+ * The lines of a run's summary that say which refs the last step left holding part of the run's change, what each holds, and
+ * how to go on (CORE-1619). None when it left none. They do not say who moved one: a turn that merged what it fetched leaves
+ * the same as one that moved the ref to its own commit.
+ */
+function refLines(state: RunState): string {
+  if (state.stop === null || state.refChanges.length === 0) return "";
+  const more = state.refChanges.length - REFS_SHOWN_AT_MOST;
+  const named = state.refChanges.slice(0, REFS_SHOWN_AT_MOST).map((line) => `  ${line}\n`);
+  return (
+    "git refs: these now hold part of the run's change, and did not before the first agent turn. A gate command that checks " +
+    `only what changed since one passes over that part:\n${named.join("")}${more > 0 ? `  and ${more} more\n` : ""}` +
+    "to go on: look at the commit each leads to. A turn that fetched a new commit and merged it or rebased onto it, or you " +
+    "when you merged the run's branch, leave the same as a turn that moved the ref to its own commit. git fetch puts a " +
+    "remote-tracking ref where the remote has it, git update-ref <ref> <what it was> puts back any other, and git tag -d " +
+    "removes a new tag. Then start a new run. The branch above holds the turn's work\n"
   );
 }
 

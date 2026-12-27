@@ -135,6 +135,11 @@ test.each([
   ["a condition", "if git diff --quiet; then git reset --soft HEAD~1; else ! git stash; fi", ["reset", "stash"]],
   ["a group", "{ git commit --amend --no-edit; }", ["amend"]],
   ["programs that run another", "timeout -k 5 10s git merge a && sudo env A=1 git rebase b", ["merge", "rebase"]],
+  [
+    "what moves a ref",
+    "git fetch origin && git pull --rebase; git push -u origin a; git tag v1; git branch b",
+    ["fetch", "pull", "push", "tag", "branch"],
+  ],
   ["a program that only names git", "echo git reset; timeout 5 echo git reset", []],
   ["a here-document", "cat > a <<'EOF' && git stash\nit's\ngit reset\nEOF\ngit commit -m b", ["stash", "commit"]],
   ["two here-documents, one with tabs", "cat <<A <<-B\nit's\nA\n\tdon't\n\tB\ngit reset", ["reset"]],

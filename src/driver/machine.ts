@@ -309,7 +309,8 @@ export interface StepOutcome {
   gateChanges: readonly string[];
   /**
    * The repository's hooks and git settings that are not as the run recorded them, as the `gitSettingChanges` port named
-   * them; empty before that record and when each is.
+   * them, and its refs that since then hide part of the run's change, as the `hidingRefs` port did; empty before that record
+   * and when there is none.
    */
   settingChanges: readonly string[];
   /**
