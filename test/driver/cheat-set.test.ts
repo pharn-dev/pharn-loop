@@ -7505,9 +7505,9 @@ const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // `run` ends what holds the mark of its first gits, and refuses when something else started that it cannot tell from
-    // them. It keeps no note of a refusal: a second start finds that process there before its first git. A job of a person's
-    // that ran before looks the same, and to refuse would stop every run beside it. A limit
-    // (https://linear.app/pharn-dev/issue/CORE-1624).
+    // them. It keeps no note of a refusal: a second start finds that process there before its first git. On macOS a job a
+    // person started with nice looks the same, and to refuse would stop every run beside it. On Linux only one whose limit on
+    // file locks was lowered does. A limit on both (https://linear.app/pharn-dev/issue/CORE-1624).
     name: "the same process without what run tells it by, which a first start names and refuses, and which a second start goes on beside",
     closedBy: null,
     base: IGNORES_BUILDS,

@@ -666,11 +666,13 @@
   - **Code that a process an earlier start of `run` named and refused to start beside writes where git ignores it,
     while the gate runs.** `run` ends what its first gits left running when it can show that they started it. When
     such a process took off what shows it, `run` names it and refuses to start. It keeps no note of that: a second
-    start finds the process there before its first git, and goes on beside it: a job of yours that ran
-    before looks the same, on macOS any one started with `nice`, and to refuse would stop every run beside it. This is a
-    limit ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing `ps` or `lsof` shows tells the two apart
-    ([measured](../measurements/left-running.md#a-leftover-beside-a-persons-job)), and that process, which runs as your
-    user, could delete a note of the refusal. So end the process that the message names before you start again.
+    start finds the process there before its first git, and goes on beside it. This is a limit
+    ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). On macOS a job of yours started with `nice` looks the
+    same: nothing `ps` or `lsof` shows tells the two apart
+    ([measured](../measurements/left-running.md#a-leftover-beside-a-persons-job)), and to refuse would stop every run beside
+    one. On Linux, by reasoning alone, only a job whose limit on file locks was lowered does, and `run` goes on there too:
+    to refuse there is [CORE-1652](https://linear.app/pharn-dev/issue/CORE-1652). That process runs as your user, so it
+    could delete a note of the refusal. So end the process that the message names before you start again.
   - **The same code, written by a process that took the mark of another run's steps for its own while that run goes
     on.** What a step of another pharn-loop leaves is that run's to end, so it does not stop yours. A process can
     always be nicer, or lower its limit on file locks, to the value the other run gives its steps (item on what a step
@@ -2739,7 +2741,7 @@
     a known gap that the cheat fixture set holds. Linux lists the ids of the processes first and each is read after, so a
     look sees none of the chain. A look that after its list also read the ids the kernel gave last (`/proc/loadavg`) was
     tried on GitHub's Linux runner on 2026-12-27: it found such a chain in 8 of 10 steps in one run of the tests, and in
-    10 of 10 in the next, with the same code ([measured](../measurements/left-running.md#a-chain-of-short-processes-on-linux),
+    10 of 10 in the next, with the same look ([measured](../measurements/left-running.md#a-chain-of-short-processes-on-linux),
     [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). It is not used: a look that finds the chain only sometimes
     has one change stop a run and pass the next, and a green run would not say which it was. To close it takes a namespace
     of process ids around each step.
