@@ -136,7 +136,9 @@ first. A package the agent installed and did not record, or a module it wrote wh
 is gone, so the round is red, as a new clone would be; [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today)
 says what this does not cover. So `--setup` must be a command that can run
 again: `createdb app || true`, not `createdb app`. What it leaves running, a daemon it starts on purpose too, is
-ended once it exits, or stops the run and is named, so start a service the gate needs, such as a database, before the run.
+ended once it exits, or stops the run and is named, so start a service the gate needs, such as a database, before the run,
+and turn a build tool's daemon off, as with `gradlew --no-daemon` or `NX_DAEMON=false`
+([which ones](./docs/LIMITS.md#the-driver-today)).
 
 A gate command judges the files the agent's turn committed, which a green run delivers. One that
 changes or writes a file git does not ignore, even when it puts the bytes back before it exits, such

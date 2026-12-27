@@ -2598,9 +2598,27 @@
     refuses and names it. After any other step start the run again: only an agent turn is gone on from.
   - The first setup command and the commands at entry are no exception, and stop the run before any model is paid. **A
     service that a command starts on purpose is ended, or stops the run**: `pg_ctl start`, `redis-server --daemonize yes`, a
-    dev server, the daemon of Gradle or Nx. To end it once does not help where the command starts it each time: start it
-    before the run, have the command not start it, or start it in the gate command that needs it and stop it there. By
-    reasoning alone, `docker compose up -d` leaves no process of the step's: the daemon that runs the containers is not one.
+    dev server, the daemon of Gradle or Nx. To end it once does not help where the command starts it each time. On Linux the
+    daemon of a build tool is ended after each command, and the run goes on. On macOS one that Java or node starts stops the
+    run at entry, before any model is paid. So turn it off, in the command or on the base:
+    - Gradle: `./gradlew --no-daemon ...`, or `org.gradle.daemon=false` in `gradle.properties`.
+    - Nx, and Lerna, which runs it: `NX_DAEMON=false nx ...`, or `"useDaemonProcess": false` in `nx.json`. It is off where
+      `CI` is set.
+    - Bazel: end the command with `bazel shutdown`, and keep the exit code: `bazel test //...; s=$?; bazel shutdown; exit $s`.
+    - .NET: the same with `dotnet build-server shutdown`.
+    - Jest, where Watchman is installed: `jest --no-watchman`, or start Watchman before the run.
+    - Turborepo before 2.8.11: `turbo run --no-daemon ...`.
+
+    These were read in each tool's documentation on 2026-12-27, and none was run. A database or a server the gate needs:
+    start it before the run, or in the background of the gate command that needs it (`redis-server & ...`), which ends it
+    with the command. By reasoning alone, `docker compose up -d` leaves no process of the step's: the daemon that runs the
+    containers is not one.
+
+    **No option lets one stay** ([CORE-1623](https://linear.app/pharn-dev/issue/CORE-1623)). Of 386 public projects none
+    starts a database or a server in the commands `run` takes, and a daemon that stays would run a turn's code between the
+    driver's checks: what it is can be shown, and what it runs cannot ([measured](../measurements/command-daemons.md)).
+    To end on macOS some of what node or Java started, as on Linux, is
+    [CORE-1629](https://linear.app/pharn-dev/issue/CORE-1629).
   - An ordinary turn of Claude Code 2.1.346 and Codex 0.170.0 leaves nothing, and a job their shell left in the background
     is ended ([measured](../measurements/left-running.md) on macOS, with a stand-in for the model). Not measured: their MCP
     servers, hooks and plugins, a template command, and either of them on Linux.
