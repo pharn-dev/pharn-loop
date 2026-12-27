@@ -4,8 +4,10 @@ import { join, posix } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { Conversions, GateWatch } from "../driver/state.js";
 import {
+  byteText,
   type Git,
   pathBytes,
+  pathText,
   ReadTimeLimitError,
   startablePath,
   type TreeFiles,
@@ -156,6 +158,12 @@ const INSTALL_LIFECYCLE: ReadonlySet<string> = new Set(
 const ALL_PATHS = ":(top)";
 
 /**
+ * The same for the files git ignores (ignoredPaths): it matches each file and no directory, whose path git takes with its
+ * last `/`. ALL_PATHS matches a directory too, and git then does not look into one that holds no tracked file.
+ */
+const ALL_FILES = ":(top,glob)**/?*";
+
+/**
  * The programs an install links into node_modules/.bin from the package.json of a workspace package or of a dependency
  * the repository holds, as one value: its `bin`, under its `name` when `bin` is a string, and its `directories.bin`. The
  * gate puts node_modules/.bin first on the PATH, so they are compared with the install scripts. A package.json that is
@@ -254,23 +262,51 @@ export function watchedScripts(
   return [...watched].sort();
 }
 
+/** One name of a path, or of a pattern, in the two forms the matcher compares. */
+interface NameForms {
+  /** Where letter case is not told apart (foldedPath). */
+  folded: string;
+  /** By its bytes, ASCII letters in one case: what git's `icase` compares. */
+  bytes: string;
+}
+
 /**
- * Whether one of `patterns` matches a path from the run's root, a submodule's file by its path from there too: one with no
- * `/` matches the file name at any depth, one with `/` the whole path, and one with `/` and no `*` all below a directory of
- * that name too. `*` matches within a name. Names compare on every system as where letter case is not told apart
- * (foldedPath). Not by a pathspec: git's `icase` folds ASCII letters alone, and APFS opens `vite\u017ft.config.ts`, written
- * with a long s, as vitest.config.ts (CORE-1630).
+ * The forms of `name`, one part of a path as pathText gives it. It is read again on its own: a part that is UTF-8 is its
+ * text, also in a path whose other part is not.
  */
-export function gateFileMatcher(patterns: readonly string[]): (path: string) => boolean {
-  const asked = patterns.map((pattern) => ({ parts: foldedPath(pattern).split("/"), globs: pattern.includes("*") }));
+function formsOf(name: string): NameForms {
+  const bytes = pathBytes(name);
+  return { folded: foldedPath(pathText(bytes)), bytes: byteText(bytes).toUpperCase() };
+}
+
+/** True when `name` matches `part`, one part of a pattern, in one of the forms. */
+function partMatches(part: NameForms | undefined, name: NameForms): boolean {
+  const one = (glob: string, text: string): boolean => glob === text || (glob.includes("*") && globMatches(glob, text));
+  return part !== undefined && (one(part.folded, name.folded) || one(part.bytes, name.bytes));
+}
+
+/**
+ * Whether one of `patterns` matches a path from the run's root: one with no `/` matches the file name at any depth, one
+ * with `/` the whole path, and one with `/` and no `*` all below a directory of that name too. `*` matches within a name.
+ * Names compare on every system as where letter case is not told apart (foldedPath). Not by a pathspec: git's `icase` folds
+ * ASCII letters alone, and APFS opens `vite\u017ft.config.ts`, written with a long s, as vitest.config.ts (CORE-1630). A
+ * name that git's would match counts too: by its bytes, where `ci*` finds one whose `i` has a combining accent after it.
+ * For the files of the submodule at `submodule`, by their paths from the root too, a pattern with `/` that names the
+ * submodule or a directory above it matches none: it names the commit recorded for it, and what a setup command builds
+ * there is no change of that.
+ */
+export function gateFileMatcher(patterns: readonly string[], submodule = ""): (path: string) => boolean {
+  const depth = submodule === "" ? 0 : submodule.split("/").length;
+  // Each pattern as it is written and as git on macOS composes it, as changedPaths takes a pathspec.
+  const asked = [...new Set(patterns.flatMap((pattern) => [pattern, unicodePath(pattern)]))]
+    .map((pattern) => pattern.split("/"))
+    .filter((parts) => parts.length === 1 || parts.length > depth)
+    .map((parts) => ({ parts: parts.map(formsOf), globs: parts.slice(depth).some((part) => part.includes("*")) }));
   return (path) => {
-    const names = foldedPath(path).split("/");
+    const names = path.split("/").map(formsOf);
     return asked.some(({ parts, globs }) => {
       const held = parts.length === 1 ? names.slice(-1) : globs ? names : names.slice(0, parts.length);
-      return (
-        held.length === parts.length &&
-        held.every((name, at) => parts[at] === name || (globs && globMatches(parts[at] ?? "", name)))
-      );
+      return held.length === parts.length && held.every((name, at) => partMatches(parts[at], name));
     });
   };
 }
@@ -376,7 +412,7 @@ export function ignoredGateFiles(
 ): Record<string, string> {
   // No prototype, so a file named `__proto__` is kept like any other.
   const files: Record<string, string> = Object.create(null);
-  for (const path of git.ignoredPaths(root, [ALL_PATHS]).filter(gateFileMatcher(watch.files)).sort()) {
+  for (const path of git.ignoredPaths(root, [ALL_FILES]).filter(gateFileMatcher(watch.files)).sort()) {
     // The file system gets the path's bytes, and a link's target is read as its bytes.
     const full = pathBytes(join(root, path));
     const stat = lstatSync(full, { throwIfNoEntry: false });
@@ -418,16 +454,16 @@ export function createGateChangesPort(
       .filter(isGateFile)
       .map((path) => `file ${JSON.stringify(path)}`);
   /**
-   * The gate files that changed inside the submodules checked out in the repository at `dir`, whose tree is `tree` as
-   * `tree` gives it, from those `base` records (none when it is null), each named by its path from the run's root,
-   * through `prefix`. A tree with no "+" has no checked-out submodule, and nothing more is read.
+   * The files matching `patterns` that changed inside the submodules checked out in the repository at `dir`, whose tree is
+   * `tree` as `tree` gives it, from those `base` records (none when it is null), each named by its path from the run's
+   * root, through `prefix`. A tree with no "+" has no checked-out submodule, and nothing more is read.
    */
   const inSubmodules = (
     dir: string,
     prefix: string,
     base: string | null,
     tree: string,
-    isGateFile: (path: string) => boolean,
+    patterns: readonly string[],
     scripts: readonly string[],
     conversions: Conversions,
     objects?: string,
@@ -453,10 +489,10 @@ export function createGateChangesPort(
       // Its trees are read from the copy too, which its repository's are put in first (CORE-1383).
       git.holdTrees(subdir, objects, from === null ? [held] : [from, held]);
       const changed = git.changedPaths(subdir, from, held, [ALL_PATHS], objects);
-      changes.push(...gateFiles(changed, isGateFile, `${full}/`));
+      changes.push(...gateFiles(changed, gateFileMatcher(patterns, full), `${full}/`));
       // A submodule's package.json, its own root's included, is one an install of the superproject can run.
       changes.push(...installScripts(subdir, from, held, changed, scripts, `${full}/`, objects));
-      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, isGateFile, scripts, conversions, objects));
+      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, patterns, scripts, conversions, objects));
     }
     return changes;
   };
@@ -494,7 +530,6 @@ export function createGateChangesPort(
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
-    const isGateFile = gateFileMatcher(watch.files);
     const changed = git.changedPaths(root, base, id, [ALL_PATHS], objects);
     return [
       ...manifestChanges(
@@ -504,8 +539,8 @@ export function createGateChangesPort(
         watch.keys,
       ),
       ...installScripts(root, base, id, changed, watch.scripts, "", objects),
-      ...gateFiles(changed, isGateFile),
-      ...inSubmodules(root, "", base, tree, isGateFile, watch.scripts, conversions, objects),
+      ...gateFiles(changed, gateFileMatcher(watch.files)),
+      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions, objects),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
   };
