@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-four, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -453,8 +453,9 @@
   every file, stops the run as a change of git's settings ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A
   turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
   ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)), also one that only the setup command installs, or
-  whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)), or writes a file in the work tree
-  when the driver commits ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). A `.npmrc` that git ignores,
+  whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)), or writes in the work tree
+  when the driver commits: a new file, one git tracks, or a repository
+  ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). A `.npmrc` that git ignores,
   which a clean filter of an earlier run's turn writes at the driver's commit, stops the run as a change of the gate. So does
   a lint's configuration that git ignores, which the turn's test writes in a new directory to turn the lint off. A smudge filter the turn sets in your global configuration, which adds
   code to a file of a submodule's commit when the setup command checks it out, makes the setup command red
@@ -1952,8 +1953,14 @@
   git ends ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), and in another one before the commit is made
   (item on what a step leaves running, below). So a filter has no terminal
   there: one that asks for a passphrase on it fails. What a filter other than Git LFS and git-crypt writes in the run's
-  worktree while the driver commits, such as a log or a cache beside the file it cleans, is removed before the commit,
-  unless git ignores it: no turn wrote it, and a round starts without it
+  worktree while the driver commits, such as a log or a cache beside the file it cleans, is taken back before the commit,
+  since no turn wrote it: a file git tracks is again as the turn left it, and any other one goes, a repository the filter
+  made included. So does what you save there in that moment. Not taken back: what git ignores; what is in a submodule;
+  and what the filter wrote in a file that the turn changed too, or that the turn put under a filter (below), since it may
+  have asked for that file to be encrypted. The commit can hold the last. A
+  directory made read-only is opened for this, and gets its mode back. A file that cannot be taken back all the same,
+  such as one in a directory of another user, stops the run `terminal (git-error)`, and so can a filter that puts a
+  directory in the place of a file before git has read it
   ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). A filter that fails on a file the run changed,
   or that a turn put under it, stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the stop names
   the file: git alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean each
