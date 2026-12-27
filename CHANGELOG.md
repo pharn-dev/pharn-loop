@@ -308,9 +308,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   when a turn changes a file it covers. A project with a broken filter that is not `required` stops once a turn changes a
   file it covers, and goes on while none does. A file the agent changed and staged or committed itself is cleaned again
   whatever its filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
-  is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
-  staged file it leaves off the disk, and a file it commits inside a submodule
-  ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+  is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. Not
+  covered: a filter the turn unsets, makes print what it reads or takes off the file, a staged file it leaves off the
+  disk, and a file it commits inside a submodule ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
 - A `required` clean filter that does not work in the run's worktree, such as one whose program is in an ignored `.venv`, no
   longer stops a run whose turns left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)). Whether it
   did depended on the clock. One that fails on a file a turn changed still stops the run, and the stop names the file, also

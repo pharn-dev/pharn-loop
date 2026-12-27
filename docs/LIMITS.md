@@ -1906,8 +1906,10 @@
   holds encrypted for git-crypt. So a file whose filter failed only in the agent's turn is
   delivered converted, and one whose filter works only there stops the run. A file the commit before holds unconverted
   under the same filter, and that the turn only had git convert, stays as it was (above), unless the filter is git-crypt.
-  After such a stop the index of the run's worktree is as the turn left it, and the driver has stored nothing of the file as
-  it is on disk. The agent's own commit still holds
+  So a secret that the base holds in plaintext under another filter that encrypts goes back to plaintext, also when the turn
+  committed it encrypted: git cannot tell such a filter from one that tidies a notebook.
+  After a stop at a filter that fails, the index of the run's worktree is as the turn left it, and the driver has stored
+  nothing of the file as it is on disk. The agent's own commit still holds
   the file as the agent committed it: on the branch of a run that is not squashed, and under
   `refs/pharn-loop/runs/<id>/iterations` after the squash. Push neither when the file had to be encrypted.
   A `process` filter that cannot clean, such as one that only smudges, counts as
@@ -1923,8 +1925,9 @@
   `resume` stops the run `terminal (interrupted-agent-turn)`.
   The whole commit has a limit of 30 minutes, chosen, not measured, and no option changes it: past it, git and
   the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
-  killed at its limit of 1800s`. In a large commit that is about 1,800 changed files behind a filter that takes 1 s
-  for each. A file the turn did not change counts too when git reads it again, up to 3 times. The gits of the commit that only list the index or read
+  killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
+  commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
+  too when git reads it again, up to 3 times. The gits of the commit that only list the index or read
   attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
   not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
   the log names the commit. A process a filter leaves in a session of its own that
