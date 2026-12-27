@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { byteText, lstatIfPresent, pathBytes, pathText } from "../git.js";
 import { foldedPath } from "../letter-case.js";
@@ -62,6 +62,12 @@ const NO_CHECKSUMS: ReadonlyMap<number, ReadonlySet<string>> = new Map();
 
 /** The files of a coverage report that it records a line of, by path relative to the repository root. */
 export type Records = ReadonlyMap<string, FileRecords>;
+
+/** An lcov report: its records, and every path it names, that of a file it records no line of too. */
+interface Lcov {
+  records: Records;
+  names: ReadonlySet<string>;
+}
 
 /**
  * A changed source file the report does not cover, with the added lines to name: those of code, else all of them. Or, with
@@ -142,19 +148,24 @@ function holds(path: string, text: string): boolean {
   }
 }
 
-/** The records of the report `bytes`, or null when it is not lcov. */
-function readLcov(bytes: Buffer, roots: readonly string[]): Records | null {
-  return bytes.includes(NAMES_A_FILE) ? parseLcov(reportText(bytes), roots) : null;
+/** The report `bytes`, or null when it is not lcov. */
+function readLcov(bytes: Buffer, roots: readonly string[]): Lcov | null {
+  return bytes.includes(NAMES_A_FILE) ? parseReport(reportText(bytes), roots) : null;
+}
+
+/** The records of the lcov report `text`, or null when it is not lcov (parseReport). */
+export function parseLcov(text: string, roots: readonly string[]): Records | null {
+  return parseReport(text, roots)?.records ?? null;
 }
 
 /**
- * The records of the lcov report `text`, or null when it is not lcov (it names no file). A path is made relative to the
+ * The lcov report `text`, or null when it is not lcov (it names no file). A path is made relative to the
  * repository: an absolute one when it is inside one of `roots`, else it is left out, as is a relative one that climbs out.
- * A file with no line record is left out, as pharn-guard leaves it out. A file named twice has both records, but for one
+ * A file with no line record has no records, as pharn-guard leaves it out. A file named twice has both, but for one
  * that holds the same line records again. A `DA` record pharn-guard passes over, with no line number or hit count it can
  * read, is no line record.
  */
-export function parseLcov(text: string, roots: readonly string[]): Records | null {
+function parseReport(text: string, roots: readonly string[]): Lcov | null {
   interface Read {
     /** The hits of each line, for each time the report names the file. */
     parts: Map<number, string>[];
@@ -201,7 +212,7 @@ export function parseLcov(text: string, roots: readonly string[]): Records | nul
     const text = [...[...(other ?? [])].sort(), ...lines].join("\n");
     records.set(path, { hits, checksums: checksums ?? NO_CHECKSUMS, text });
   }
-  return records;
+  return { records, names: new Set(files.keys()) };
 }
 
 /** The hits `before` of a line, when it has some, and then `hits`. */
@@ -628,34 +639,50 @@ function staleFile(change: {
  * HEAD, finds the same file as one of them that differs from it in letter case or Unicode form alone. The file system says
  * so, by the entry: where the two are two files, as a generated one beside the commit's is on Linux, or the report names a
  * file that is not there, it is none. Nor is one the base round's report names so too, unless the run changed the file: the
- * project itself loads it by that name. Nor one the report only lists so (isOnlyListed).
+ * project itself loads it by that name. Nor one the report only lists so (isOnlyListed). A name counts with no line record
+ * too: vitest records none for a file that only exports what others hold.
  */
 function misnamedFiles(request: {
   cwd: string;
-  report: Records;
-  base: Records;
+  report: Lcov;
+  base: Lcov;
   held: ReadonlySet<string>;
   changed: ReadonlySet<string>;
 }): StaleFile[] {
   const { cwd, report, base, held, changed } = request;
-  const others = [...report.keys()].filter((name) => !held.has(name));
+  const others = [...report.names].filter((name) => !held.has(name));
   if (others.length === 0) return [];
   const byKey = Map.groupBy(others, foldedPath);
   return [...held].flatMap((path) =>
     (byKey.get(foldedPath(path)) ?? [])
-      .filter((name) => (changed.has(path) || !base.has(name)) && !isOnlyListed(report, path, name))
-      .filter((name) => isSameEntry(join(cwd, name), join(cwd, path)))
+      .filter((name) => changed.has(path) || !base.names.has(name))
+      .filter((name) => isSameEntry(join(cwd, name), join(cwd, path)) && !isOnlyListed(cwd, report, path, name))
       .map((name) => ({ path, lines: [], as: name })),
   );
 }
 
 /**
- * True when `report` names the file at `path` so too, and no line it records under `name` ran: no code loaded the file by
- * that name. A tool that lists the files no test loads, as vitest does with `coverage.include`, takes their names from the
- * disk, where a directory that git holds in two letter cases has one. pharn-guard counts the lines recorded under `path`.
+ * True when `report` may only list the file at `path` as `name`: no line it records under `name` ran, and `name` is the
+ * disk's own. A tool that lists the files no test loads, as vitest does with `coverage.include`, takes their names from the
+ * disk, where a directory that git holds in two letter cases has one. No line is lost then: `report` records lines
+ * of the file at `path` too, which pharn-guard counts, or none under `name`. That no line ran does not tell by itself: code
+ * can load a file and run none of its lines, when they are all in functions, or there are none.
  */
-function isOnlyListed(report: Records, path: string, name: string): boolean {
-  return report.has(path) && [...(report.get(name)?.hits.values() ?? [])].every((hits) => most(hits) === 0);
+function isOnlyListed(cwd: string, report: Lcov, path: string, name: string): boolean {
+  const hits = report.records.get(name)?.hits;
+  if (hits !== undefined && (!report.records.has(path) || [...hits.values()].some((line) => most(line) > 0)))
+    return false;
+  return isNameOnDisk(cwd, name);
+}
+
+/** True when each directory on the way from `cwd` to the file at `name` holds the next name as it is, not only finds it. */
+function isNameOnDisk(cwd: string, name: string): boolean {
+  let dir = cwd;
+  return name.split("/").every((part) => {
+    const held = readdirSync(pathBytes(dir), "buffer").some((entry) => entry.equals(pathBytes(part)));
+    dir = join(dir, part);
+    return held;
+  });
 }
 
 /** True when `a` and `b` find one entry of a directory, a symbolic link's own, and not what it leads to. */
@@ -708,7 +735,7 @@ export function staleCoverage(request: {
   const changes = nulFields(
     read("diff", "--raw", "-z", "--no-abbrev", "--find-renames", "--no-ext-diff", `${base}...HEAD`),
   );
-  const copied = sameRecords(after, before);
+  const copied = sameRecords(after.records, before.records);
   const stale: StaleFile[] = [];
   const changed = new Set<string>();
   for (let i = 0; i < changes.length; ) {
@@ -722,7 +749,18 @@ export function staleCoverage(request: {
     if (!"AMTR".includes(kind) || language === null || isTestFile(to)) continue;
     // A submodule is recorded by its commit: there is no file to read on that side.
     if (oldMode === GITLINK || newMode === GITLINK) continue;
-    const file = staleFile({ git, kind, from, to, oldBlob, newBlob, language, before, after, copied });
+    const file = staleFile({
+      git,
+      kind,
+      from,
+      to,
+      oldBlob,
+      newBlob,
+      language,
+      before: before.records,
+      after: after.records,
+      copied,
+    });
     if (file !== null) stale.push(file);
   }
   const held = new Set(nulFields(read("ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")).map(pathText));

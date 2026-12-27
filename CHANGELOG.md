@@ -181,7 +181,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it with
   `git mv`. A file renamed on disk in letter case alone is red until then. The output of a round now also says why a
   coverage report was not checked. Not covered yet: a file loaded by its whole path in another letter case, which node
-  leaves out of the report, and a file no coverage report names, such as a JSON file
+  leaves out of the report, a file no coverage report names, such as a JSON file, and an import under a tool that names
+  every file as the disk does, such as jest 29
   ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)); a base that sets `coverage.root` in `.pharn/ci.yml`
   ([CORE-1639](https://linear.app/pharn-dev/issue/CORE-1639)); and a file that a test loads through a link, with
   `node --preserve-symlinks` ([CORE-1637](https://linear.app/pharn-dev/issue/CORE-1637)).

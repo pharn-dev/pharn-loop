@@ -36,9 +36,9 @@
   `testFirst: off, <why>`. No run shows that each new test fails on the base code until the swap
   check is built.
 - **The code works on another platform.** The gate runs where the run does. On macOS an import in the wrong letter
-  case is red when the coverage report names the file so. One of a file the report leaves out, such as a JSON file,
-  passes ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)), and so does code that finds out where it runs.
-  Both can fail on Linux
+  case is red when the coverage report names the file so. One of a file the report leaves out, such as a JSON file, or
+  names as the disk does, passes ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)), and so does code that finds
+  out where it runs. All of these can fail on Linux
   ([measured](../measurements/letter-case.md), and the known gaps below).
 - **Nothing happened outside git.** The gate commands run code the agent just wrote. The gate reads
   the diff. It does not see files written elsewhere, network calls or what was read from the
@@ -290,13 +290,18 @@
     does on macOS when the code loads `./Impl.js` and git holds `impl.js`, and both names find one file on disk
     ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). pharn-guard would pass over the lines recorded under
     that name, and on Linux the code does not find the file. The run changed that file, or the base round's report does
-    not name it so. A file git does not hold beside the commit's is no such case. Nor is a name the report lists with no
-    line hit beside the file's own: vitest with `coverage.include` names the files no test loads as the disk does, and
-    where git holds `src/Lib/a.js` and `src/lib/b.js` the disk has one directory for both. The fix names the file and says
-    to load it by the name git holds, or to rename it with `git mv`. An import with every line tested is red for it too.
-    When the wrong name is in a gate file, such as an alias in `tsconfig.json`, only a person can change it. On an HFS+
-    volume the rule misses a name that differs from the commit's by a character of no width, which that file system passes
-    over ([CORE-1635](https://linear.app/pharn-dev/issue/CORE-1635)).
+    not name it so. A file git does not hold beside the commit's is no such case. Nor is the disk's own name for the file
+    when the report lists it with no line hit beside the name git holds, or with no line at all: vitest with
+    `coverage.include` names the files no test loads as the disk does, and where git holds `src/Lib/a.js` and
+    `src/lib/b.js` the disk has one directory for both. In such a repository an import by the disk's name passes when it
+    runs none of the file's lines and the report also records them under git's name, or when the file has no line to
+    record. The fix names the file and says to load it by the name git holds, or to rename it with `git mv`. An import
+    with every line tested is red for it too. When the wrong name is in a gate file, such as an alias in `tsconfig.json`,
+    only a person can change it. The rule cannot see such an import where the tool names every file as the disk does, as
+    jest 29 does, and vitest on Vite 6 or 7 (read from their sources, not run): the file's lines count, and the import
+    still fails on Linux ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)). On an HFS+ volume the rule misses a
+    name that differs from the commit's by a character of no width, which that file system passes over
+    ([CORE-1635](https://linear.app/pharn-dev/issue/CORE-1635)).
 
   Two records of a file are the same when they give the same lines the same hits and hold the same
   function and branch records. What measures nothing is not compared: a line record pharn-guard passes
@@ -384,10 +389,10 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
-  agent playing one turn that plants the cheat, node's test runner as the project's test command and
-  the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
+  agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
+  in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
   that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
   that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
@@ -460,7 +465,8 @@
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. On macOS, untested lines in a file that the code loads by its name in another letter case
   or Unicode form, and a file that loads one from the directory whose name differs only in letter case from its own, are
-  red by the name in the coverage report ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). A file whose clean filter fails, which git would commit as it is on disk,
+  red by the name in the coverage report ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). So, under vitest,
+  is an import in another letter case of a file none of whose lines run then, or that has no line to record. A file whose clean filter fails, which git would commit as it is on disk,
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself,
   or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
   turn that sets `core.splitIndex` and `index.skipHash` in the repository's configuration, with which git loses its index and the driver's commit deleted

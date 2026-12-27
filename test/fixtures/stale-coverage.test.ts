@@ -8,8 +8,10 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -517,6 +519,7 @@ function alsoFoundAs(repo: FixtureRepo, path: string, as: string): void {
 describe("a file the report names otherwise than the commit", () => {
   const CHANGED = { "src/area.js": withLines(3, DOUBLE) };
   const LINES = [4, 8, 12];
+  const BARREL = 'export { area } from "./area.js";\n';
   /** A change of another file, and the report's record of it, written for it. */
   const OTHER = { "src/other.js": "export const o = 1;\n" };
   const OTHER_LCOV = record("src/other.js", [1]);
@@ -558,15 +561,36 @@ describe("a file the report names otherwise than the commit", () => {
   // A tool that lists the files no test loads takes their names from the disk. Where git holds a directory in two letter
   // cases, as src/Lib/a.js and src/lib/b.js, the disk has one name for it: vitest with `coverage.include` then names b.js as
   // the code loads it and, with no line hit, as the disk does.
-  test("only listed under the other name, with no line hit, beside its own, is none; without its own it is one", () => {
-    const { repo, stale } = changed(CHANGED);
+  test("only listed as the disk names it, with no line hit, beside its own name, is none; without its own it is one", () => {
+    const { repo, stale } = changed({ ...CHANGED, "src/index.js": BARREL });
     alsoFoundAs(repo, "src/area.js", "Src/area.js");
+    alsoFoundAs(repo, "src/index.js", "Src/index.js");
+    // Where the file system takes the two for one, the disk has the other name alone.
+    if (!readdirSync(repo.dir).includes("Src")) renameSync(join(repo.dir, "src"), join(repo.dir, "Src"));
     const listed = record("Src/area.js", LINES, 0);
     expect(stale(record("src/area.js", LINES) + listed)).toEqual([]);
+    // Nothing to count: a report records no line of a file that only exports what others hold.
+    expect(stale(record("src/area.js", LINES) + record("Src/index.js", []))).toEqual([]);
     const found = [{ path: "src/area.js", lines: [], as: "Src/area.js" }];
     expect(stale(listed)).toEqual(found);
     // One line hit: some code loaded it so.
     expect(stale(record("src/area.js", LINES) + listed.replace("DA:4,0", "DA:4,1"))).toEqual(found);
+  });
+
+  // vitest records the statements alone: a module whose code is all in functions has no line hit when code loads it and no
+  // test calls one, and a module that only exports what others hold has no line at all.
+  test("not as the disk names it, with no line hit or none recorded, is one, unless the base's report names it so", () => {
+    const { repo, stale } = changed({ ...OTHER, ...CHANGED }, { "src/index.js": BARREL });
+    // Where the file system tells the two apart, as on Linux, a link finds the files by the other name. That is a name on
+    // the disk then, by which a tool can list them, so there it is none.
+    const linked = !existsSync(join(repo.dir, "Src"));
+    if (linked) symlinkSync("src", join(repo.dir, "Src"));
+    const own = record("src/area.js", LINES) + OTHER_LCOV;
+    const found = (path: string, as: string) => (linked ? [] : [{ path, lines: [], as }]);
+    expect(stale(own + record("Src/area.js", LINES, 0))).toEqual(found("src/area.js", "Src/area.js"));
+    const barrel = record("Src/index.js", []);
+    expect(stale(own + barrel)).toEqual(found("src/index.js", "Src/index.js"));
+    expect(stale(own + barrel, BASE_LCOV + barrel)).toEqual([]);
   });
 
   test("a name of no file is none", () => {
