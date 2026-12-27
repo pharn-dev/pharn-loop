@@ -137,7 +137,14 @@ import {
   placementOf,
   RUNNER_VARIABLE,
 } from "./place.js";
-import { checkoutsAbove, findRepository, placesOf, type Repository, writableRoot } from "./repository.js";
+import {
+  checkoutsAbove,
+  findRepository,
+  misledProblem,
+  placesOf,
+  type Repository,
+  writableRoot,
+} from "./repository.js";
 import { SEAL_HOME_ADVICE, sealPlace, sealsDir } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
@@ -1005,6 +1012,9 @@ function repositoryOf(io: Io, context: Context): Repository & { places: Reposito
   const above = checkoutsAbove(context.cwd, context.home ?? accountHome());
   const passedOver = passOverRepository(context.env, { ...found, above });
   if (passedOver !== null) io.stderr(`pharn-loop: ${escapeControlCharacters(passedOver)}\n`);
+  // Before any git, and before what is kept outside the repository is looked up by this one's path (CORE-1608).
+  const misled = misledProblem(context.cwd, context.env);
+  if (misled !== null) throw new Error(misled);
   // The main worktree is the first.
   return { ...repository, places: { ...found, worktrees: found.worktrees.slice(0, 1), above } };
 }

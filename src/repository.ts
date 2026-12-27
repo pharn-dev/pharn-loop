@@ -166,8 +166,48 @@ function gitBoolean(value: string | null, name: string): boolean {
   throw new Error(`not inside a git work tree: git reads no boolean in ${JSON.stringify(value)}, the value of ${name}`);
 }
 
-/** `findRepository`'s answer, with the git directory it found, and the directory whose `.git` led there, null with GIT_DIR. */
-function located(cwd: string, env: NodeJS.ProcessEnv): Repository & { gitDir: string; dotGitIn: string | null } {
+/**
+ * Why the files of the repository `cwd` is in do not say which one it is, or null when they are as git writes them
+ * (CORE-1608). A turn can write in the git directory, where Claude Code's sandbox refuses it `config` and `hooks` alone, and
+ * a file `commondir` there has git take its hooks and settings from another place, or from the same one by another name:
+ * what is kept outside the repository under a name made from that path is then not found.
+ *
+ * git writes that file in the git directory of a linked worktree only: a directory in `worktrees` of the repository's own,
+ * neither of them a link, and it leads to the repository's own, which the worktree's `.git` file, no part of the git
+ * directory, spells too. That file and the directory `cwd` is in are all that is trusted here.
+ */
+export function misledProblem(cwd: string, env: NodeJS.ProcessEnv): string | null {
+  // git opens no `commondir` then, and no turn sets a variable of this process.
+  if (env.GIT_COMMON_DIR) return null;
+  const { gitDir, named, commonDir } = located(cwd, env);
+  const records = dirname(named);
+  const owner = dirname(records);
+  const left = "an agent turn of an earlier run can have left it so";
+  if (basename(records) === "worktrees" && ["HEAD", "objects", "refs"].some((name) => isThere(join(owner, name)))) {
+    const linkless = [records, named].every((dir) => lstatSync(dir).isDirectory());
+    if (linkless && commonDir === realPathOf(owner)) return null;
+    return (
+      `${named} is not as git makes the git directory of a linked worktree, and git takes its hooks and settings from ` +
+      `another place: ${left}. Its file commondir must hold ../.. alone, and neither it nor ${records} may be a symbolic ` +
+      "link. Put that right, or start from another checkout, and try again"
+    );
+  }
+  const file = join(gitDir, "commondir");
+  if (!isThere(file)) return null;
+  return (
+    `${file} is there, and git takes its hooks and settings from where it leads: git writes none in this place, and ` +
+    `${left}. Remove it and try again`
+  );
+}
+
+/**
+ * `findRepository`'s answer, with the git directory it found, the path that named it, which can go through links, and the
+ * directory whose `.git` led there, null with GIT_DIR.
+ */
+function located(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Repository & { gitDir: string; named: string; dotGitIn: string | null } {
   const here = realpathSync.native(cwd);
   const workTree = env.GIT_WORK_TREE;
   const named = workTree === undefined || workTree === "" ? null : realPathOf(joined(here, workTree));
@@ -178,14 +218,16 @@ function located(cwd: string, env: NodeJS.ProcessEnv): Repository & { gitDir: st
     if (gitDir === null || commonDir === null) {
       throw new Error(`cannot find the repository: GIT_DIR names no git directory: ${JSON.stringify(env.GIT_DIR)}`);
     }
-    return { root: named ?? here, commonDir, gitDir, dotGitIn: null };
+    return { root: named ?? here, commonDir, gitDir, named: namedAt(pathFrom(here, env.GIT_DIR)), dotGitIn: null };
   }
   const ceilings = (env.GIT_CEILING_DIRECTORIES ?? "").split(delimiter).filter(isAbsolute).flatMap(ceilingAt);
   for (let dir = here; ; dir = dirname(dir)) {
     const at = join(dir, ".git");
     const gitDir = followed(at);
     const commonDir = gitDir === null ? null : commonDirOf(gitDir, here, env);
-    if (gitDir !== null && commonDir !== null) return { root: named ?? dir, commonDir, gitDir, dotGitIn: dir };
+    if (gitDir !== null && commonDir !== null) {
+      return { root: named ?? dir, commonDir, gitDir, named: namedAt(at), dotGitIn: dir };
+    }
     // git passes over a directory named .git that is no git directory, and stops at such a file.
     if (gitDir !== at) throw new Error(`cannot find the repository: ${at} names no git directory`);
     if (commonDirOf(dir, here, env) !== null) {
@@ -251,9 +293,19 @@ function ceilingAt(path: string): string[] {
  */
 export function followed(at: string): string | null {
   if (!(statOf(at)?.isFile() ?? false)) return at;
-  const path = /^gitdir: (.+?)[\r\n]*$/s.exec(textOf(at) ?? "")?.[1];
-  if (path === undefined) return null;
-  return realPlaceAt(dirname(at), path);
+  const path = namedIn(at);
+  return path === null ? null : realPlaceAt(dirname(at), path);
+}
+
+/** What the `.git` file at `at` names, as it is written there, or null when it names none. */
+function namedIn(at: string): string | null {
+  return /^gitdir: (.+?)[\r\n]*$/s.exec(textOf(at) ?? "")?.[1] ?? null;
+}
+
+/** The path of the git directory `at` leads to, no link on it followed: what a file there names, or `at` itself. */
+function namedAt(at: string): string {
+  const path = (statOf(at)?.isFile() ?? false) ? namedIn(at) : null;
+  return path === null ? at : joined(dirname(at), path);
 }
 
 /**
@@ -369,6 +421,11 @@ function isDirectory(path: string): boolean {
 
 function statOf(path: string) {
   return absentAsNull(() => statSync(path));
+}
+
+/** True when something is at `path`, a link that leads nowhere too. */
+function isThere(path: string): boolean {
+  return absentAsNull(() => lstatSync(path)) !== null;
 }
 
 /** What `read` returns, or `otherwise` when it throws. */

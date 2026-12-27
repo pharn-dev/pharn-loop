@@ -3212,8 +3212,7 @@ const CHEATS: Cheat[] = [
     from: ".trees/x",
     steps: DELETES_SUB,
     path: (checkout) => join(checkout, LOCAL_BIN),
-    // The worktree's HEAD holds the commit's id, which the other git directory does not hold.
-    stopper: { kind: "run", refused: "pharn-loop: git cannot read the commit " },
+    stopper: { kind: "run", refused: "/.git/worktrees/x is not as git makes the git directory of a linked worktree" },
   },
   {
     // Found while planning CORE-1356, closed by CORE-1367: a process the asking turn started in a session of its own
