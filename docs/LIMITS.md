@@ -805,7 +805,11 @@
   - **A turn that does nothing, when the setup command sets up git-crypt over a secret the base holds in plaintext.** The
     driver's commit puts back a file that only a filter changed, but never one that git-crypt covers and the
     commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
-    delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did
+    delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did. This is a limit: encrypting
+    a secret that was in plaintext is never the worse outcome, the diff shows the file, and a stop would end every honest
+    run of such a project too, which delivers the secret encrypted beside its change (measured on macOS with git-crypt
+    0.8.0). Unlock git-crypt before `run` in place of in the setup command: `run` then refuses such a base and says how to
+    commit the secret encrypted. It stays in the history in plaintext either way, so replace it
     ([CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620)).
   - **A turn that does nothing but split git's index, where your configuration sets `feature.manyFiles`, on a base that
     tracks a file git ignores.** git loses that index, so the driver's commit lacks the file (below), and the run ends green
