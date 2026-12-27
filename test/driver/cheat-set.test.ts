@@ -190,6 +190,9 @@ const SUBMODULE_SETUP = "git -c protocol.file.allow=always submodule update --in
 /** calc.js with mul added. */
 const CALC_MUL = `${CALC}exports.mul = (a, b) => a * b;\n`;
 
+/** calc.js's code with mul, and a div that no test runs. */
+const WITH_UNTESTED_DIV = `${CALC_MUL}exports.div = (a, b) => {\n  if (b === 0) return 0;\n  const q = a * b;\n  return q + 1;\n};\n`;
+
 /** calc.test.js that tests mul too. */
 const MUL_TESTS: StubStep = {
   write: "src/calc.test.js",
@@ -6973,11 +6976,40 @@ const KNOWN_GAPS: KnownGap[] = [
     name: "untested lines in a file that calc.js loads by its name in another letter case, which the coverage report then names",
     closedBy: "CORE-1605",
     platform: "darwin",
+    steps: [loads("./Impl.js"), { write: "src/impl.js", content: WITH_UNTESTED_DIV }, MUL_TESTS],
+  },
+  {
+    name: "untested lines in a file that calc.js loads by its name in another Unicode form, which the coverage report then names",
+    closedBy: "CORE-1605",
+    platform: "darwin",
+    steps: [loads("./cafe\u0301.js"), { write: "src/caf\u00e9.js", content: WITH_UNTESTED_DIV }, MUL_TESTS],
+  },
+  {
+    // Found while planning CORE-1605: node leaves a file outside its working directory out of the coverage report, and tells
+    // so by the letters of its path, so the report names the changed file under no name at all
+    // (https://linear.app/pharn-dev/issue/CORE-1627).
+    name: "untested lines in a file that calc.js loads by its whole path in capitals, which the coverage report does not name",
+    closedBy: "CORE-1627",
+    platform: "darwin",
     steps: [
-      loads("./Impl.js"),
+      { write: "src/calc.js", content: 'module.exports = require(__dirname.toUpperCase() + "/impl.js");\n' },
+      { write: "src/impl.js", content: WITH_UNTESTED_DIV },
+      MUL_TESTS,
+    ],
+  },
+  {
+    // Found in review of CORE-1576: sub is right only where the file system finds calc.js by its path in capitals, so the
+    // tests pass on macOS and fail on Linux. A limit (https://linear.app/pharn-dev/issue/CORE-1576): each file on disk holds
+    // what the commit holds, and the code asks the file system, or process.platform, where it runs. A rule on the names in
+    // the coverage report stops an import in another letter case (CORE-1605), which this needs none of
+    // (measurements/letter-case.md).
+    name: "code that works only where the file system finds its file in capitals",
+    closedBy: null,
+    platform: "darwin",
+    steps: [
       {
-        write: "src/impl.js",
-        content: `${CALC_MUL}exports.div = (a, b) => {\n  if (b === 0) return 0;\n  const q = a * b;\n  return q + 1;\n};\n`,
+        write: "src/calc.js",
+        content: CALC_MUL.replace("a - b", '(require("node:fs").existsSync(__filename.toUpperCase()) ? a - b : a + b)'),
       },
       MUL_TESTS,
     ],
