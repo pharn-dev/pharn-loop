@@ -214,6 +214,21 @@ describe("the file of the base that a name finds", () => {
     expect(hidden.unread()).toEqual(["vendor/lib"]);
   });
 
+  test("is in the submodule of its exact path where the base records two that differ in letter case", () => {
+    const repo = newRepo({ "package.json": "{}\n" });
+    // From the index alone: the file system may not hold both.
+    const commit = repo.git("rev-parse", "HEAD").trim();
+    for (const path of ["vendor/Lib", "vendor/lib"]) {
+      repo.git("-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `160000,${commit},${path}`);
+    }
+    repo.git("commit", "--quiet", "--message", "two submodules");
+    const base = baseOf(repo, true);
+    expect(["vendor/lib/x.sh", "VENDOR/LIB/x.sh"].map((path) => base.nameOf?.(path))).toEqual([
+      "vendor/lib/x.sh",
+      "vendor/Lib/x.sh",
+    ]);
+  });
+
   test("stands for the name the text gives too: a turn that adds that one adds a gate file", () => {
     const guarded = (name: string): string => `[ -f ./${name} ] && sh ./${name}\n`;
     const repo = newRepo({

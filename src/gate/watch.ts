@@ -617,7 +617,9 @@ export function setupBaseOf(
     const name = nameIn(files, path);
     if (name !== undefined) return { of: files, at: name, name };
     const key = keyOf(path);
-    const link = links.find((candidate) => key.startsWith(candidate.key));
+    const link =
+      links.find((candidate) => path.startsWith(`${candidate.path}/`)) ??
+      links.find((candidate) => key.startsWith(candidate.key));
     if (link === undefined) return undefined;
     const of = submodule(link);
     const asked = path.split("/").slice(link.path.split("/").length).join("/");

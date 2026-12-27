@@ -2,7 +2,7 @@
 // gate command runs, at any depth of scripts that call scripts by name, a package.json key of the gate's tools, a gate
 // file, a gate file git ignores, or one of the repository's hooks and git settings. The command line and the driver run in the test process, against fixture
 // repositories, with the stub agent and a fake pharn-guard.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -508,6 +508,20 @@ describe("the setup command", () => {
       expect(ran.state.watch.files).toEqual([...DEFAULT_GATE_FILES, "setup.sh", "tools/prepare.sh"]);
     },
   );
+
+  test("where no name tells before the worktree is there, the worktree says whether letter case is told apart", async () => {
+    const repo = newRepo({ LICENSE: "x\n", "setup.sh": "# see the license\n" });
+    const folds = existsSync(join(repo.dir, "license"));
+    // A state home that cannot be listed: a name there tells nothing, as on a new volume.
+    chmodSync(repo.stateHome, 0o300);
+    onTestFinished(() => chmodSync(repo.stateHome, 0o700));
+    const ran = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), [
+      "--setup",
+      "sh setup.sh",
+    ]);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.state.watch.files).toEqual([...DEFAULT_GATE_FILES, ...(folds ? ["LICENSE"] : []), "setup.sh"]);
+  });
 
   test("a file the setup command does not name stays the turn's to change", async () => {
     const repo = newRepo({ "setup.sh": ":\n", "other.sh": ":\n" });
