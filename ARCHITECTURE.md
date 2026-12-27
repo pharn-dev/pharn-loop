@@ -40,7 +40,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    terms and `status` whatever its version, and each turns to the git of its own `PATH` when it
    cannot, `clean` to one at 2.36.0 or later only. These four find the repository and the run's
    state from files alone, before they start any git, and pass over a git of the `PATH` in the
-   repository as `run` does; `host` and `init` start none. The
+   repository as `run` does; `host` and `init` start none. What judges the run gets a `PATH` with no
+   `node_modules/.bin` of the repository, and the setup, agent and gate commands one with the worktree's own in
+   its place and the repository's at its end, since `npx` puts it first and an agent turn can write it. The
    command line fixes where it executes, from the environment it
    was started with: `ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the
    hosted entry (PL16.1, not built). A run in a CI job or hosted is
@@ -275,8 +277,8 @@ interface, and a test checks the import boundary.
   but the check and before any later command reads it: the package scripts a gate command runs,
   followed by name through the scripts they call to any depth, the `package.json` keys of the gate's
   tools, and the gate files, a default list of runners' and tools' settings plus the project's own
-  (`gateFiles`) and the files the setup command reaches, followed by the words that name them to any
-  depth, with those git ignores held against a record taken before the first agent turn. The repository's
+  (`gateFiles`), every program git holds in a `node_modules/.bin` and the files the setup command reaches,
+  followed by the words that name them to any depth, with those git ignores held against a record taken before the first agent turn. The repository's
   hooks and git settings, which no commit holds, are held against a record too, taken once,
   just before the first agent turn: a turn, a later setup command or a gate command that changes one
   stops the run, and nothing in the repository is turned off or written. A turn is compared before

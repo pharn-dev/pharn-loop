@@ -426,6 +426,26 @@ describe("a gate file", () => {
     expect(ran.state.steps.map((step) => step.kind)).toEqual(["setup"]);
   });
 
+  // A program there stands in for any other of the gate's (CORE-1599). git takes the link though `node_modules/` is ignored.
+  test.each([
+    ["a program", "mkdir -p node_modules/.bin && echo a > node_modules/.bin/tool", "", "node_modules/.bin/tool"],
+    ["a link in place of node_modules", "ln -s ../modules node_modules", "node_modules/", "node_modules"],
+  ])(
+    "a setup command that writes %s, which git does not ignore, stops the run blocked at entry",
+    async (_name, setup, ignored, file) => {
+      const steps = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
+      const ignores = (line: string): FixtureRepo => newRepo({ ".gitignore": `${TEST_COVERAGE}\n${line}\n` });
+      const ran = await run(ignores(ignored), steps, ["--setup", setup]);
+      expect(ran.state.stop).toEqual({
+        stop: "blocked-at-entry",
+        cause: "gate-changed-at-entry",
+        step: `setup ${JSON.stringify(setup)}: file ${JSON.stringify(file)} changed from the base`,
+      });
+      // The way out that docs/LIMITS.md names.
+      expect((await run(ignores("node_modules"), steps, ["--setup", setup])).state.stop).toEqual({ stop: "green" });
+    },
+  );
+
   test("rewritten by an entry command stops the run blocked at entry", async () => {
     const ran = await run(newRepo({ "tsconfig.json": "{}\n" }), agent({ steps: [] }), [
       "--gate",

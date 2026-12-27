@@ -720,9 +720,13 @@ describe("createGateChangesPort", () => {
       conversions: NO_CONVERSIONS,
     });
     expect(changes).toEqual(['package.json script "test"', 'file "vitest.config.ts"', 'file "a b\\nc.json"']);
-    expect(asked).toEqual([
-      { cwd: "/w", from: "base", to: "head", pathspecs: [":(top,glob,icase)**/vitest.config.*"] },
-    ]);
+    const pathspecs = [
+      ":(top,glob,icase)**/vitest.config.*",
+      ":(top,glob,icase)**/node_modules/.bin/*",
+      ":(top,glob,icase)**/node_modules/.bin",
+      ":(top,glob,icase)**/node_modules",
+    ];
+    expect(asked).toEqual([{ cwd: "/w", from: "base", to: "head", pathspecs }]);
   });
 
   test("throws when git cannot read package.json, rather than naming every script", () => {
