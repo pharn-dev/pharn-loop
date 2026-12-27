@@ -75,3 +75,28 @@ place of `lsof`: it depends on a service that some profiles deny, and says neith
 Read, not run, on 2026-12-27: the public profiles of Letta Code (its `isolatePid` option), cabin, raptor and limen deny
 `process-info*`. mise's does too, and allows `process-info-listpids`. Those of Codex, Anthropic's sandbox-runtime, Gemini CLI
 and nono do not. Not measured: another macOS than 27.
+
+## A chain of short processes on Linux
+
+Linux lists the ids of the processes first and each is read after, so of a chain of processes that each start the next and
+end, a list shows none: each is gone when its turn comes. The newest of a chain always still runs, since it ends only once it
+has started the next, and the kernel says which id it gave last (`/proc/loadavg`). So after the list a look reads the last 8
+ids, again and again until three tries bring no new one, and 100 times at most
+([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)).
+
+`test/fixtures/step-left-running.test.ts` measures it, on each run of the tests on Linux: ten steps that leave a chain of
+perl processes that each wait a millisecond, and ten whose processes wait for nothing. It prints in how many of the ten every
+look found the chain until the driver gave up on it, after 5 s, and it is red below ten of ten. To repeat it, on Linux:
+
+```bash
+pnpm build && pnpm exec vitest run test/fixtures/step-left-running.test.ts -t "a chain of processes"
+```
+
+Not measured: a chain written in C, whose processes can start the next faster than perl's, and a container whose
+`/proc/loadavg` is not the kernel's.
+
+## A leftover beside a person's job
+
+Whether anything tells a process that took off what shows whose it is from a job a person started with `nice`, once the shell
+of each has ended. Compared by hand on 2026-12-27, on macOS 27.0.1, side by side: `ps` gave the same parent (1), user, nice
+value, terminal, state and flags for both, and `lsof` the same files. So a second `run` goes on beside either.

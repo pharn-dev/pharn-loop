@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -643,19 +643,17 @@
     while the gate runs.** `run` ends what its first gits left running when it can show that they started it. When
     such a process took off what shows it, `run` names it and refuses to start. It keeps no note of that: a second
     start finds the process there before its first git, and goes on beside it: a job of yours that ran
-    before looks the same, on macOS any one started with `nice`, and to refuse would stop every run beside it. Whether it
-    stays so is to be decided ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). So end the
-    process that the message names before you start again.
+    before looks the same, on macOS any one started with `nice`, and to refuse would stop every run beside it. This is a
+    limit ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing `ps` or `lsof` shows tells the two apart
+    ([measured](../measurements/left-running.md#a-leftover-beside-a-persons-job)), and that process, which runs as your
+    user, could delete a note of the refusal. So end the process that the message names before you start again.
   - **The same code, written by a process that took the mark of another run's steps for its own while that run goes
     on.** What a step of another pharn-loop leaves is that run's to end, so it does not stop yours. A process can
     always be nicer, or lower its limit on file locks, to the value the other run gives its steps (item on what a step
-    leaves running, below). It has to be one that such a run gives: a value the turn makes up stops the run. Whether it stays so is to be decided ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing the system shows tells the two apart then, and to stop would have what one run leaves stop every
-    other run on the machine.
-  - **The same code, written on Linux by a chain of processes that each start the next and end within a millisecond or
-    two.** Linux lists the ids of the processes first and each is read after, so a look sees none of the chain, after any
-    step. Whether it stays so is to be decided
-    ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing there shows all of them at one moment, as `ps` does on macOS, where such a chain stops
-    the run. A namespace of process ids around each step would close it.
+    leaves running, below). It has to be one that such a run gives: a value the turn makes up stops the run. This is a limit
+    ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): on macOS a process that node or Python started for a step
+    of the other run shows that run's value and nothing more, as this one does, on Linux both show a number of that run's,
+    and to stop would have what one run leaves stop every other run on the machine.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -2148,13 +2146,12 @@
       ([measured](../measurements/run-start.md)).
 
     Not covered: a process that a git of another command left, or one that a service started for git; a process that
-    took the mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. After a
-    run of an agent you do not trust, read `.git/config`, the files it includes, `.git/hooks` and the directory `core.hooksPath` names before you start another.
+    took the mark off, when another start goes on beside it (known gap above); what such a program writes outside the
+    worktree. After a run of an agent you do not trust, read `.git/config`, the files it includes, `.git/hooks` and the directory `core.hooksPath` names before you start another.
 
     By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux the
-    chain above, which a listing of `/proc` can miss, since it shows each process at another moment and nothing
-    there shows all at one: `run` then says nothing of it; and a process that took the mark off and that another in
-    `run`'s session takes in as its child. A new process that gets the id of one of git's between the reading and the
+    chain above, when its processes start the next faster than one can be read: `run` then says nothing of it; and a
+    process that took the mark off and that another in `run`'s session takes in as its child. A new process that gets the id of one of git's between the reading and the
     signal, a few milliseconds, would get the signal.
 
     Ctrl-C while `run` starts, before it prints the run's id, leaves its worktree, its branch and its lock, and a copy
@@ -2638,9 +2635,14 @@
     have given, which the run's state records, whatever nice value or limit `resume` itself has. When it can no longer look,
     it takes nothing for gone, and refuses or stops as if something ran. It sends it no signal. When the step was an agent turn the run stops
     `terminal (interrupted-agent-turn)` and names it, else `resume` refuses while it runs.
-  - Not covered: on Linux a chain of processes that each start the next and end within a millisecond or two, after any step,
-    a known gap that the cheat fixture set holds. Linux lists the ids of the processes first and each is read after, so a
-    look sees none of the chain. It would take a namespace of process ids around each step.
+  - Not covered: on Linux a chain of processes that each start the next and end faster than one can be read, after any step,
+    such as one written in C for this. Linux lists the ids of the processes first and each is read after, so the list shows
+    none of a chain. After it a look reads the ids the kernel gave last (`/proc/loadavg`), again and again while new ones
+    come: that finds a chain of perl processes, also one whose processes wait for nothing
+    ([measured](../measurements/left-running.md#a-chain-of-short-processes-on-linux),
+    [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)), and the run stops. By reasoning alone: where a container
+    gives a `/proc/loadavg` with another id, or none, a look finds what the list shows. To close it takes a namespace of
+    process ids around each step.
   - Not covered: a process that a service outside the run starts for a step, such as launchd, `systemd --user`, cron, a
     container daemon or a tmux server that ran before, since it is no process of the step's (`--sandbox`,
     [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); and root, also through a `sudo` with no password, as on

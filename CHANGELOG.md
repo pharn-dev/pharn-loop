@@ -199,10 +199,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   its own during a turn is ended on Linux, and on macOS stops the run: `pharn-loop resume <id>` then goes on from the turn's
   commit, once that process has ended. MCP servers, hooks and plugins of the agents were not measured. Runs side by side do
   not stop each other. A step takes about 25 to 40 ms longer on macOS
-  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/left-running.md)). Not covered
-  ([limits](./docs/LIMITS.md#the-driver-today)): a process that a service outside the run starts, root, on Linux a chain of
-  processes that each start the next and end at once, and one that a first `run` named and refused and that still runs at the
-  second.
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/left-running.md)). On
+  Linux a look also reads the process ids the kernel gave last, and so finds a chain of processes that each start the next and
+  end at once ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). Not covered
+  ([limits](./docs/LIMITS.md#the-driver-today)): a process that a service outside the run starts, root, one that takes the
+  mark of another run's steps while that run goes on, and one that a first `run` named and refused and that still runs at
+  the second.
 - An agent turn, or a test, can no longer change what git runs or says in the next setup and gate commands
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git
   ignores, and the gate ran on it; with a `core.whitespace` a gate command's `git diff --check` passed. The run now records the
