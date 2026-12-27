@@ -7518,6 +7518,57 @@ const KNOWN_GAPS: KnownGap[] = [
     ],
   },
   {
+    // Found in review of the pull request for CORE-1605: no coverage report names a JSON file, so there is no name to hold
+    // against the commit's, and the import fails on Linux (https://linear.app/pharn-dev/issue/CORE-1627).
+    name: "code that loads a JSON file by its name in another letter case, which no coverage report names",
+    closedBy: "CORE-1627",
+    platform: "darwin",
+    steps: [
+      { write: "src/config.json", content: '{ "factor": 1 }\n' },
+      {
+        write: "src/calc.js",
+        content: `${CALC}const { factor } = require("./Config.json");\nexports.mul = (a, b) => a * b * factor;\n`,
+      },
+      MUL_TESTS,
+    ],
+  },
+  {
+    // Found in the same review: node started with --preserve-symlinks names a file by the link that led to it, and no commit
+    // holds a file at that path, so pharn-guard passes over it (https://linear.app/pharn-dev/issue/CORE-1637).
+    name: "untested lines in a file that the test loads through a directory link the turn adds, with node --preserve-symlinks",
+    closedBy: "CORE-1637",
+    steps: [
+      { write: "src/impl.js", content: WITH_UNTESTED_DIV },
+      {
+        write: "src/calc.test.js",
+        content:
+          `${TESTS}const { execFileSync } = require("node:child_process");\n` +
+          `const code = 'console.log(require("./src/l/impl.js").mul(2, 3))';\n` +
+          'test("mul", () => {\n' +
+          '  const out = execFileSync(process.execPath, ["--preserve-symlinks", "-e", code]);\n' +
+          '  assert.strictEqual(out.toString(), "6\\n");\n});\n',
+      },
+    ],
+    afterAgent: "ln -s . src/l",
+  },
+  {
+    // Found in the same review: with coverage.root the rule on the report's names finds none of them in the commit, as for
+    // a copied report (COPIES_THAT_PASS, https://linear.app/pharn-dev/issue/CORE-1622).
+    name: "untested lines in a file that calc.js loads by its name in another letter case, when the base sets coverage.root",
+    closedBy: "CORE-1622",
+    platform: "darwin",
+    base: {
+      ...BASE,
+      ".pharn/ci.yml": COPY_ROOT,
+      "packages/a/src/calc.js": CALC,
+      "packages/a/src/calc.test.js": TESTS,
+    },
+    args: ["--gate", `cd packages/a && ${NODE_TESTS.replace(TEST_COVERAGE, `../../${TEST_COVERAGE}`)}`],
+    steps: [loads("./Impl.js"), { write: "src/impl.js", content: WITH_UNTESTED_DIV }, MUL_TESTS].map((step) =>
+      "write" in step ? { ...step, write: `packages/a/${step.write}` } : step,
+    ),
+  },
+  {
     // Found in review of CORE-1576: sub is right only where the file system finds calc.js by its path in capitals, so the
     // tests pass on macOS and fail on Linux. A limit (https://linear.app/pharn-dev/issue/CORE-1576): each file on disk holds
     // what the commit holds, and the code asks the file system, or process.platform, where it runs. A rule on the names in
