@@ -15,6 +15,7 @@ import {
   UnreadableObjectError,
 } from "../git.js";
 import { foldedPath, unicodePath } from "../letter-case.js";
+import { escapeControlCharacters } from "../text.js";
 import { foldsLetterCase, programsFoldLetterCase } from "../worktree-path.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
@@ -372,7 +373,8 @@ export function manifestRepeats(
 /**
  * What a run says of `manifest`, the package.json of the base commit `base`, when that writes twice a script or key of
  * `watch` (manifestRepeats), or null when it writes each once. npm, pnpm and the comparison read the last value,
- * `node --run` the first, and the tools' own readers were not all measured, so what runs cannot be told.
+ * `node --run` the first, and the tools' own readers were not all measured, so what runs cannot be told. A name is text
+ * from outside, shown as text.
  */
 export function repeatsProblem(
   base: string,
@@ -382,7 +384,7 @@ export function repeatsProblem(
   const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
   if (repeated.length === 0) return null;
   return (
-    `package.json at ${base} writes twice a script or key the run compares with the base, in ${repeated.join(", ")}: ` +
+    `package.json at ${base} writes twice a script or key the run compares with the base, in ${escapeControlCharacters(repeated.join(", "))}: ` +
     "readers of package.json do not agree on which value counts (npm and pnpm read the last, node --run the first); " +
     "keep one and commit it"
   );

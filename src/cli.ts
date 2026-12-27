@@ -332,7 +332,8 @@ one with / is relative to the repository root, and * matches within a name. A fi
 that is none of these is not compared. pharn-guard reads .pharn/ci.yml from the starting commit; a
 run that changes it, or ${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of
 those written twice in package.json counts as changed, and a starting commit that has one is
-refused: node --run reads the first value, npm and pnpm the last.
+refused, or stops at the setup command when only what that command checks out leads to it: node
+--run reads the first value, npm and pnpm the last.
 
 A gate command that changes or writes a file git does not ignore, even when it puts the bytes back
 before it exits, or moves HEAD, stops the run needs-person (gate-changed-files), or
@@ -793,10 +794,7 @@ async function runFrom(
   let watch = watchOf();
   // What the gate of a base that writes twice a script or key the run compares runs cannot be told, so the run is refused
   // before anything is made.
-  const repeats = (): string | null => {
-    const problem = repeatsProblem(base, manifest, watch);
-    return problem === null ? null : escapeControlCharacters(problem);
-  };
+  const repeats = (): string | null => repeatsProblem(base, manifest, watch);
   const twice = repeats();
   if (twice !== null) return refuse(io, twice);
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
