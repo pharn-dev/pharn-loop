@@ -13,6 +13,7 @@ import {
   parseList,
   parseLsof,
   type Seen,
+  sameStart,
   shownByOthers,
   showsStill,
   told,
@@ -339,6 +340,19 @@ describe("lockLimit", () => {
     expect(lockLimit(line("7", "123456789012345"))).toBe(123456789012345);
     expect(lockLimit("Max file size  unlimited  unlimited  bytes\n")).toBeNull();
   });
+});
+
+// What a stop records of a process, as macOS and as Linux write it, and what a later look reads.
+test.each<[string, string, string, boolean]>([
+  ["macOS, a day of one digit", "Mon Dec 7 13:27:36 2026", "Mon Dec  7 13:27:36 2026", true],
+  ["macOS, a day of two", "Sun Dec 27 13:27:36 2026", "Sun Dec 27 13:27:36 2026", true],
+  ["macOS, the id in use again", "Mon Dec 7 13:27:36 2026", "Mon Dec 7 13:29:36 2026", false],
+  ["Linux, counted back twice", "Mon Dec 07 2026 13:27:36", "Mon Dec 07 2026 13:27:37", true],
+  ["Linux, the id in use again", "Mon Dec 07 2026 13:27:36", "Mon Dec 07 2026 13:29:36", false],
+  ["a start that nothing could read", "", "Mon Dec 07 2026 13:27:36", true],
+  ["one that nothing can read now", "Mon Dec 7 13:27:36 2026", "", true],
+])("sameStart: %s", (_, recorded, now, same) => {
+  expect(sameStart(recorded, now)).toBe(same);
 });
 
 test("fewOf names five processes, and how many more there are", () => {
