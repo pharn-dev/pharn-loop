@@ -224,7 +224,8 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
  * `coverageMissing` is true when the round's commands left no coverage report, or an empty one: the check then did not
  * start, and the result holds no exit code.
  * `coverageStale` is true when the report was not written for a source file the run changed: it holds no record of the
- * lines the run added there. The check then did not start either, and `fixes` names each such file and its lines.
+ * lines the run added there. It is true too when the report names a file of the commit in another letter case or Unicode
+ * form than the commit does. The check then did not start either, and `fixes` names each such file, and its lines.
  * `fixes` holds the fix objects of what made the check exit 1, each validated by the port and written as one line of
  * JSON: the driver hands them to a fix turn and never parses them. `needsPerson` says which of them only a person can do,
  * or null: the driver decides from this field alone.

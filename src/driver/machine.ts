@@ -503,7 +503,7 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     if (outcome.coverageStale) {
       return redGate(
         state,
-        `${where}: the coverage report ${JSON.stringify(state.coverage)} has no record of lines the run added`,
+        `${where}: the coverage report ${JSON.stringify(state.coverage)} has no record of lines the run added, or names a file otherwise than the commit does`,
       ); // C2s
     }
     // At entry the work tree is the base, so there is no change to measure: a check red for that alone passes there,

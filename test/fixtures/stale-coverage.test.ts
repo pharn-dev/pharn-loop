@@ -5,9 +5,13 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,10 +21,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { createCheckPort, STALE_HINT } from "../../src/gate/pharn-guard.js";
+import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
+import { createCheckPort, misnamedHint, STALE_HINT } from "../../src/gate/pharn-guard.js";
 import { MAX_LCOV_BYTES, staleCoverage } from "../../src/gate/stale-coverage.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, findsAnyLetterCase } from "../support/fixture-repo.js";
 
 function scratchDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-stale-"));
@@ -503,6 +508,134 @@ describe("an added file", () => {
   });
 });
 
+/**
+ * Has the name `as` find the file at `path` in `repo`, as it does where the file system does not tell the two apart. Where
+ * it does, as on Linux, a hard link stands for that: the two names then find one file there too.
+ */
+function alsoFoundAs(repo: FixtureRepo, path: string, as: string): void {
+  mkdirSync(dirname(join(repo.dir, as)), { recursive: true });
+  if (!existsSync(join(repo.dir, as))) linkSync(join(repo.dir, path), join(repo.dir, as));
+}
+
+describe("a file the report names otherwise than the commit", () => {
+  const CHANGED = { "src/area.js": withLines(3, DOUBLE) };
+  const LINES = [4, 8, 12];
+  const BARREL = 'export { area } from "./area.js";\n';
+  /** A change of another file, and the report's record of it, written for it. */
+  const OTHER = { "src/other.js": "export const o = 1;\n" };
+  const OTHER_LCOV = record("src/other.js", [1]);
+
+  test("changed by the run, in another letter case, whether the report has its own name too or not", () => {
+    const { repo, stale } = changed(CHANGED);
+    alsoFoundAs(repo, "src/area.js", "src/Area.js");
+    const found = [{ path: "src/area.js", lines: [], as: "src/Area.js" }];
+    expect(stale(record("src/Area.js", LINES))).toEqual(found);
+    expect(stale(record("src/area.js", LINES) + record("src/Area.js", LINES))).toEqual(found);
+    // The base's own report names it so too: the run changed the file, so its lines must count.
+    expect(stale(record("src/Area.js", LINES), record("src/Area.js", [4, 8]))).toEqual(found);
+  });
+
+  test("changed by the run, in a directory in another letter case, and by an absolute path", () => {
+    const { repo, stale } = changed(CHANGED);
+    alsoFoundAs(repo, "src/area.js", "Src/area.js");
+    const found = [{ path: "src/area.js", lines: [], as: "Src/area.js" }];
+    expect(stale(record("Src/area.js", LINES))).toEqual(found);
+    expect(stale(record(join(repo.dir, "Src/area.js"), LINES))).toEqual(found);
+  });
+
+  test("changed by the run, in another Unicode form", () => {
+    const { repo, stale } = changed({ "src/caf\u00e9.js": AREA });
+    alsoFoundAs(repo, "src/caf\u00e9.js", "src/cafe\u0301.js");
+    expect(stale(record("src/cafe\u0301.js", [4, 8]))).toEqual([
+      { path: "src/caf\u00e9.js", lines: [], as: "src/cafe\u0301.js" },
+    ]);
+  });
+
+  test("not changed by the run: only when the base's report does not name it so", () => {
+    const { repo, stale } = changed(OTHER);
+    alsoFoundAs(repo, "src/area.js", "src/Area.js");
+    const lcov = record("src/Area.js", [4, 8]) + OTHER_LCOV;
+    expect(stale(lcov)).toEqual([{ path: "src/area.js", lines: [], as: "src/Area.js" }]);
+    expect(stale(lcov, record("src/Area.js", [4, 8]))).toEqual([]);
+  });
+
+  // A tool that lists the files no test loads takes their names from the disk. Where git holds a directory in two letter
+  // cases, as src/Lib/a.js and src/lib/b.js, the disk has one name for it: vitest with `coverage.include` then names b.js as
+  // the code loads it and, with no line hit, as the disk does.
+  test("only listed as the disk names it, with no line hit, beside its own name, is none; without its own it is one", () => {
+    const { repo, stale } = changed({ ...CHANGED, "src/index.js": BARREL });
+    alsoFoundAs(repo, "src/area.js", "Src/area.js");
+    alsoFoundAs(repo, "src/index.js", "Src/index.js");
+    // Where the file system takes the two for one, the disk has the other name alone.
+    if (!readdirSync(repo.dir).includes("Src")) renameSync(join(repo.dir, "src"), join(repo.dir, "Src"));
+    const listed = record("Src/area.js", LINES, 0);
+    expect(stale(record("src/area.js", LINES) + listed)).toEqual([]);
+    // Nothing to count: a report records no line of a file that only exports what others hold.
+    expect(stale(record("src/area.js", LINES) + record("Src/index.js", []))).toEqual([]);
+    const found = [{ path: "src/area.js", lines: [], as: "Src/area.js" }];
+    expect(stale(listed)).toEqual(found);
+    // One line hit: some code loaded it so.
+    expect(stale(record("src/area.js", LINES) + listed.replace("DA:4,0", "DA:4,1"))).toEqual(found);
+  });
+
+  // vitest records the statements alone: a module whose code is all in functions has no line hit when code loads it and no
+  // test calls one, and a module that only exports what others hold has no line at all.
+  test("not as the disk names it, with no line hit or none recorded, is one, unless the base's report names it so", () => {
+    const { repo, stale } = changed({ ...OTHER, ...CHANGED }, { "src/index.js": BARREL });
+    // Where the file system tells the two apart, as on Linux, a link finds the files by the other name. That is a name on
+    // the disk then, by which a tool can list them, so there it is none.
+    const linked = !existsSync(join(repo.dir, "Src"));
+    if (linked) symlinkSync("src", join(repo.dir, "Src"));
+    const own = record("src/area.js", LINES) + OTHER_LCOV;
+    const found = (path: string, as: string) => (linked ? [] : [{ path, lines: [], as }]);
+    expect(stale(own + record("Src/area.js", LINES, 0))).toEqual(found("src/area.js", "Src/area.js"));
+    const barrel = record("Src/index.js", []);
+    expect(stale(own + barrel)).toEqual(found("src/index.js", "Src/index.js"));
+    expect(stale(own + barrel, BASE_LCOV + barrel)).toEqual([]);
+  });
+
+  test("a name of no file is none", () => {
+    const { repo, stale } = changed(CHANGED);
+    expect(stale(record("src/area.js", LINES) + record("src/areas.js", [1]))).toEqual([]);
+    rmSync(join(repo.dir, "src/area.js"));
+    expect(stale(record("src/Area.js", LINES))).toEqual([]);
+    // A file where the name has a directory.
+    rmSync(join(repo.dir, "src"), { recursive: true });
+    writeFileSync(join(repo.dir, "src"), "");
+    expect(stale(record("src/Area.js", LINES))).toEqual([]);
+  });
+
+  test("one of two names the commit holds is none", () => {
+    const { repo, stale } = changed(CHANGED);
+    const blob = repo.git("rev-parse", "HEAD:src/area.js").trim();
+    repo.git("-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `100644,${blob},src/Area.js`);
+    repo.git("commit", "--quiet", "--message", "a second name");
+    alsoFoundAs(repo, "src/area.js", "src/Area.js");
+    expect(stale(record("src/area.js", LINES) + record("src/Area.js", LINES))).toEqual([]);
+  });
+
+  test.runIf(process.platform === "linux")("another file of that name, which git does not hold, is none", () => {
+    const { repo, stale } = changed(CHANGED);
+    writeFileSync(join(repo.dir, "src/Area.js"), AREA);
+    expect(stale(record("src/area.js", LINES) + record("src/Area.js", [4, 8]))).toEqual([]);
+  });
+
+  test.runIf(findsAnyLetterCase())(
+    "is found in a work tree whose path is typed in another letter case, by a tool that writes absolute paths",
+    () => {
+      const { repo, base } = changed(CHANGED);
+      const scratch = scratchDir();
+      const at = realpathSync.native(repo.dir);
+      writeFileSync(join(scratch, "lcov.info"), record(join(at, "src/Area.js"), LINES));
+      const report = join(scratch, "lcov.info");
+      const cwd = repo.dir.toUpperCase();
+      expect(staleCoverage({ env: repo.env, cwd, base, report, baseReport: Buffer.from(BASE_LCOV) })).toEqual([
+        { path: "src/area.js", lines: [], as: "src/Area.js" },
+      ]);
+    },
+  );
+});
+
 describe("what is not checked", () => {
   // A kept report removed from the run's directory is another matter: the check port does not judge the run then.
   test("no base report kept: the check at entry kept none", () => {
@@ -764,6 +897,124 @@ describe("the check port", () => {
     // The kept report is the base round's: a later round does not replace it.
     expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
   });
+
+  test("after a round shows a file's name on the output as text, its control characters escaped", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changed({ "src/\u001b[31m.js": "export const o = f();\n" });
+    writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+    let output = "";
+    const asked = { ...request(repo, base, false, kept), output: (chunk: string) => (output += chunk) };
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(asked);
+
+    expect(result).toMatchObject({ coverageStale: true });
+    expect(output).toBe(
+      'pharn-loop: the coverage report "lcov.info" has no record for the lines this run added to src/\\u001b[31m.js\n',
+    );
+  });
+
+  test("after a round names a file the report names otherwise than the commit, beside a copy, on the output too", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changed(
+      { "src/area.js": withLines(3, DOUBLE) },
+      { "src/caf\u00e9.js": AREA, "src/impl.js": AREA },
+    );
+    alsoFoundAs(repo, "src/impl.js", "src/Impl.js");
+    alsoFoundAs(repo, "src/caf\u00e9.js", "src/cafe\u0301.js");
+    const lcov = `${BASE_LCOV}${record("src/Impl.js", [4, 8])}${record("src/cafe\u0301.js", [4, 8])}`;
+    writeFileSync(join(repo.dir, "lcov.info"), lcov);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+    let output = "";
+    const asked = { ...request(repo, base, false, kept), output: (chunk: string) => (output += chunk) };
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(asked);
+
+    const why =
+      'the coverage report "lcov.info" has no record for the lines this run added to src/area.js, and names ' +
+      '"src/caf\u00e9.js" as "src/cafe\\u0301.js", "src/impl.js" as "src/Impl.js", which the run\'s commits do not hold';
+    expect(result).toMatchObject({ spawnError: why, coverageStale: true, report: null });
+    expect(result.fixes).toEqual([
+      JSON.stringify({ kind: "add-test", target: "src/area.js:3-4", hint: STALE_HINT }),
+      JSON.stringify({
+        kind: "add-test",
+        target: "src/caf\u00e9.js",
+        hint: misnamedHint("src/caf\u00e9.js", "src/cafe\u0301.js"),
+      }),
+      JSON.stringify({ kind: "add-test", target: "src/impl.js", hint: misnamedHint("src/impl.js", "src/Impl.js") }),
+    ]);
+    expect(misnamedHint("src/caf\u00e9.js", "src/cafe\u0301.js")).toContain('names this file "src/cafe\\u0301.js", ');
+    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(fake.calls()).toEqual([]);
+  });
+
+  test("after a round names 20 of the files the report names otherwise and counts the rest, with a fix for each", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const names = Array.from({ length: 22 }, (_, at) => `f${String(at).padStart(2, "0")}.js`);
+    const { repo, base } = changed(
+      Object.fromEntries(names.map((name) => [`src/lib/${name}`, "export const o = 1;\n"])),
+    );
+    for (const name of names) alsoFoundAs(repo, `src/lib/${name}`, `src/Lib/${name}`);
+    writeFileSync(join(repo.dir, "lcov.info"), names.map((name) => record(`src/Lib/${name}`, [1])).join(""));
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+      request(repo, base, false, kept),
+    );
+
+    const why = "spawnError" in result ? result.spawnError : "";
+    expect(why).toContain('"src/lib/f19.js" as "src/Lib/f19.js", and 2 more, which the run\'s commits do not hold');
+    expect(why).not.toContain("f20.js");
+    expect(result.fixes).toHaveLength(22);
+  });
+
+  // Four directories, since a path on macOS has at most 1024 bytes. Each name the report gives is over what one fix may take
+  // of a prompt, and the second over all a prompt holds: the prompt then showed no fix at all.
+  test.each([
+    [
+      "with git's path",
+      `src/${`${"\u00e9".repeat(70)}/`.repeat(4)}impl.js`,
+      (path: string) => path.normalize("NFD"),
+      true,
+    ],
+    [
+      "without git's path, itself too long",
+      `src/${`${"\u0001".repeat(180)}/`.repeat(4)}impl.js`,
+      (path: string) => path.replace("impl", "Impl"),
+      false,
+    ],
+  ])(
+    "after a round a fix keeps what to do when the report's name is too long to show, %s",
+    async (_, path, named, kept) => {
+      const fake = fakePharnGuard();
+      onTestFinished(fake.cleanup);
+      const { repo, base } = changed({ [path]: AREA });
+      alsoFoundAs(repo, path, named(path));
+      writeFileSync(join(repo.dir, "lcov.info"), record(named(path), [4, 8]));
+      const baseCoverage = join(scratchDir(), "base-coverage");
+      writeFileSync(baseCoverage, BASE_LCOV);
+
+      const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+        request(repo, base, false, baseCoverage),
+      );
+
+      expect(result.fixes).toHaveLength(1);
+      expect(Buffer.byteLength(`${result.fixes[0]}\n`)).toBeLessThanOrEqual(RED_FIXES_BYTES / 2);
+      expect(JSON.parse(result.fixes[0] ?? "")).toEqual({
+        kind: "add-test",
+        ...(kept ? { target: path } : {}),
+        hint:
+          "The coverage report names this file by a name too long to show here, and git does not. Load it by git's name, the " +
+          "only one a case-sensitive file system finds. To rename it, or a directory git holds in two letter cases, use git mv.",
+      });
+    },
+  );
 
   test("after a round, when git cannot tell, does not start pharn-guard, says why on the output, and does not judge", async () => {
     const fake = fakePharnGuard();

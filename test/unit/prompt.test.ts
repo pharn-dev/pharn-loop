@@ -458,7 +458,7 @@ describe("the agent prompt", () => {
     const prompt = promptFor(state, left({}, { 4: { text: fixes, cut: false } }));
     expect(prompt).toBe(
       `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n` +
-        `- the coverage report "coverage/lcov.info" has no record of lines the run added, so the check did not run\n` +
+        `- the coverage report "coverage/lcov.info" has no record of lines the run added, or names a file otherwise than the commit does, so the check did not run\n` +
         `Its fixes, one JSON object per line:\n${fixes}`,
     );
     expect(ownBytes(prompt, state.gates, [`"coverage/lcov.info"`, fixes])).toBeLessThanOrEqual(BUDGET_BYTES);
