@@ -176,6 +176,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- The driver no longer commits a turn on a branch of yours ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). It
+  committed on the branch HEAD named, so a turn or a clean filter that pointed HEAD at `main` had `main` move, and the run said green and
+  could not be squashed. It now moves the run's branch alone, by its name. A turn that switched to a branch of its own,
+  or detached HEAD, is squashed like any other. A run stops when HEAD names a branch that another worktree has checked out,
+  or when something else, such as `main` made another name for the run's branch, would move with it: such a run could
+  end green with the change on your `main`.
 - On macOS an agent turn could change a script that the setup command runs, and put a program in place of the gate's, when
   the setup command or its script named a file in another letter case than git holds, or npm as `NPM`
   ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): the run did not watch what that file runs, and ended green.

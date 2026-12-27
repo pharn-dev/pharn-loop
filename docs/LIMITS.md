@@ -2033,9 +2033,7 @@
   killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
   commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
   too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or read
-  attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
-  not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
-  the log names the commit. A process a filter leaves in a session of its own that
+  attributes and configuration start no filter and are outside the limit. A process a filter leaves in a session of its own that
   holds git's error output open holds each git for 2 seconds, and is ended after the last. The limit and the signals are the
   commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
   tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
@@ -2053,10 +2051,17 @@
   executable. The run can end green on that, also after a turn that did nothing (known gap above): the diff shows it. With both
   on, a gate command that runs `git status` counts as one that changed such an ignored file, which blocks the run at entry
   ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). The driver's commits are not signed. git
-  needs a name and an email to commit with: without them, the run does not start. An agent that
-  commits or switches branch in the worktree is not detected. The driver commits the turn on the branch that HEAD names
-  then, so when a turn, or a filter, points HEAD at a branch of yours, such as `main`, that branch moves, and a green run
-  is not squashed ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). A turn after which the turn's commit does
+  needs a name and an email to commit with: without them, the run does not start. The driver commits
+  a turn on the run's branch, by its name, and moves no other: HEAD only says which commit the turn built on
+  ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). A turn that switches to a new branch, detaches HEAD or
+  renames the run's branch goes on: its commit is on the run's branch, HEAD is put back there, standard error says so, and
+  the branch it made stays in your repository. Three things stop the run `terminal (git-error)`, `not committed`, and leave the
+  turn's work in the run's worktree alone: HEAD that names a branch another worktree has checked out, such as `main` in your
+  checkout, which `git switch` refuses; something else that leads to the run's branch and would move with it, such as `main`
+  made another name for it, or HEAD of your checkout; and a `.git` in the run's worktree that names another git directory
+  than its own. The squash asks for the second again: such a run is not squashed, and
+  `pharn-loop resume` looks again once you undid it (`git update-ref --no-deref refs/heads/main <commit>`). A branch that the turn or a
+  gate command moves itself is not put back (below). A turn after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
   or a rebase of an earlier turn's commit, stops the run `terminal (git-error)` (below). A gate
   command that leaves HEAD at another commit stops the run (above).
