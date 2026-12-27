@@ -148,7 +148,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)): start it outside that sandbox, or end its profile with
   `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. And on macOS `resume` refuses in
   every sandbox where `ps` does not start, when a step was cut off or the run stopped on what a turn left running: that can
-  run outside the sandbox and be hidden there. Resume the run outside it. After such a run the next `run`, and `clean` of that
+  run outside the sandbox and be hidden there. Resume the run outside it. When the step cut off was an agent turn, the run
+  stops for good, as anywhere: start a new one outside the sandbox. After such a run the next `run`, and `clean` of that
   one, refuse there too, until you call one outside it or `pharn-loop git-settings accept` takes what it left as yours.
 - A project whose lcov report is larger than 64 MB can no longer be run
   ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops `terminal (check-error)`, before any agent

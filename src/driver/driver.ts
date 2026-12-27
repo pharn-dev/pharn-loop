@@ -316,7 +316,7 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
       ports.store.writtenTranscript(state.id, inFlight.seq),
     );
     // Nothing runs after it, but the next run would start beside what it left, and take it for a person's.
-    const left = await leftBy(state, inFlight, ports);
+    const left = await leftBy(state, inFlight, ports, true);
     // Not `stepMark`: no step runs any more, and the next `run` looks by the one that driver gave for what the turn left.
     const { driverPid, driverStart } = self;
     state = {
@@ -352,13 +352,14 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   return { kind: "stopped", state: await drive(state, ports, setAside), ran: true };
 }
 
-/** What `step`, of the driver of `state`, which is gone, may have left running, or null. */
+/** What `step`, of the driver of `state`, which is gone, may have left running, or null. `over`: the run stops for good. */
 const leftBy = (
   state: RunState,
   step: InFlight | StepRecord,
   ports: Pick<Ports, "leftSince">,
+  over = false,
 ): Promise<LeftRunning | null> =>
-  ports.leftSince({ since: step.startedAt, step: `its step ${stepName(step)}`, mark: state.stepMark });
+  ports.leftSince({ since: step.startedAt, step: `its step ${stepName(step)}`, mark: state.stepMark, over });
 
 /** What a refused resume says of what still runs. */
 const beforeResume = (left: LeftRunning): string => `${left.why}, then resume the run, or start a new one`;

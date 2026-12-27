@@ -788,18 +788,21 @@ export async function leftSince({
   since,
   step,
   mark,
+  over = false,
   waits,
 }: {
   since: string;
   step: string;
   mark: number;
+  /** True when the run goes on from nothing, whatever runs: what is said names no way to go on with it. */
+  over?: boolean;
   /** Told once, when there is something: it gets up to LET_END to end by itself. */
   waits?: (processes: readonly string[]) => void;
 }): Promise<LeftRunning | null> {
   const marking = await markingOf();
   // Before any look. lsof says no start, so it would name what ran for days, as Spotlight's jobs do, and once that had
   // ended the run would still not go on here.
-  if (marking.partial === true) return unseen(step);
+  if (marking.partial === true) return unseen(step, over);
   // A start is given to the second. One that cannot be read counts as later.
   const second = Math.floor(Date.parse(since) / 1000) * 1000;
   let left: Member[] = [];
@@ -839,12 +842,15 @@ export async function leftSince({
 
 /**
  * What `leftSince` gives where only lsof reads the processes, whatever it would list. A sandbox can show what is in it
- * alone, and the driver that is gone ran outside it, or in another one with the same profile (CORE-1617).
+ * alone, and the driver that is gone ran outside it, or in another one with the same profile (CORE-1617). `over` as there.
  */
-export const unseen = (step: string): LeftRunning => ({
+export const unseen = (step: string, over = false): LeftRunning => ({
   why: escapeControlCharacters(
     `it cannot tell whether ${step} left something running: ps does not start here, as in a sandbox, and what runs ` +
-      "outside that one can be hidden. Go on outside it: end what is not yours there",
+      "outside that one can be hidden. " +
+      (over
+        ? "This run does not go on: outside that sandbox, end what is not yours, then start a new run"
+        : "Go on outside it: end what is not yours there"),
   ),
   processes: [],
 });
