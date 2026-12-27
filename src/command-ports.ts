@@ -5,7 +5,7 @@ import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
 import { withoutCommandUrls } from "./gate/git-settings.js";
 import { sandboxed, sandboxName } from "./gate/sandbox.js";
-import { setupCommandEnv } from "./git.js";
+import { setupCommandEnv, stepEnv } from "./git.js";
 import { runStep } from "./process.js";
 import { hasEnded, PS, processTable } from "./process-table.js";
 
@@ -16,7 +16,8 @@ import { hasEnded, PS, processTable } from "./process-table.js";
 // whatever it left running in the group is killed too. The setup command is no exception: it runs again before each
 // round, on the turn's commit, and a process it left in the background could write after the driver's checks. A
 // service the gate needs is started before the run. A request's `path` directories, inside the worktree, go first on
-// the command's PATH: a Node project's `node_modules/.bin` for the commands taken from its package.json.
+// the command's PATH: a Node project's `node_modules/.bin` for the commands taken from its package.json. The
+// repository's own `node_modules/.bin`, which npx puts first, goes last (stepEnv).
 // The git that a command starts runs no command an `ext::` URL names (src/gate/git-settings.ts).
 // The agent is started by the adapters in `src/agents/`, and the check by `src/gate/pharn-guard.ts`.
 
@@ -50,7 +51,7 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
             say: request.output,
             argv: wrapped.argv,
             cwd: request.cwd,
-            env: withPath(withoutCommandUrls(own), request.cwd, request.path),
+            env: withPath(stepEnv(withoutCommandUrls(own), request.cwd), request.cwd, request.path),
             stdin: "ignore",
             output: (chunk) => {
               tail.push(chunk);

@@ -56,6 +56,10 @@ npx pharn-loop run --task-file task.md
 gh issue view 42 --json body --jq .body | npx pharn-loop run -
 ```
 
+`npx` runs programs of the project's `node_modules/.bin` first, a `node` an agent wrote there among them. For an
+agent you do not trust, install pharn-loop with `npm install --global pharn-loop` and start it as `pharn-loop`
+([why](./docs/LIMITS.md#platforms)).
+
 The task is the argument, a file or standard input, read the same way. Its checklist items
 (`- [ ] ...`) are its acceptance criteria, stated in every prompt under the task.
 
@@ -365,7 +369,7 @@ base's copy.
   one the run started with, before they change anything; `clean` then uses the one on your `PATH`, unless
   that is older too ([why](./docs/LIMITS.md#platforms)).
 - The gate's sandbox: on macOS `sandbox-exec`, which macOS ships; on Linux bubblewrap (`bwrap`) 0.8.0
-  or later and unprivileged user namespaces. On Ubuntu 26.04, which GitHub's `ubuntu-latest` runner is,
+  or later, outside the repository, and unprivileged user namespaces. On Ubuntu 26.04, which GitHub's `ubuntu-latest` runner is,
   `sudo apt-get install -y bubblewrap` is enough. On Ubuntu 24.04, load the AppArmor profile Ubuntu has
   for bubblewrap too:
 
