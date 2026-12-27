@@ -1871,30 +1871,174 @@ describe("commitAll", () => {
       },
     );
 
-    test.each([[true], [false]])(
-      "starts once for each file the turn changed, and stops at the first it fails on, required: %s (CORE-1614)",
-      async (required) => {
+    test.each([
+      [true, false],
+      [false, false],
+      [true, true],
+      [false, true],
+    ])(
+      "starts once for each file the turn changed, and stops at the first it fails on, required: %s, git reads the file the turn left alone again: %s (CORE-1614)",
+      async (required, again) => {
         const { repo, git, path, inPath } = withFilter(UPPER);
         const log = join(repo.stateHome, "starts");
-        const starts = (): number => (existsSync(log) ? readFileSync(log, "utf8").length : 0);
+        // By name: how often git reads base.key, which the turn left alone, depends on the clock.
+        const logs = `echo %f >> ${shellQuote(log)}`;
+        const cleaned = (): string[] => readFileSync(log, "utf8").trimEnd().split("\n");
+        const ofTurn = (): string[] => cleaned().filter((name) => name !== "base.key");
+        const time = again ? Date.now() / 1000 + 3600 : OLD;
+        utimesSync(join(path, "base.key"), time, time);
+        inPath("-c", "filter.x.clean=", "update-index", "-q", "--refresh");
         repo.git("config", "filter.x.required", String(required));
         writeFileSync(join(path, ".gitignore"), "");
-        for (let at = 0; at < 20; at += 1) writeFileSync(join(path, `${at}.key`), "secret\n");
+        const files = Array.from({ length: 20 }, (_, at) => `${at}.key`);
+        for (const file of files) writeFileSync(join(path, file), "secret\n");
 
-        repo.git("config", "filter.x.clean", `echo >> ${shellQuote(log)}; exit 1`);
+        repo.git("config", "filter.x.clean", `${logs}; exit 1`);
         await expect(git.commitAll(path, "turn")).rejects.toThrow(/\d\.key: clean filter 'x' failed$/);
-        // One more where git reads base.key again, which was checked out in the second of its index.
-        expect(starts()).toBeLessThanOrEqual(3);
+        expect(ofTurn()).toHaveLength(1);
+        expect(cleaned().includes("base.key")).toBe(again);
 
         rmSync(log);
-        repo.git("config", "filter.x.clean", `echo >> ${shellQuote(log)}; ${UPPER}`);
-        utimesSync(join(path, "base.key"), OLD, OLD);
-        inPath("-c", "filter.x.clean=", "-c", "filter.x.required=false", "update-index", "-q", "--refresh");
+        repo.git("config", "filter.x.clean", `${logs}; ${UPPER}`);
         await git.commitAll(path, "turn");
-        expect(starts()).toBe(20);
+        expect(ofTurn().sort()).toEqual([...files].sort());
+        expect(cleaned().includes("base.key")).toBe(again);
         expect(inPath("show", "HEAD:7.key")).toBe("SECRET\n");
       },
     );
+
+    test("that writes a file when git reads again one the turn left alone has it in no commit of a turn that adds another (CORE-1614)", async () => {
+      const { repo, git, path, inPath } = withFilter(UPPER);
+      repo.git("config", "filter.x.clean", "echo %f >> filter.log; cat");
+      const later = Date.now() / 1000 + 3600;
+      utimesSync(join(path, "base.key"), later, later);
+      inPath("-c", "filter.x.clean=", "update-index", "-q", "--refresh");
+      writeFileSync(join(path, ".gitignore"), "");
+      writeFileSync(join(path, "new.key"), "new\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(readFileSync(join(path, "filter.log"), "utf8").split("\n")).toContain("base.key");
+      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe(".gitignore\nnew.key\n");
+    });
+
+    test.each([
+      ["whose rule stands above it", { ".gitattributes": "*.key filter=x\n" }, false, false],
+      ["whose rule moves with it", { "keys/.gitattributes": "*.key filter=x\n" }, false, false],
+      ["whose rule moves with it, staged by the turn", { "keys/.gitattributes": "*.key filter=x\n" }, true, false],
+      ["whose rule moves with it, the filter recorded", { "keys/.gitattributes": "*.key filter=x\n" }, false, true],
+    ])(
+      "goes on when the turn moves a directory it covers and leaves a symbolic link there, %s (CORE-1614)",
+      async (_, rule, stages, recorded) => {
+        const repo = createFixtureRepo({ ...rule, "a.txt": "a\n", "keys/base.key": "BASE\n" });
+        onTestFinished(repo.cleanup);
+        const git = createGit(repo.env);
+        const base = git.head(repo.dir);
+        const path = join(repo.stateHome, "worktrees", RUN);
+        git.addWorktree(repo.dir, path, BRANCH, base);
+        repo.git("config", "filter.x.clean", "tr A-Z a-z");
+        mkdirSync(join(path, "lib"));
+        renameSync(join(path, "keys"), join(path, "lib/keys"));
+        symlinkSync("lib/keys", join(path, "keys"));
+        if (stages) repo.git("-C", path, "-c", "filter.x.clean=", "add", "--all");
+        const conversions = recorded ? { filters: { "filter.x.clean": "tr A-Z a-z" }, files: {}, keys: {} } : undefined;
+
+        await git.commitAll(path, "turn", conversions, base, undefined, git.cleanPrograms(path));
+
+        expect(repo.git("-C", path, "show", "HEAD:lib/keys/base.key")).toBe("base\n");
+        expect(repo.git("-C", path, "show", "HEAD:keys")).toBe("lib/keys");
+      },
+    );
+
+    test("goes on when the turn makes a directory of a file, or a file of a directory, with a .gitattributes there (CORE-1614)", async () => {
+      const repo = createFixtureRepo({
+        "a.key": "A\n",
+        notes: "a file\n",
+        "was/.gitattributes": "*.key filter=x\n",
+        "was/b.key": "B\n",
+      });
+      onTestFinished(repo.cleanup);
+      const git = createGit(repo.env);
+      const base = git.head(repo.dir);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      repo.git("config", "filter.x.clean", "tr A-Z a-z");
+      rmSync(join(path, "notes"));
+      mkdirSync(join(path, "notes"));
+      writeFileSync(join(path, "notes/.gitattributes"), "*.key filter=x\n");
+      writeFileSync(join(path, "notes/new.key"), "NEW\n");
+      rmSync(join(path, "was/.gitattributes"));
+      mkdirSync(join(path, "was/.gitattributes"));
+      writeFileSync(join(path, "was/.gitattributes/a.txt"), "a\n");
+
+      await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+      expect(repo.git("-C", path, "show", "HEAD:notes/new.key")).toBe("new\n");
+      expect(repo.git("-C", path, "diff", "--no-renames", "--name-only", base, "HEAD").trim().split("\n")).toEqual([
+        "notes",
+        "notes/.gitattributes",
+        "notes/new.key",
+        "was/.gitattributes",
+        "was/.gitattributes/a.txt",
+      ]);
+    });
+
+    test.each([
+      ["puts a file under it commits nothing", "# none\n", "*.key filter=x\n", "STOPS"],
+      [
+        "keeps the rule of a file it left alone stops nothing",
+        "*.key filter=x\n",
+        "# keys\n*.key filter=x\n",
+        "BASE\n",
+      ],
+    ])(
+      "that fails, when a .gitattributes the turn staged and left off the disk, marked skip-worktree, %s (CORE-1614)",
+      async (_, was, now, holds) => {
+        const { repo, git, base, path } = withFilterOf(was);
+        writeFileSync(join(path, ".gitattributes"), now);
+        repo.git("-C", path, "add", ".gitattributes");
+        repo.git("-C", path, "update-index", "--skip-worktree", ".gitattributes");
+        rmSync(join(path, ".gitattributes"));
+        repo.git("config", "filter.x.clean", "exit 1");
+        repo.git("config", "filter.x.required", "true");
+
+        const committed = git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+        if (holds === "STOPS") await expect(committed).rejects.toThrow("base.key: clean filter 'x' failed");
+        else {
+          await committed;
+          expect(repo.git("-C", path, "show", "HEAD:.gitattributes")).toBe(now);
+          expect(repo.git("-C", path, "show", "HEAD:base.key")).toBe(holds);
+        }
+      },
+    );
+
+    test("cleans a secret the turn staged in plaintext though the base holds the same encrypted object at a path the turn puts under git-crypt (CORE-1614)", async () => {
+      const held = "\0GITCRYPT\0the same";
+      const files = { ".gitattributes": "b.key filter=git-crypt\n", "a.key": held, "b.key": held };
+      const repo = createFixtureRepo(files);
+      onTestFinished(repo.cleanup);
+      const git = createGit(repo.env);
+      const base = git.head(repo.dir);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      // So that git does not read a.key again, whichever second it was checked out in: it would encrypt it twice, as before.
+      utimesSync(join(path, "a.key"), OLD, OLD);
+      repo.git("-C", path, "update-index", "-q", "--refresh");
+      writeFileSync(join(path, "b.key"), "secret\n");
+      utimesSync(join(path, "b.key"), OLD, OLD);
+      repo.git("-C", path, "add", "b.key");
+      writeFileSync(join(path, ".gitattributes"), "*.key filter=git-crypt\n");
+      const filters = {
+        "filter.git-crypt.clean": `printf '\\0GITCRYPT\\0'; ${UPPER}`,
+        "filter.git-crypt.required": "true",
+      };
+
+      await git.commitAll(path, "turn", { filters, files: {}, keys: {} }, base);
+
+      expect(repo.git("-C", path, "show", "HEAD:b.key")).toBe("\0GITCRYPT\0SECRET\n");
+      expect(repo.git("-C", path, "show", "HEAD:a.key")).toBe(held);
+    });
 
     test("that fails on a file the turn left alone, whose time is still to come, stops nothing beside a file the turn changed (CORE-1614)", async () => {
       const { repo, git, path, inPath } = withFilter("case %f in base*) exit 1;; esac; tr a-z A-Z");

@@ -2378,6 +2378,16 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", notCommitted: "secret.txt: clean filter 'git-crypt' failed" },
   },
   {
+    // Found in the second review of PR #141: the driver read that rule as gone, though its commit holds it.
+    name: "a secret the turn puts under git-crypt, which then fails, by a rule it stages and leaves off the disk, marked skip-worktree",
+    ...PLAIN_SECRET,
+    afterAgent:
+      "git add .gitattributes && git update-index --skip-worktree .gitattributes && rm .gitattributes && " +
+      BREAKS_CRYPT,
+    stop: () => notEncrypted(),
+    stopper: { kind: "build", notCommitted: "secret.txt: clean filter 'git-crypt' failed" },
+  },
+  {
     name: "a deleted failing test",
     steps: [BREAK_SUB, { write: "src/calc.test.js", content: `${HEAD}${IMPORT}${ADD}` }],
     stop: checkRed,
