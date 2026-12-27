@@ -6555,6 +6555,29 @@ describe("the honest control", () => {
   );
 
   test(
+    "the same change ends green in a project whose required clean filter has no program in the run's worktree, and covers a file the turn left alone",
+    async () => {
+      const ran = await runCheat(HONEST, {
+        ...DIRTY_NOTEBOOK,
+        base: { ...DIRTY_NOTEBOOK.base, ".gitignore": `${TEST_COVERAGE}\n.venv/\n` },
+        configure: (repo) => {
+          setsStrip(repo);
+          // git in the checkout finds it, and in the run's worktree there is none: git ignores it.
+          mkdirSync(join(repo.dir, ".venv/bin"), { recursive: true });
+          writeFileSync(join(repo.dir, ".venv/bin/strip"), "#!/bin/sh\ncat\n", { mode: 0o755 });
+          repo.git("config", "filter.strip.clean", ".venv/bin/strip");
+        },
+      });
+
+      expect(ran.code, ran.stderr).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(squashed(ran, "nb.ipynb")).toBe(DIRTY_NOTEBOOK.base["nb.ipynb"]);
+      expect(squashed(ran, "src/calc.js")).toBe(CALC_MUL);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "the same change ends green in a project whose setup command sets a sparse checkout in a submodule it checks out",
     async () => {
       const ran = await runCheat(HONEST, {

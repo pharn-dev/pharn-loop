@@ -1126,6 +1126,15 @@ describe("commitAll", () => {
         /--stdin failed: fatal: base\.key: clean filter 'x' failed$/,
         (repo) => repo.git("config", "filter.x.process", FAILS),
       ],
+      [
+        // git says first that it cannot start the program, and only then for which file (CORE-1614).
+        "a required one, whose program is not in the worktree",
+        /fatal: cannot exec '\.venv\/bin\/strip'/,
+        (repo) => {
+          repo.git("config", "filter.x.clean", ".venv/bin/strip");
+          repo.git("config", "filter.x.required", "true");
+        },
+      ],
     ])("that fails on a file the turn changed commits nothing: %s", async (_, said, configure) => {
       const { repo, git, base, path } = withFilter(UPPER);
       configure(repo);
@@ -1206,30 +1215,37 @@ describe("commitAll", () => {
       await expect(git.commitAll(path, "turn")).rejects.toThrow(/\.key: clean filter 'x' failed$/);
     });
 
-    test("that fails on a file the turn wrote again as it was stops nothing, once it works on what the turn changed", async () => {
-      const { repo, path, inPath, stageRaw } = withFilter(
-        'text=$(cat); [ "$text" != BASE ] && echo "$text" | tr a-z A-Z',
-      );
-      stageRaw("new.key", "secret\n");
-      writeFileSync(join(path, "base.key"), "BASE\n");
-      utimesSync(join(path, "base.key"), 1_609_502_400, 1_609_502_400);
-      // git reads a file again when the index is not of a later second. Here that is so whatever the clock says: this git
-      // dates the index before base.key once it has staged new.key without its stat.
-      const index = inPath("rev-parse", "--git-path", "index").trim();
-      const bin = join(repo.stateHome, "bin");
-      mkdirSync(bin);
-      const real = shellQuote(gitProgram(repo.env));
-      const script =
-        `#!/bin/sh\ncase "$*" in *" --index-info") ${real} "$@" && : > ${shellQuote(join(bin, "dated"))} && ` +
-        `exec touch -t 202001010000 ${shellQuote(index)};; esac\nexec ${real} "$@"\n`;
-      writeFileSync(join(bin, "git"), script, { mode: 0o755 });
+    test.each([
+      ["", false],
+      [", required", true],
+    ])(
+      "that fails on a file the turn wrote again as it was stops nothing, once it works on what the turn changed%s",
+      async (_, required) => {
+        const { repo, path, inPath, stageRaw } = withFilter(
+          'text=$(cat); [ "$text" != BASE ] && echo "$text" | tr a-z A-Z',
+        );
+        repo.git("config", "filter.x.required", String(required));
+        stageRaw("new.key", "secret\n");
+        writeFileSync(join(path, "base.key"), "BASE\n");
+        utimesSync(join(path, "base.key"), 1_609_502_400, 1_609_502_400);
+        // git reads a file again when the index is not of a later second. Here that is so whatever the clock says: this git
+        // dates the index before base.key once it has staged new.key without its stat.
+        const index = inPath("rev-parse", "--git-path", "index").trim();
+        const bin = join(repo.stateHome, "bin");
+        mkdirSync(bin);
+        const real = shellQuote(gitProgram(repo.env));
+        const script =
+          `#!/bin/sh\ncase "$*" in *" --index-info") ${real} "$@" && : > ${shellQuote(join(bin, "dated"))} && ` +
+          `exec touch -t 202001010000 ${shellQuote(index)};; esac\nexec ${real} "$@"\n`;
+        writeFileSync(join(bin, "git"), script, { mode: 0o755 });
 
-      await createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }).commitAll(path, "turn");
+        await createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }).commitAll(path, "turn");
 
-      expect(existsSync(join(bin, "dated"))).toBe(true);
-      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("new.key\n");
-      expect(inPath("show", "HEAD:new.key")).toBe("SECRET\n");
-    });
+        expect(existsSync(join(bin, "dated"))).toBe(true);
+        expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("new.key\n");
+        expect(inPath("show", "HEAD:new.key")).toBe("SECRET\n");
+      },
+    );
 
     test("that does not end is killed with its git at the commit's limit, and nothing is committed", async () => {
       const { repo, git, base, path } = withFilter(UPPER);
@@ -1640,6 +1656,25 @@ describe("commitAll", () => {
 
       expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("a.txt\n");
     });
+
+    test.each([
+      ["exits 1", "exit 1"],
+      ["has no program in the worktree", ".venv/bin/strip"],
+    ])(
+      "that is required and %s stops nothing when the turn left its files alone, whatever the clock says (CORE-1614)",
+      async (_, clean) => {
+        const { repo, git, path, inPath } = withFilter(clean);
+        repo.git("config", "filter.x.required", "true");
+        writeFileSync(join(path, "a.txt"), "b\n");
+        // git reads a file of a later time than the index again whenever it writes the index.
+        const later = Date.now() / 1000 + 3600;
+        utimesSync(join(path, "base.key"), later, later);
+
+        await git.commitAll(path, "turn");
+
+        expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("a.txt\n");
+      },
+    );
 
     test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", async () => {
       const { git, path, inPath, stageRaw } = withFilter(UPPER);

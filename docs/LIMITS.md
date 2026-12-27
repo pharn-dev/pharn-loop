@@ -1212,9 +1212,9 @@
        ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). So a turn that only runs
        `git add --renormalize` leaves no change. Set up in your global or system configuration, as with
        `--global`, it is refused on such a base (3 below), whichever attributes file names it, your own
-       included, though the commit of a turn would now leave that file alone too. A `required` filter of the
-       repository's own configuration that does not work in the run's worktree can stop the run when the driver
-       commits a turn, though the turn left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
+       included, though the commit of a turn would now leave that file alone too. A filter of the
+       repository's own configuration that does not work in the run's worktree, `required` or not, stops the run only
+       when a turn changes a file it covers ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
        attribute in `.gitattributes`. So is a repository on a file system without symbolic links or
@@ -1896,18 +1896,19 @@
   (item on what a step leaves running, below). So a filter has no terminal
   there: one that asks for a passphrase on it fails. A filter that fails on a file the run changed
   stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the stop names the file: git
-  alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean a changed
-  file again, with its filter required, when the filter is not `required`, and when the agent staged or
-  committed the file itself, whatever its filter. So a file whose filter failed only in the agent's turn is
+  alone goes on unless it is `true`, and commits the file as it is on disk. The driver first has git go on where a
+  filter fails, and then clean each changed file again, with its filter required: under every filter but Git LFS and
+  git-crypt as recorded, and, whatever its filter, a file the agent staged or committed itself
+  ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)). So a file whose filter failed only in the agent's turn is
   delivered converted, and one whose filter works only there stops the run. The agent's own commit still holds
   the file as the agent committed it: on the branch of a run that is not squashed, and under
   `refs/pharn-loop/runs/<id>/iterations` after the squash. Push neither when the file had to be encrypted.
-  Cleaning again makes the commit take about twice as long for changed files behind a filter that is not
-  `required`: on macOS 3.8 s in place of 1.8 s for 300 files with `tr`, and 11.9 s in place of 6.8 s with a
-  Python start for each. A `process` filter that cannot clean, such as one that only smudges, counts as
+  Cleaning again makes the commit take about twice as long for changed files behind such a filter: on macOS
+  3.8 s in place of 1.8 s for 300 files with `tr`, and 11.9 s in place of 6.8 s with a Python start for each. A `process` filter that cannot clean, such as one that only smudges, counts as
   failing. A changed file with a filter that the driver cannot look at, or whose filter has a name that is not
-  UTF-8, stops the run too. A filter that is not `required` and fails only on files the run did not change
-  stops nothing, unless the time of such a file, as the turn left it, is still to come. Not covered: a file
+  UTF-8, stops the run too. A filter that fails only on files the run did not change stops nothing, `required` or not,
+  unless the time of such a file, as the turn left it, is still to come and the turn changed a file that a filter
+  covers. Not covered: a file
   delivered as it is with no filter failing, and one committed inside a submodule (known gaps of the cheat
   set, above). SIGINT
   (Ctrl-C), SIGTERM or SIGHUP to the driver meanwhile is passed on to that git and its filter. git ends at it,
@@ -1917,7 +1918,7 @@
   The whole commit has a limit of 30 minutes, chosen, not measured, and no option changes it: past it, git and
   the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
   killed at its limit of 1800s`. In a large commit that is about 900 changed files behind a filter that takes 1 s
-  for each and is not `required`, since it cleans each one twice, and about 1,800 when it is. A file written in the
+  for each, since it cleans each one twice, and about 1,800 behind Git LFS or git-crypt. A file written in the
   second before the commit was cleaned up to 3 times. The gits of the commit that only list the index or read
   attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
   not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
