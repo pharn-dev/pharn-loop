@@ -313,6 +313,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   files with `tr`, on macOS. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
   staged file it leaves off the disk, and a file it commits inside a submodule
   ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- With `core.splitIndex` and `index.skipHash` both on, which `feature.manyFiles` turns on in part, the driver's commit of a
+  turn no longer deletes every file of the base ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). git loses an
+  index it splits in two files then, and a run could end green on that commit. Where both were set before the run, `run`
+  refused the base and blamed an earlier run. The driver's git now writes its index in one file. Not covered: an index that
+  the agent's own git splits. The turn's commit can then still lack a file the base tracks though git ignores it, or a
+  submodule that is not checked out (`docs/LIMITS.md`).
 - A run no longer delivers a file that a clean filter of the repository's own configuration changed and no turn did, such as
   a notebook with its outputs after `nbstripout --install` ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). The
   driver's commit of a turn cleaned such a file, and a turn that did nothing could end green on that, also when only the

@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -446,6 +446,8 @@
   encrypts with another key. A file whose clean filter fails, which git would commit as it is on disk,
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself,
   or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
+  turn that sets `core.splitIndex` and `index.skipHash` in the repository's configuration, with which git loses its index and the driver's commit deleted
+  every file, stops the run as a change of git's settings ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A
   turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
   ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)), also one that only the setup command installs, or
   whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A `.npmrc` that git ignores,
@@ -750,6 +752,12 @@
     commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
     delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did
     ([CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620)).
+  - **A turn that does nothing but split git's index, where your configuration sets `feature.manyFiles`, on a base that
+    tracks a file git ignores.** git loses that index, so the driver's commit lacks the file (below), and the run ends green
+    on a squash that deletes it. This is a limit: a turn can delete the file by itself, and one that only runs
+    `git rm --cached` on it ends green on the same squash (measured on macOS with git 2.54), so a check of the index
+    would stop one form. The diff shows the deletion
+    ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)).
   - **A coverage report copied from the base, when the base sets `coverage.root` in `.pharn/ci.yml`.**
     pharn-guard puts that directory in front of the report's paths. The check that a report was written for the
     change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
@@ -1920,7 +1928,15 @@
   there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
   ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
-  them. End them yourself. The driver's commits are not signed. git
+  them. End them yourself. With `index.skipHash` on, which `feature.manyFiles` turns on, git loses an index that it splits in
+  two files. The driver's git splits none. The agent's own git does with `core.splitIndex` on too, in your configuration
+  or by a turn's `git config --global`, and when the turn runs `git update-index --split-index`. The driver then adds each
+  file again as a new one, so the turn's commit can differ from the base where the turn changed nothing. It lacks a file the
+  base tracks though git ignores it, and a submodule that is not checked out. A file committed with CRLF before
+  `.gitattributes` set `text=auto` is in it with LF, and with `core.fileMode` false an executable file is no longer
+  executable. The run can end green on that, also after a turn that did nothing (known gap above): the diff shows it. With both
+  on, a gate command that runs `git status` counts as one that changed such an ignored file, which blocks the run at entry
+  ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
   commits or switches branch in the worktree is not detected; one after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
