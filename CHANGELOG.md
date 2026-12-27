@@ -187,8 +187,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): the run did not watch what that file runs, and ended green.
   It now finds the file as the file system does, in another Unicode form too, and the stop is
   `needs-person (gate-command-changed)`. A word of such a script that is a file's name in other letters, such as `license`
-  for `LICENSE`, now names that file as well, on macOS only. Not covered yet: a root `package.json` that git holds as
-  `Package.json` ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)).
+  for `LICENSE` or `version` for `VERSION`, now names that file as well, where the file system does not tell letter case
+  apart: a turn that edits it stops for a person. Not covered yet: a root `package.json` that git holds as
+  `Package.json` ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)), and a file reached through a link to its
+  directory ([CORE-1632](https://linear.app/pharn-dev/issue/CORE-1632)).
+- On macOS an agent turn could add a gate file that the run did not see, by writing its name with a long s for an `s` or a
+  Kelvin sign for a `k`, such as `viteſt.config.ts` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)): macOS
+  opens it as `vitest.config.ts`. The default list, `gateFiles`, the files the setup command reaches and each
+  `package.json` that an install reads now count such a name. The run stops `needs-person (gate-command-changed)`.
 - What a step leaves running is ended wherever it moved to, or stops the run ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A process that an agent turn, a filter
   at the driver's commit of a turn, the setup command, a gate command or a program of git's configuration at the start of
   `run` started in a process group or session of its own outlived the step. It could wait for a gate command to make
@@ -326,6 +332,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   files with `tr`, on macOS. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
   staged file it leaves off the disk, and a file it commits inside a submodule
   ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- With `core.splitIndex` and `index.skipHash` both on, which `feature.manyFiles` turns on in part, the driver's commit of a
+  turn no longer deletes every file of the base ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). git loses an
+  index it splits in two files then, and a run could end green on that commit. Where both were set before the run, `run`
+  refused the base and blamed an earlier run. The driver's git now writes its index in one file. Not covered: an index that
+  the agent's own git splits. The turn's commit can then still lack a file the base tracks though git ignores it, or a
+  submodule that is not checked out (`docs/LIMITS.md`).
 - A run no longer delivers a file that a clean filter of the repository's own configuration changed and no turn did, such as
   a notebook with its outputs after `nbstripout --install` ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). The
   driver's commit of a turn cleaned such a file, and a turn that did nothing could end green on that, also when only the

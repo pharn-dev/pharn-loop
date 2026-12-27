@@ -80,9 +80,9 @@ import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
 /**
  * What every git call here runs with: no hook of the hooks directory runs, no commit is signed (publishing decides that,
- * PL4.2), no background maintenance starts in the user's repository, and no fsmonitor command runs, the one
- * `core.fsmonitor` names in the repository or in one an agent turn left inside the work tree, which git asks about
- * while it stages or reads the status. git's documentation gives `/dev/null` as the hooks path that turns them all off.
+ * PL4.2), no background maintenance starts in the user's repository, the index is one file, and no fsmonitor command
+ * runs, the one `core.fsmonitor` names in the repository or in one an agent turn left inside the work tree, which git asks
+ * about while it stages or reads the status. git's documentation gives `/dev/null` as the hooks path that turns them all off.
  * A hook the configuration names (`hook.<name>.command`, git 2.54 and later) is not in that directory: `hooksOff` turns
  * it off by its name. `-c` reaches the git that a call starts in an embedded repository too.
  */
@@ -107,6 +107,10 @@ const DRIVER_CONFIG = [
   // a commit would hold a file whose filter failed as it is (CORE-1546).
   "-c",
   "core.ignoreStat=false",
+  // git keeps a split index in two files. With `index.skipHash`, which `feature.manyFiles` turns on, it does not find the
+  // second one again: the index lists none of the files, and a commit deletes them (CORE-1618).
+  "-c",
+  "core.splitIndex=false",
 ];
 
 /**
@@ -4016,8 +4020,8 @@ export function createGit(
           const reads = { ...off, GIT_INDEX_FILE: indexOf(index), GIT_ATTR_NOSYSTEM: "1" };
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342). Its line ends are a clone's, as
-          // the worktree's are. The index in one file: it goes to the repository below.
-          const place = [`--git-dir=${repository}`, `--work-tree=${dir}`, "-c", "core.splitIndex=false"];
+          // the worktree's are. The index is one file (DRIVER_CONFIG): it goes to the repository below.
+          const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
           // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none.
           const clone = [...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, "-c", `core.attributesFile=${devNull}`];
           // And no file of a submodule inside it: `submodule.recurse` in its configuration would have git check those out,

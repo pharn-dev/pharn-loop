@@ -12,5 +12,5 @@ export function unicodePath(path: string): string {
  * `s`, `ς` and `σ`. It takes the dotless `ı` for an `i`, which APFS does not.
  */
 export function foldedPath(path: string): string {
-  return path.normalize("NFD").toLowerCase().toUpperCase().toLowerCase().normalize("NFC");
+  return path.normalize("NFD").toLowerCase().toUpperCase().normalize("NFC");
 }

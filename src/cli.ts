@@ -749,10 +749,11 @@ async function runFrom(
   const gateFiles = values["gate-file"] ?? [];
   // The setup command runs again before each round, on the turn's commit (CORE-1266): the scripts it runs and the files
   // of the base it reaches are compared as a gate command's are (CORE-1360).
-  // A name finds a file, and a program, in any letter case where the file system that holds it does not tell case apart.
-  const folds = foldsLetterCase(path);
-  const programsFold = foldsLetterCase(dirname(process.execPath));
-  const reachOf = (reads: Git, copy: string, hidden: readonly string[] = []) => {
+  // A name finds a file, and a program, in any letter case where the file system that holds it does not tell case apart. The
+  // worktree's is asked again once the worktree is there: before, no name may tell. A shell is in /bin, npm beside node.
+  const guessed = foldsLetterCase(path);
+  const programsFold = ["/bin", dirname(process.execPath)].some(foldsLetterCase);
+  const reachOf = (reads: Git, copy: string, hidden: readonly string[] = [], folds = guessed) => {
     if (setup === null) return { files: [], commands: [], unread: [] };
     const held = setupBaseOf(reads, root, base, copy, hidden, folds);
     return { ...setupReach(setup, manifest, held, programsFold), unread: held.unread() };
@@ -874,12 +875,14 @@ async function runFrom(
               `meanwhile, or a program hid it from run; ${startsPrograms(commonDir)}`,
           );
         }
+        const folds = foldsLetterCase(path);
+        if (folds !== guessed) ({ files: named, commands } = reachOf(later, copy, reached.unread, folds));
         if (reached.unread.length > 0) {
-          const now = reachOf(later, copy);
+          const now = reachOf(later, copy, [], folds);
           named = [...new Set([...named, ...now.files])].sort();
           commands = [...new Set([...commands, ...now.commands])];
-          watch = watchOf();
         }
+        watch = watchOf();
         const twice = repeats();
         if (twice !== null) throw new Error(twice);
       });

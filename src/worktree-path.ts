@@ -207,9 +207,11 @@ export function foldsLetterCase(path: string): boolean {
         if (other === name) continue;
         if (names.includes(other)) return false;
         const found = entry(join(dir, other));
-        const own = entry(join(dir, name));
+        // No name of its own, as listed above: the other finds this one. Its inode is not asked: a file put in its place
+        // meanwhile has another.
+        if (found) return true;
         // Gone since it was listed: it says nothing.
-        if (own !== null) return found === own;
+        if (entry(join(dir, name))) return false;
       }
       if (dirname(dir) === dir) break;
     }
@@ -224,8 +226,7 @@ function inOtherCase(name: string): string {
   return name.replace(/[A-Za-z]/gu, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
 }
 
-/** The device and inode of the entry at `path`, a symbolic link's own, or null when there is none. */
-function entry(path: string): string | null {
-  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  return stat === undefined ? null : `${stat.dev}:${stat.ino}`;
+/** True when there is an entry at `path`, a symbolic link that leads nowhere included. */
+function entry(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 }

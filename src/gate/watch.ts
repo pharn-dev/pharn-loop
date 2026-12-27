@@ -43,8 +43,8 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   (setupReach: one its text, a script it runs or a package manager's settings name, then one such a file names, and
 //   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
 //   inside each checked-out submodule, in its own work tree against the commit the base records for it. A name the setup
-//   command gives finds a file as the file system does, in another letter case too where that one folds it, and the file
-//   is compared under the base's own name: git's `icase` folds ASCII letters alone (CORE-1600).
+//   command gives finds a file as the file system does, in another letter case too where that one folds it (CORE-1600). The
+//   patterns are matched here and not by git, whose `icase` folds ASCII letters alone (gateFileMatcher).
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
 //   node_modules among them, is not read.
@@ -152,11 +152,8 @@ const INSTALL_LIFECYCLE: ReadonlySet<string> = new Set(
   ["install", "prepublish", "prepare"].flatMap((name) => [`pre${name}`, name, `post${name}`]),
 );
 
-/**
- * The pathspec of every package.json in the repository, at any depth, the root's included. Case is ignored: on a
- * case-insensitive file system an install reads `Package.json` as `package.json`.
- */
-const MANIFESTS = ":(top,glob,icase)**/package.json";
+/** The pathspec of every path of the repository, wherever git runs in it. */
+const ALL_PATHS = ":(top)";
 
 /**
  * The programs an install links into node_modules/.bin from the package.json of a workspace package or of a dependency
@@ -258,13 +255,28 @@ export function watchedScripts(
 }
 
 /**
- * The pathspecs that match `patterns`: one with no `/` matches the file name at any depth, one with `/` is relative to
- * the repository root, wherever git runs. `*` matches within a name, and case is ignored, as on a case-insensitive file
- * system.
+ * Whether one of `patterns` matches a path from the run's root, a submodule's file by its path from there too: one with no
+ * `/` matches the file name at any depth, one with `/` the whole path, and one with `/` and no `*` all below a directory of
+ * that name too. `*` matches within a name. Names compare on every system as where letter case is not told apart
+ * (foldedPath). Not by a pathspec: git's `icase` folds ASCII letters alone, and APFS opens `vite\u017ft.config.ts`, written
+ * with a long s, as vitest.config.ts (CORE-1630).
  */
-export function gateFilePathspecs(patterns: readonly string[]): string[] {
-  return patterns.map((pattern) => `:(top,glob,icase)${pattern.includes("/") ? "" : "**/"}${pattern}`);
+export function gateFileMatcher(patterns: readonly string[]): (path: string) => boolean {
+  const asked = patterns.map((pattern) => ({ parts: foldedPath(pattern).split("/"), globs: pattern.includes("*") }));
+  return (path) => {
+    const names = foldedPath(path).split("/");
+    return asked.some(({ parts, globs }) => {
+      const held = parts.length === 1 ? names.slice(-1) : globs ? names : names.slice(0, parts.length);
+      return (
+        held.length === parts.length &&
+        held.every((name, at) => parts[at] === name || (globs && globMatches(parts[at] ?? "", name)))
+      );
+    });
+  };
 }
+
+/** True for the path of a package.json, at any depth: an install finds one by that name as a gate file is found. */
+const isManifest = gateFileMatcher(["package.json"]);
 
 /**
  * The watched scripts and keys a package.json text writes twice, named as manifestChanges names them: a script when the
@@ -364,7 +376,7 @@ export function ignoredGateFiles(
 ): Record<string, string> {
   // No prototype, so a file named `__proto__` is kept like any other.
   const files: Record<string, string> = Object.create(null);
-  for (const path of git.ignoredPaths(root, gateFilePathspecs(watch.files)).sort()) {
+  for (const path of git.ignoredPaths(root, [ALL_PATHS]).filter(gateFileMatcher(watch.files)).sort()) {
     // The file system gets the path's bytes, and a link's target is read as its bytes.
     const full = pathBytes(join(root, path));
     const stat = lstatSync(full, { throwIfNoEntry: false });
@@ -391,28 +403,6 @@ export function ignoredChanges(before: Record<string, string>, after: Record<str
 }
 
 /**
- * The pathspecs, relative to the root of a submodule at `prefix` (its path from the repository root), of the gate file
- * `patterns`: one with no `/` matches the file name at any depth there too; one with `/` only when its first parts
- * match the parts of `prefix`, which it then drops, case ignored.
- */
-export function submodulePathspecs(patterns: readonly string[], prefix: string): string[] {
-  const dirs = prefix.toLowerCase().split("/");
-  const specs: string[] = [];
-  for (const pattern of patterns) {
-    if (!pattern.includes("/")) {
-      specs.push(`:(top,glob,icase)**/${pattern}`);
-      continue;
-    }
-    const parts = pattern.split("/");
-    if (parts.length <= dirs.length) continue;
-    if (dirs.every((dir, index) => globMatches((parts[index] ?? "").toLowerCase(), dir))) {
-      specs.push(`:(top,glob,icase)${parts.slice(dirs.length).join("/")}`);
-    }
-  }
-  return specs;
-}
-
-/**
  * The driver's `gateChanges` port: what differs between the base and the tree the work tree holds after a step: the
  * root package.json's watched scripts and keys, the gate files, the gate files inside each checked-out submodule
  * against the commit the base records for it (all of them when the base records none), and, when the run holds them,
@@ -421,6 +411,12 @@ export function submodulePathspecs(patterns: readonly string[], prefix: string):
 export function createGateChangesPort(
   git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths" | "gitlinks" | "holdTrees" | "tree" | "treeId">,
 ): Ports["gateChanges"] {
+  /** The gate files among `changed`, paths of the repository whose path from the run's root is `prefix`, each as its line. */
+  const gateFiles = (changed: readonly string[], isGateFile: (path: string) => boolean, prefix = ""): string[] =>
+    changed
+      .map((path) => `${prefix}${path}`)
+      .filter(isGateFile)
+      .map((path) => `file ${JSON.stringify(path)}`);
   /**
    * The gate files that changed inside the submodules checked out in the repository at `dir`, whose tree is `tree` as
    * `tree` gives it, from those `base` records (none when it is null), each named by its path from the run's root,
@@ -431,7 +427,7 @@ export function createGateChangesPort(
     prefix: string,
     base: string | null,
     tree: string,
-    files: readonly string[],
+    isGateFile: (path: string) => boolean,
     scripts: readonly string[],
     conversions: Conversions,
     objects?: string,
@@ -456,35 +452,34 @@ export function createGateChangesPort(
       if (from !== null && git.treeId(subdir, from) === held && nested === undefined) continue;
       // Its trees are read from the copy too, which its repository's are put in first (CORE-1383).
       git.holdTrees(subdir, objects, from === null ? [held] : [from, held]);
-      const specs = submodulePathspecs(files, full);
-      const changed = git.changedPaths(subdir, from, held, specs, objects);
-      changes.push(...changed.map((file) => `file ${JSON.stringify(`${full}/${file}`)}`));
+      const changed = git.changedPaths(subdir, from, held, [ALL_PATHS], objects);
+      changes.push(...gateFiles(changed, isGateFile, `${full}/`));
       // A submodule's package.json, its own root's included, is one an install of the superproject can run.
-      changes.push(...installScripts(subdir, from, held, scripts, `${full}/`, objects));
-      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts, conversions, objects));
+      changes.push(...installScripts(subdir, from, held, changed, scripts, `${full}/`, objects));
+      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, isGateFile, scripts, conversions, objects));
     }
     return changes;
   };
   /**
-   * The install scripts of `scripts` that changed in a package.json of the repository at `dir` between `base` (none
-   * when it is null) and `id`, then the programs it links (linkedPrograms), each named by its path from the run's root, through `prefix`: an
-   * install runs a workspace package's and a `file:` dependency's own scripts, and links its programs into
-   * node_modules/.bin. The run's root package.json is compared on its own. Only a package.json that changed is read, a
-   * name that differs from `package.json` in case alone included.
+   * The install scripts of `scripts` that changed in a package.json among `changed`, the paths that differ in the
+   * repository at `dir` between `base` (none when it is null) and `id`, then the programs it links (linkedPrograms), each
+   * named by its path from the run's root, through `prefix`: an install runs a workspace package's and a `file:`
+   * dependency's own scripts, and links its programs into node_modules/.bin. The run's root package.json is compared on its
+   * own.
    */
   function installScripts(
     dir: string,
     base: string | null,
     id: string,
+    changed: readonly string[],
     scripts: readonly string[],
     prefix: string,
     objects?: string,
   ): string[] {
     const lifecycle = scripts.filter((name) => INSTALL_LIFECYCLE.has(name));
     if (lifecycle.length === 0) return [];
-    return git
-      .changedPaths(dir, base, id, [MANIFESTS], objects)
-      .filter((path) => `${prefix}${path}` !== "package.json")
+    return changed
+      .filter((path) => isManifest(path) && `${prefix}${path}` !== "package.json")
       .flatMap((path) => {
         const before = base === null ? null : git.showFile(dir, base, path, objects);
         const after = git.showFile(dir, id, path, objects);
@@ -499,6 +494,8 @@ export function createGateChangesPort(
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
+    const isGateFile = gateFileMatcher(watch.files);
+    const changed = git.changedPaths(root, base, id, [ALL_PATHS], objects);
     return [
       ...manifestChanges(
         git.showFile(root, base, "package.json", objects),
@@ -506,11 +503,9 @@ export function createGateChangesPort(
         watch.scripts,
         watch.keys,
       ),
-      ...installScripts(root, base, id, watch.scripts, "", objects),
-      ...git
-        .changedPaths(root, base, id, gateFilePathspecs(watch.files), objects)
-        .map((path) => `file ${JSON.stringify(path)}`),
-      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions, objects),
+      ...installScripts(root, base, id, changed, watch.scripts, "", objects),
+      ...gateFiles(changed, isGateFile),
+      ...inSubmodules(root, "", base, tree, isGateFile, watch.scripts, conversions, objects),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
   };
@@ -622,7 +617,9 @@ export function setupBaseOf(
     const name = nameIn(files, path);
     if (name !== undefined) return { of: files, at: name, name };
     const key = keyOf(path);
-    const link = links.find((candidate) => key.startsWith(candidate.key));
+    const link =
+      links.find((candidate) => path.startsWith(`${candidate.path}/`)) ??
+      links.find((candidate) => key.startsWith(candidate.key));
     if (link === undefined) return undefined;
     const of = submodule(link);
     const asked = path.split("/").slice(link.path.split("/").length).join("/");
@@ -638,7 +635,7 @@ export function setupBaseOf(
       return holder.of?.texts([holder.at]).get(holder.at);
     },
     nameOf: (path) => holderOf(path)?.name ?? path,
-    manifests: [...files.paths].filter((path) => posix.basename(path).toLowerCase() === "package.json"),
+    manifests: [...files.paths].filter(isManifest),
     unread: () => [...inSubmodules].filter(([, held]) => held === null).map(([path]) => path),
     ahead: (paths, largest) => {
       read = new Map();
@@ -843,7 +840,7 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
       for (const path of base.manifests) {
         if (path === "package.json") continue;
         const scripts = scriptsOf(base.read(path) ?? null) ?? {};
-        const dir = posix.dirname(path);
+        const dir = directoryOf(path);
         for (const name of INSTALL_LIFECYCLE) {
           const text = Object.hasOwn(scripts, name) ? scripts[name] : undefined;
           if (typeof text === "string") queue.push({ text, dir, cwd: dir });
@@ -874,7 +871,7 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
             if (text.includes("\0")) continue;
             followed.add(path);
             commands.push(...scriptCommandsOf(text, programsFold));
-            queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path), cwd: "" });
+            queue.push({ text, dir: directoryOf(path), cwd: "" });
           }
         }
       }
@@ -894,6 +891,9 @@ function wordPath(word: string): string | null {
   if (/[\\*?[\]{}]/u.test(path)) return null;
   return path;
 }
+
+/** The directory of the file at `path`, "" for the root. */
+const directoryOf = (path: string): string => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
 
 /** An empty, `.` or `..` part of a path. */
 const UNPLAIN_PART = /(?:^|\/)\.{0,2}(?:\/|$)/u;

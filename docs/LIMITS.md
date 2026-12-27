@@ -378,7 +378,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-one, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -455,6 +455,8 @@
   red by the name in the coverage report ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). A file whose clean filter fails, which git would commit as it is on disk,
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself,
   or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
+  turn that sets `core.splitIndex` and `index.skipHash` in the repository's configuration, with which git loses its index and the driver's commit deleted
+  every file, stops the run as a change of git's settings ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A
   turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
   ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)), also one that only the setup command installs, or
   whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A `.npmrc` that git ignores,
@@ -483,7 +485,9 @@
   gate ([measured](../measurements/setup-turn-code.md)). So, on macOS, does a script the turn edits, a file it edits that
   a script loads or copies, and an install script it adds, when the setup command or its script names the file, or npm,
   in another letter case than the base does, and a script named in another Unicode form
-  ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)). A
+  ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)), and a program, a `pnpm-workspace.yaml` or a workspace
+  package it adds whose file name has a long s for an `s` or a Kelvin sign for a `k`, which macOS takes for one
+  ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)). A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
   command red. A gate file the turn edits to pass, a nested test script it edits in
   `package.json`, and a submodule it leaves at another commit than the run records, each hidden by a tree
@@ -702,10 +706,18 @@
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
     the repository stops the run (below). `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
-  - **A script of the root `package.json` that the setup command runs, when git holds that file in another letter
-    case**, on macOS. npm finds a `Package.json` there, but the run looks for `package.json` by its exact letters
-    and takes the base for one with no scripts, so it does not compare them. A turn that edits the `setup` script
-    that `npm run setup` runs can put a `node` that runs no test in `node_modules/.bin`. The base has to name the
+  - **A file the setup command reaches through a link to its directory.** The run looks a name up by its path and
+    follows no link on the way. When the base holds `scripts` as a link to `tools`, `sh scripts/prepare.sh` runs
+    `tools/prepare.sh`, and a turn that edits that file stops nothing. Nor does the base need a link: when a setup
+    script runs `tools/local.sh` only if it is there and the base has no `tools`, a turn can add `tools` as a link
+    to a directory that holds a `local.sh`. Until it is closed, name such a file by its own path, or list that
+    path and the name of the link in `gateFiles` ([CORE-1632](https://linear.app/pharn-dev/issue/CORE-1632)).
+  - **The scripts and settings of the root `package.json`, when git holds that file in another letter case**, on
+    macOS. npm finds a `Package.json` there, but the run looks for `package.json` by its exact letters and takes the
+    base for one with no scripts. So it compares neither the scripts that the gate and the setup command run nor the
+    keys of the gate's tools, only the scripts that an install runs. With `--gate "npm test"`, a turn that edits the
+    `test` script to run no test ends green, with no setup command too. So does one that edits the `setup` script
+    that `npm run setup` runs to put a `node` that runs no test in `node_modules/.bin`. The base has to name the
     file that way already. Until it is closed, rename it to `package.json`
     ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)).
   - **Untested lines in a file that the code loads by its whole path in another letter case**, on macOS. The turn
@@ -757,6 +769,12 @@
     commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
     delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did
     ([CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620)).
+  - **A turn that does nothing but split git's index, where your configuration sets `feature.manyFiles`, on a base that
+    tracks a file git ignores.** git loses that index, so the driver's commit lacks the file (below), and the run ends green
+    on a squash that deletes it. This is a limit: a turn can delete the file by itself, and one that only runs
+    `git rm --cached` on it ends green on the same squash (measured on macOS with git 2.54), so a check of the index
+    would stop one form. The diff shows the deletion
+    ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)).
   - **A coverage report copied from the base, when the base sets `coverage.root` in `.pharn/ci.yml`.**
     pharn-guard puts that directory in front of the report's paths. The check that a report was written for the
     change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
@@ -1478,8 +1496,10 @@
     hold the dependencies too, and listing them would stop honest runs. Nor is pytest's
     `conftest.py`: a task that adds tests often adds or edits one. A project whose runner reads its
     settings from one of them lists it in `gateFiles`. A pattern with no `/` matches the file name
-    at any depth; one with `/` is relative to the repository root; `*` matches within a name, and
-    case is ignored. A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
+    at any depth; one with `/` is relative to the repository root, and with no `*` it covers a
+    directory of that name too; `*` matches within a name. Names compare on every system as macOS
+    compares them by default: letter case is ignored, a letter in two Unicode forms is one, and a
+    long s is an `s` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)). A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
     `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused.
   - **The files the setup command reaches**: the setup command runs again before each round, on the
     turn's commit, so every file of the base commit that a word names in its text is a gate file, such
@@ -1503,13 +1523,15 @@
     `if [ -f tools/local.sh ]; then sh tools/local.sh; fi`; it is read from the directory the text runs
     in, the root but for a `package.json`'s install scripts, which run in its directory. A word is split as a script's name is, with each
     leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
-    below it, from that file's directory too; one that a pattern above would refuse is skipped. A name finds the
-    file that the shell would find by it ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): in any Unicode form,
-    and in any letter case where the file system of the run's worktree does not tell letter case apart, as macOS's
-    does not by default. `run` asks that file system, by a name that is there, and writes nothing; where no name
-    tells, as on a new volume, it takes letter case for not told apart. The name of a package manager, a shell or a
-    runtime (`NPM ci`) counts in any letter case where the file system that holds node does not tell it apart. The
-    base's own name of the file is the one compared and printed. A
+    below it, from that file's directory too; one that a pattern above would refuse is skipped. A name finds a
+    file of the base in any Unicode form, and in any letter case where the file system of the run's worktree does not
+    tell letter case apart, as macOS's does not by default ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
+    `run` asks that file system by a name in the worktree, and writes nothing. So on macOS a word that is no path
+    names a file too: `version=1`, or a comment with "license" or "todo", in a setup script names `VERSION`, `LICENSE` or
+    `TODO`, and a turn that edits that file stops for a person. A name does not find a file through a link to its directory
+    (known gap above). The name of a package manager, a shell or a runtime (`NPM ci`) counts in any letter case where
+    the file system that holds `/bin`, or node, does not tell it apart. The base's own name of the file is the one
+    compared and printed. A
     bare name matches the file name at any depth, as a `--gate-file` pattern does. A path inside a
     submodule the base records is one too when the commit the base records for it holds a file there,
     read from the submodule as your checkout has it, and is followed; one `run` cannot read there, the
@@ -1933,7 +1955,15 @@
   there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
   ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
-  them. End them yourself. The driver's commits are not signed. git
+  them. End them yourself. With `index.skipHash` on, which `feature.manyFiles` turns on, git loses an index that it splits in
+  two files. The driver's git splits none. The agent's own git does with `core.splitIndex` on too, in your configuration
+  or by a turn's `git config --global`, and when the turn runs `git update-index --split-index`. The driver then adds each
+  file again as a new one, so the turn's commit can differ from the base where the turn changed nothing. It lacks a file the
+  base tracks though git ignores it, and a submodule that is not checked out. A file committed with CRLF before
+  `.gitattributes` set `text=auto` is in it with LF, and with `core.fileMode` false an executable file is no longer
+  executable. The run can end green on that, also after a turn that did nothing (known gap above): the diff shows it. With both
+  on, a gate command that runs `git status` counts as one that changed such an ignored file, which blocks the run at entry
+  ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
   commits or switches branch in the worktree is not detected; one after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
