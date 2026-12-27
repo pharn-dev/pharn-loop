@@ -246,11 +246,9 @@ export function createCheckPort(
           coverageStale: true,
           noChange: false,
           fixes: stale.map(({ path, lines, as }) =>
-            fixLine(
-              as === undefined
-                ? { kind: "add-test", target: `${path}:${rangesOf(lines)}`, hint: STALE_HINT }
-                : { kind: "add-test", target: path, hint: misnamedHint(path, as) },
-            ),
+            as === undefined
+              ? fixLine({ kind: "add-test", target: `${path}:${rangesOf(lines)}`, hint: STALE_HINT })
+              : misnamedFix(path, as),
           ),
           needsPerson: null,
           warnings: [],
@@ -498,7 +496,8 @@ const MAX_HINT_CHARS = 200;
 
 /**
  * The longest line a fix object is handed on as, in bytes: half of what a fix prompt holds, so the first one always fits.
- * Only a path can make a line longer, a target or the name in misnamedHint: pharn-guard's hints have a limit of their own.
+ * Only a path can make a line longer, a target or the name in misnamedHint, and is left out then: pharn-guard's hints have
+ * a limit of their own.
  */
 const MAX_FIX_BYTES = 2048;
 
@@ -605,10 +604,25 @@ function calledName(path: string, as: string): string {
 
 /** The hint of the fix for a file of the commit that the coverage report names `as`. */
 export function misnamedHint(path: string, as: string): string {
+  return hintNaming(calledName(path, as));
+}
+
+/** The hint of misnamedHint, with `called` for the name the coverage report gives the file. */
+function hintNaming(called: string): string {
   return (
-    `The coverage report names this file ${calledName(path, as)}, and git does not. Load it by git's name, the only one a ` +
+    `The coverage report names this file ${called}, and git does not. Load it by git's name, the only one a ` +
     "case-sensitive file system finds. To rename it, or a directory git holds in two letter cases, use git mv."
   );
+}
+
+/**
+ * The fix for the file of the commit at `path` that the coverage report names `as`, as one line. A name that makes the line
+ * longer than `MAX_FIX_BYTES` goes before git's path does: the fix is to load the file by that path.
+ */
+function misnamedFix(path: string, as: string): string {
+  const fix = { kind: "add-test", target: path, hint: misnamedHint(path, as) };
+  if (Buffer.byteLength(JSON.stringify(fix)) <= MAX_FIX_BYTES) return fixLine(fix);
+  return fixLine({ ...fix, hint: hintNaming("by a name too long to show here") });
 }
 
 /** The most files a check names that the coverage report names otherwise; past it, one more entry counts the rest. */

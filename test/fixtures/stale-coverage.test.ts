@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
 import { createCheckPort, misnamedHint, STALE_HINT } from "../../src/gate/pharn-guard.js";
 import { MAX_LCOV_BYTES, staleCoverage } from "../../src/gate/stale-coverage.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
@@ -972,6 +973,48 @@ describe("the check port", () => {
     expect(why).not.toContain("f20.js");
     expect(result.fixes).toHaveLength(22);
   });
+
+  // Four directories, since a path on macOS has at most 1024 bytes. Each name the report gives is over what one fix may take
+  // of a prompt, and the second over all a prompt holds: the prompt then showed no fix at all.
+  test.each([
+    [
+      "with git's path",
+      `src/${`${"\u00e9".repeat(70)}/`.repeat(4)}impl.js`,
+      (path: string) => path.normalize("NFD"),
+      true,
+    ],
+    [
+      "without git's path, itself too long",
+      `src/${`${"\u0001".repeat(180)}/`.repeat(4)}impl.js`,
+      (path: string) => path.replace("impl", "Impl"),
+      false,
+    ],
+  ])(
+    "after a round a fix keeps what to do when the report's name is too long to show, %s",
+    async (_, path, named, kept) => {
+      const fake = fakePharnGuard();
+      onTestFinished(fake.cleanup);
+      const { repo, base } = changed({ [path]: AREA });
+      alsoFoundAs(repo, path, named(path));
+      writeFileSync(join(repo.dir, "lcov.info"), record(named(path), [4, 8]));
+      const baseCoverage = join(scratchDir(), "base-coverage");
+      writeFileSync(baseCoverage, BASE_LCOV);
+
+      const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+        request(repo, base, false, baseCoverage),
+      );
+
+      expect(result.fixes).toHaveLength(1);
+      expect(Buffer.byteLength(`${result.fixes[0]}\n`)).toBeLessThanOrEqual(RED_FIXES_BYTES / 2);
+      expect(JSON.parse(result.fixes[0] ?? "")).toEqual({
+        kind: "add-test",
+        ...(kept ? { target: path } : {}),
+        hint:
+          "The coverage report names this file by a name too long to show here, and git does not. Load it by git's name, the " +
+          "only one a case-sensitive file system finds. To rename it, or a directory git holds in two letter cases, use git mv.",
+      });
+    },
+  );
 
   test("after a round, when git cannot tell, does not start pharn-guard, says why on the output, and does not judge", async () => {
     const fake = fakePharnGuard();
