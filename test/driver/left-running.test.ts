@@ -23,7 +23,7 @@ import {
   WRITES_COVERAGE,
   WRITES_FEATURE,
 } from "../support/driver-harness.js";
-import { letEndSoon } from "../support/let-end.js";
+import { endsSoon, letEndSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 
 test("a check that leaves a process which is not told from a person's stops the run before it makes the commit to deliver", async () => {
@@ -97,6 +97,10 @@ test("a setup command that leaves a process stops the run at entry, and status s
   );
 }, 60_000);
 
+/** A sandbox on macOS in which `lsof` lists what is in the same one alone, and `ps` does not start. */
+const SHOWS_ITSELF =
+  "(version 1)(allow default)(deny process-info*)(allow process-info* (target same-sandbox))(allow process-info-listpids)";
+
 test("a turn that leaves a process names it in the stop and in status, and a resume goes on from that turn once it has ended", async () => {
   const waits = letEndSoon();
   const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never" }\n' });
@@ -139,6 +143,38 @@ test("a turn that leaves a process names it in the stop and in status, and a res
   // The turn did not run again.
   expect(state.steps.map(({ kind }) => kind)).toEqual(["entry", "check", "build", "gate", "check"]);
 }, 120_000);
+
+test.runIf(process.platform === "darwin").each([
+  ["outside it", []],
+  ["in another with the same profile", ["/usr/bin/sandbox-exec", "-p", SHOWS_ITSELF]],
+])(
+  "a resume inside a sandbox that shows what is in it alone does not go on from a turn that left a process %s",
+  async (_, under) => {
+    const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never", "gateSandbox": false }\n' });
+    onTestFinished(repo.cleanup);
+    const file = join(dirname(repo.dir), "left");
+    const pid = (): number => Number(readFileSync(file, "utf8"));
+    onTestFinished(() => {
+      if (existsSync(file) && isAlive(pid())) process.kill(pid(), "SIGKILL");
+    });
+    const argv = ["run", "Make the feature", "--agent-command", leavesOne(file), "--gate", WRITES_COVERAGE];
+    const ran = await runBinary(argv, repo, endsSoon(repo.env), ":", under);
+    expect(ran.code, ran.stderr).toBe(EXIT_STOPPED);
+    const id = printedRunId(ran.stdout);
+    const stopped = readRunState(repo, id);
+    expect(stopped.stop).toMatchObject({ cause: "agent-failed", goesOn: "gate" });
+
+    const refused = await runBinary(["resume", id], repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", SHOWS_ITSELF]);
+    expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(refused.stderr).toContain(
+      `cannot resume run ${id}: it cannot tell whether its step build (iteration 1) left`,
+    );
+    expect(refused.stderr).toContain("Go on outside it: ");
+    expect(isAlive(pid())).toBe(true);
+    expect(readRunState(repo, id)).toEqual(stopped);
+  },
+  120_000,
+);
 
 test("a turn that changes a hook too stops for that and is not committed, with the process named, and a resume refuses a hook changed since the turn", async () => {
   const waits = letEndSoon();

@@ -12,6 +12,7 @@ import type { RunState } from "../../src/driver/state.js";
 import {
   BIN,
   driverRepo,
+  fixtureRunsDir,
   printedRunId,
   readRunState,
   runBinary,
@@ -248,13 +249,47 @@ test("a program that asks on the terminal while git fetches gets an answer there
 /** Another sandbox on macOS that hides the processes of the machine from `ps` and `lsof`. */
 const HIDES = "(version 1)(allow default)(deny process-info*)(allow process-info* (target same-sandbox))";
 
+/** What the refusal says to end such a profile with. */
+const LETS_IT = "(allow process-info* (target same-sandbox)) (allow process-info-listpids)";
+
 test.runIf(process.platform === "darwin")(
-  "run does not start inside a sandbox that hides the processes, and says what lets it",
+  "run does not start inside a sandbox that hides the processes, with gateSandbox off, says what lets it, makes nothing, and sends no signal",
   async () => {
     const repo = smudging(":", { gateSandbox: false });
-    const ran = await runBinary(ARGV, repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", HIDES]);
+    const jobs = jobsBeside(repo);
+    repo.git("config", "filter.x.smudge", `cat; ${startsJob(jobs.left)}`);
+    const theirs = startsJob(jobs.theirs);
+    const ran = await runBinary(ARGV, repo, repo.env, theirs, ["/usr/bin/sandbox-exec", "-p", HIDES]);
     expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
-    expect(ran.stderr).toContain("(allow process-info-listpids)");
+    expect(ran.stderr).toContain(`in one whose profile ends with ${LETS_IT}`);
+    // No git ran, so none left a process.
+    expect(jobs.alive()).toEqual({ left: [], theirs: [true] });
+    expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+    expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+  },
+);
+
+test.runIf(process.platform === "darwin").each([
+  [
+    "hides each process from every other",
+    "(version 1)(allow default)(deny process-info*)(allow process-info* (target self))",
+    LETS_IT,
+  ],
+  [
+    "hides all but those of the driver's process group",
+    "(version 1)(allow default)(deny process-info* (target others))",
+    LETS_IT,
+  ],
+  ["makes no process nicer", "(version 1)(allow default)(deny system-sched)", "(allow system-sched)"],
+])(
+  "run does not start inside a sandbox that %s, and starts once its profile ends as it says",
+  async (_, profile, ends) => {
+    const repo = smudging(":", { gateSandbox: false });
+    const ran = await runBinary(ARGV, repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", profile]);
+    expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(ran.stderr).toContain(`in one whose profile ends with ${ends}`);
+    const again = await runBinary(ARGV, repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", `${profile}${ends}`]);
+    expect(again.code, again.stderr).toBe(EXIT_OK);
   },
 );
 
@@ -281,12 +316,12 @@ test.runIf(process.platform === "darwin")(
 );
 
 test.runIf(process.platform === "darwin")(
-  "run starts inside such a sandbox whose profile lets it list the ids of the processes, and ends what git left there",
+  "run starts inside a sandbox that hides the processes but those in it, with gateSandbox off, and ends what git left there",
   async () => {
     const repo = smudging(":", { gateSandbox: false });
     const jobs = jobsBeside(repo);
     repo.git("config", "filter.x.smudge", `cat; ${startsJob(jobs.left)}`);
-    const profile = `${HIDES}(allow process-info-listpids)`;
+    const profile = `${HIDES}${LETS_IT}`;
     const ran = await runBinary(ARGV, repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", profile]);
     expect(ran.code, ran.stderr).toBe(EXIT_OK);
     expect(ran.stderr).toContain("ended what git left running: ");

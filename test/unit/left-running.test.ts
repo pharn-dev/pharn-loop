@@ -18,6 +18,7 @@ import {
   showsStill,
   told,
   unmarkedAt,
+  unseen,
 } from "../../src/left-running.js";
 import { hasEnded } from "../../src/process-table.js";
 
@@ -399,5 +400,13 @@ test("unmarkedAt says why no run starts where the processes are hidden, or at th
   expect(unmarkedAt(0, false)).toBeNull();
   expect(unmarkedAt(19, false)).toBeNull();
   expect(unmarkedAt(20, false)).toContain("it runs at nice 20, and no process can be nicer");
-  for (const own of [0, 20]) expect(unmarkedAt(own, true)).toContain("(allow process-info-listpids)");
+  const rules = "(allow process-info* (target same-sandbox)) (allow process-info-listpids)";
+  for (const own of [0, 20]) expect(unmarkedAt(own, true)).toContain(rules);
+});
+
+test("unseen names the step, and says to go on outside the sandbox", () => {
+  const { why, processes } = unseen("its step build (iteration 1)");
+  expect(why).toContain("it cannot tell whether its step build (iteration 1) left something running: ");
+  expect(why).toContain("Go on outside it: ");
+  expect(processes).toEqual([]);
 });
