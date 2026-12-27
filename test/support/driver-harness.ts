@@ -32,6 +32,7 @@ import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/ga
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
 import { leftSince, stepMark } from "../../src/left-running.js";
+import { type LeftSettings, leftSettings } from "../../src/left-settings.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import { sealsDir } from "../../src/run-seal.js";
 import { isTestFile } from "../../src/test-files.js";
@@ -179,6 +180,12 @@ export function fixtureStore(repo: FixtureRepo): Store {
   return createStore(commonDir, sealsDir(repo.home, commonDir));
 }
 
+/** What the runs of the fixture repository keep of its hooks and git settings for the next one, beside their seals. */
+export function fixtureLeft(repo: FixtureRepo, say?: (text: string) => void): LeftSettings {
+  const commonDir = join(repo.dir, ".git");
+  return leftSettings(sealsDir(repo.home, commonDir), commonDir, repo.env, say);
+}
+
 /**
  * Writes `state` as the run's state, through the store, which seals it: a state a test plants as the driver would have
  * left it. A test that plants a state pharn-loop did not write writes the file itself.
@@ -256,6 +263,9 @@ export function fixturePorts(
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: async ({ root, of, keep, before, leaves }) =>
       settingChanges(before, await gitSettings(root, env, { of, keep, before }), leaves),
+    settingsLeft: fixtureLeft(repo, (text) => {
+      collected += text;
+    }),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),

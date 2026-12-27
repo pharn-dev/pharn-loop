@@ -30,17 +30,32 @@ export const endsSoon = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
 /** What the steps of `otherDriver` have: a nice value on macOS, a limit on file locks on Linux. */
 const OTHERS = process.platform === "linux" ? 2 ** 40 + 5 : 19;
 
-/** A shell command after which its shell, and what that starts, has it too. */
-export const TAKES_ANOTHERS_MARK =
+/** A shell command after which its shell, and what that starts, has `mark`. */
+export const takesMark = (mark: number): string =>
   process.platform === "linux"
-    ? `ulimit -w ${OTHERS} 2> /dev/null || ulimit -x ${OTHERS}`
-    : `renice ${OTHERS} -p $$ > /dev/null`;
+    ? `ulimit -w ${mark} 2> /dev/null || ulimit -x ${mark}`
+    : `renice ${mark} -p $$ > /dev/null`;
+
+/**
+ * The same with the mark that `otherDriver` shows. Only for the test file that plays that one: while it runs, every driver of
+ * the machine takes a process with this mark for the other's, and does not name it.
+ */
+export const TAKES_ANOTHERS_MARK = takesMark(OTHERS);
 
 /** A shell command that gives it to the process whose id the shell word `pid` holds. */
 export const givesAnothersMark = (pid: string, mark: number | string = OTHERS): string =>
   process.platform === "linux"
     ? `prlimit --pid ${pid} --locks=${mark}:${mark}`
     : `renice ${mark} -p ${pid} > /dev/null`;
+
+/**
+ * A shell command of a step that leaves `sleep 60` in a session of its own, without what shows whose it is, and writes its
+ * id to `file`. It does nothing once that is there.
+ */
+export const leavesOne = (file: string): string =>
+  `[ -e ${file} ] || (ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec 3<&-; ` +
+  `perl -e 'use POSIX; exit if fork; setsid; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "60"' ${file} > /dev/null 2>&1; ` +
+  `until [ -s ${file} ]; do sleep 0.02; done)`;
 
 /** Plays another driver that runs meanwhile: the process it keeps with the mark of its steps, by its id. */
 export function otherDriver(): number | undefined {

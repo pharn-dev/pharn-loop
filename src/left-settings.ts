@@ -1,0 +1,172 @@
+import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { isRunId } from "./driver/run-id.js";
+import { makeDirDurably, readRegularFile, replaceFile } from "./driver/run-store.js";
+import { checkSettings, type GitSetting } from "./driver/state.js";
+import { gitSettings, type SettingChange, settingChanges } from "./gate/git-settings.js";
+import { worktreeEnv } from "./git.js";
+import { sealsDir } from "./run-seal.js";
+
+// What a run found of the hooks and git settings that every worktree of the repository shares, kept for the next `run`
+// (CORE-1608).
+//
+// Why: a run records them just before its first agent turn, so what an earlier run's turn left there would count as the
+// person's. A run writes them here before that turn. The next `run` names what is not as this run found it, and refuses
+// until a person undoes it or takes it as theirs (`pharn-loop git-settings accept`). It is held against what was there before
+// the turn, not against what the run left: a hook that a turn wrote can change itself once the person's own git starts it.
+//
+// When it goes: once nothing of the run runs and a whole comparison finds nothing, or once a person took what they were
+// shown. Nothing else removes it: not a step that was not compared, nor a list of what the run changed. A turn can hide one
+// change behind another, as a hook in a directory that nobody may list, so such a list would not be whole.
+//
+// Where: `<run id>.git-settings.json` beside the run's seal (run-seal.ts), outside the repository, where an agent's sandbox
+// does not let a command write. It is no part of the run's state: `clean` leaves it.
+//
+// What it cannot stop: code that runs as the user in no sandbox can remove or rewrite the file, as it can the seal. The driver
+// writes it again from memory before each step and at the run's end, so that helps only one that ends the driver too.
+
+/** The version of the file's form, and of what `gitSettings` gives: its names, and what each hash is of. */
+export const KEPT_VERSION = 1;
+
+/** What a file of this kind has after the run's id. A run's seal has no such name, and the run store lists none of these. */
+const END = ".git-settings.json";
+
+interface Kept {
+  version: typeof KEPT_VERSION;
+  run: string;
+  /** True once the run ended and nothing of it could still change them. False while it goes on, and when it was killed. */
+  ended: boolean;
+  /** What was there before the run's first agent turn. */
+  before: Record<string, GitSetting>;
+}
+
+export interface LeftSettings {
+  /**
+   * Keeps for run `id` what is there now, or what it kept already, when it goes on. Called again, it writes the same
+   * again: a turn can have removed or rewritten the file. Rejects when it cannot.
+   */
+  open: (id: string) => Promise<void>;
+  /**
+   * Ends what `open` kept: removes it when nothing differs. `mayStillRun` says whether something of the run may still run,
+   * and so change them later: it then stays. Never rejects.
+   */
+  close: (id: string, mayStillRun: boolean) => Promise<void>;
+  /** The runs that kept something, oldest first. Throws when nothing can say so. */
+  runs: () => string[];
+  /** What run `id` kept, or null when it kept nothing. Throws when that cannot be read. */
+  found: (id: string) => { ended: boolean; before: Record<string, GitSetting> } | null;
+  /**
+   * What is there now and is not as `before` holds it. Rejects when git cannot read the repository and, with `whole`, when
+   * nobody may read or list something there: it would be named, and what it holds would not.
+   */
+  changes: (before: Record<string, GitSetting>, whole?: boolean) => Promise<SettingChange[]>;
+  /**
+   * All that is there now, each in a line for people, for a person whose run's file cannot be read. Rejects as `changes`
+   * with `whole`.
+   */
+  all: () => Promise<string[]>;
+  /** Removes what run `id` kept, whatever is in its place. */
+  drop: (id: string) => void;
+}
+
+/**
+ * Where runs of the repository whose git common directory is `commonDir` keep them, under `home`: beside the seals. The path
+ * is as it is on the disk: one that differs in case only is the same directory where the file system says so.
+ */
+export function keptDir(home: string, commonDir: string): string {
+  return sealsDir(home, realpathSync.native(commonDir));
+}
+
+/**
+ * What runs of the repository whose git common directory is `commonDir` keep in `dir` (keptDir). The hooks and settings are
+ * those a git reads there with `env`. `say` is told why the next run will be refused though the run changed nothing.
+ */
+export function leftSettings(
+  dir: string,
+  commonDir: string,
+  env: NodeJS.ProcessEnv,
+  say: (text: string) => void = () => {},
+): LeftSettings {
+  const pathOf = (id: string): string => {
+    if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
+    return join(dir, `${id}${END}`);
+  };
+  const read = (before: Record<string, GitSetting> = {}, whole = false): Promise<Record<string, GitSetting>> =>
+    gitSettings(commonDir, worktreeEnv(env), { shared: true, before, record: whole });
+  const changes = async (before: Record<string, GitSetting>, whole = false): Promise<SettingChange[]> =>
+    settingChanges(before, await read(before, whole));
+  /** What this process opened. */
+  const opened = new Map<string, Kept>();
+  const write = (kept: Kept): void => {
+    makeDirDurably(dir);
+    // A turn can have put a directory in its place, over which nothing is renamed.
+    if (lstatSync(pathOf(kept.run), { throwIfNoEntry: false })?.isDirectory()) drop(kept.run);
+    replaceFile(pathOf(kept.run), `${JSON.stringify(kept)}\n`, true);
+  };
+  const found = (id: string): Kept | null => {
+    let bytes: Buffer;
+    try {
+      bytes = readRegularFile(pathOf(id));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    try {
+      const { version, run, ended, before } = JSON.parse(bytes.toString("utf8"));
+      if (version !== KEPT_VERSION || run !== id || typeof ended !== "boolean") throw new Error("another form");
+      checkSettings(before, "before");
+      return { version, run, ended, before };
+    } catch {
+      throw new Error(`${pathOf(id)} is not one this pharn-loop writes`);
+    }
+  };
+  const drop = (id: string): void => rmSync(pathOf(id), { force: true, recursive: true });
+
+  return {
+    open: async (id) => {
+      const before = (opened.get(id) ?? found(id))?.before ?? (await read());
+      const kept: Kept = { version: KEPT_VERSION, run: id, ended: false, before };
+      write(kept);
+      opened.set(id, kept);
+    },
+    close: async (id, mayStillRun) => {
+      try {
+        const kept = opened.get(id);
+        if (kept === undefined) throw new Error("this run kept none");
+        // Written first: it stays when the comparison fails.
+        write({ ...kept, ended: !mayStillRun });
+        if (!mayStillRun && (await changes(kept.before)).length === 0) drop(id);
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        say(
+          `pharn-loop: cannot tell whether the git settings are as this run found them, and the next run asks: ${why}\n`,
+        );
+      }
+    },
+    runs: () => {
+      let names: string[];
+      try {
+        names = readdirSync(dir);
+      } catch (error) {
+        // Where a file stands in the way no run starts: it cannot make the seals' directory, and says so. Any other failure
+        // is not taken for none: a turn could have made the directory one that nobody lists.
+        const { code } = error as NodeJS.ErrnoException;
+        if (code === "ENOENT" || code === "ENOTDIR") return [];
+        throw error;
+      }
+      return names
+        .filter((name) => name.endsWith(END))
+        .map((name) => name.slice(0, -END.length))
+        .filter(isRunId)
+        .sort();
+    },
+    found,
+    changes,
+    all: async () =>
+      Object.entries(await read({}, true))
+        // A sample hook, or another worktree: none of them starts anything.
+        .filter(([, { passes }]) => passes !== "added or removed")
+        .map(([name, { shows }]) => `${name}: ${shows}`),
+    drop,
+  };
+}

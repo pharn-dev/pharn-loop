@@ -317,9 +317,12 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     );
     // Nothing runs after it, but the next run would start beside what it left, and take it for a person's.
     const left = await leftBy(state, inFlight, ports);
+    // Not `stepMark`: no step runs any more, and the next `run` looks by the one that driver gave for what the turn left.
+    const { driverPid, driverStart } = self;
     state = {
       ...state,
-      ...self,
+      driverPid,
+      driverStart,
       inFlight: null,
       phase: "stopped",
       steps: [...state.steps, record],
@@ -515,8 +518,8 @@ export async function settingsRefusal(
     if (changes.length > named.length) named.push(`${changes.length - named.length} more`);
     return (
       `the repository's hooks or git settings changed since the run recorded them: ${named.join("; ")}. They decide what ` +
-      "git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which takes " +
-      `them as they are; pharn-loop clean ${state.id} removes this one`
+      "git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which asks " +
+      `first about what a turn changed; pharn-loop clean ${state.id} removes this one`
     );
   } catch (error) {
     return `the repository's git settings cannot be read: ${message(error).trim()}`;
@@ -627,11 +630,15 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
   /** The commit the look read, once the last check passed: what the run delivers. */
   let seen: string | null = null;
   let othersFiles = setAside;
+  /** Whether something of the last step may still run, and so change a hook or a git setting once the run has stopped. */
+  let mayStillRun = false;
   const redFiles: RedFiles = {
     outputTail: (seq, maxBytes) => ports.store.outputTail(initial.id, seq, maxBytes),
     fixes: (seq, maxBytes) => ports.store.fixes(initial.id, seq, maxBytes),
   };
   while (state.stop === null) {
+    // Before each step: the one before it can have removed what is kept, and a driver killed in this one leaves it.
+    if (state.gitSettings !== null) await ports.settingsLeft.open(state.id);
     const step = currentStep(state);
     // Before the run's first agent turn, what the work tree holds that git ignores is recorded: from then on a gate file
     // the run adds and git ignores is a change too, though no commit or tree holds it. So are the submodules that then
@@ -658,6 +665,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
               replacedBeforeTurns: replaced,
               ...submodules,
             };
+      if (state.stop === null) await ports.settingsLeft.open(state.id);
       ports.store.write(state);
       if (state.stop !== null) break;
     }
@@ -1041,6 +1049,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const look =
       beside.stop?.stop === "green" && workTree !== null ? await deliverable(ports, state, step, workTree) : null;
     if (look !== null && "commit" in look) seen = look.commit;
+    mayStillRun = left !== null;
     // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
     const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
     const ended = look !== null && "stop" in look ? stopRun(state, "git-error", look.stop, look.why) : beside;
@@ -1057,6 +1066,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // otherwise leave a mark newer than that file, and the next resume would remove it.
     if (!othersFiles) ports.markIdle({ root: state.root });
   }
+  // Compared there once more, whatever the steps said: one that did not start by its exit code was compared with nothing.
+  if (state.gitSettings !== null) await ports.settingsLeft.close(state.id, mayStillRun);
   const done = state.stop?.stop === "green" ? squashTo(seen, state, ports) : state;
   if (!othersFiles) ports.markIdle({ root: state.root });
   return done;
