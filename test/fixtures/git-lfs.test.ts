@@ -275,6 +275,43 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(() => run.round()).toThrow(/data\.bin/);
   });
 
+  // git asks no git-lfs about such a file and writes the pointer itself, which is the blob the commit holds.
+  test.each([["-filter"], ["!filter"], ["filter=other"]])(
+    "`%s` in the git directory of a submodule the run moved, which takes a file out of Git LFS, stops the round (CORE-1602)",
+    async (attribute) => {
+      const { run, inLib } = await movedLib();
+      const info = join(inLib("rev-parse", "--absolute-git-dir").trim(), "info");
+      mkdirSync(info, { recursive: true });
+      writeFileSync(join(info, "attributes"), `*.bin ${attribute}\n`);
+      expect(() => run.round()).toThrow('git wrote "lib/data.bin" otherwise than the commit holds it');
+    },
+  );
+
+  // git-lfs takes more for a pointer than the v1 spec writes, and writes the content for it in a clone.
+  test.each<[string, (pointer: string) => string]>([
+    ["no line feed at its end", (pointer) => pointer.trimEnd()],
+    ["carriage returns", (pointer) => pointer.replaceAll("\n", "\r\n")],
+    ["the first name of the spec", (pointer) => pointer.replace("git-lfs.github.com", "hawser.github.com")],
+  ])("so it does for a pointer with %s (CORE-1602)", async (_, written) => {
+    const { run, inLib } = await movedLib();
+    const pointer = written(inLib("cat-file", "blob", "HEAD:data.bin"));
+    const info = join(inLib("rev-parse", "--absolute-git-dir").trim(), "info");
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, "attributes"), "*.bin -filter\n");
+    run.write("lib/data.bin", pointer);
+    inLib("add", "--all");
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "pointer");
+    await run.commit();
+    expect(inLib("cat-file", "blob", "HEAD:data.bin")).toBe(pointer);
+    expect(() => run.round()).toThrow('git wrote "lib/data.bin" otherwise than the commit holds it');
+  });
+
+  test("attr.tree a turn sets in a submodule it moves, to a tree with no Git LFS, stops the round (CORE-1602)", async () => {
+    const { run, inLib } = await movedLib();
+    inLib("config", "attr.tree", "HEAD~1");
+    expect(() => run.round()).toThrow('git wrote "lib/data.bin" otherwise than the commit holds it');
+  });
+
   // The honest run this stops, and the way out docs/LIMITS.md gives.
   test("a submodule the run moved, whose objects a setup command left out by its own lfs.fetchexclude, stops the round until its .lfsconfig says so (CORE-1602)", async () => {
     const { run, inLib } = await movedLib();

@@ -204,7 +204,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)): git-lfs left the pointer in place of the content there, for
   the gate alone, and the run ended green. In the repository's configuration these settings stop the run already
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)), in git's global one they are a known gap, and in a
-  `.lfsconfig` the commit holds they count as before, since a clone reads them too.
+  `.lfsconfig` the commit holds they count as before. An attribute in the submodule's own git directory that takes such a
+  file out of Git LFS, which left the pointer too, stops the run `terminal (git-error)`.
 - A program in the `node_modules/.bin` of the checkout, or of a directory above it, which `npx` puts first on the
   `PATH`, no longer stands in for another one of a run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)),
   except where a gate command runs `npm run` ([limits](./docs/LIMITS.md#the-driver-today)). A

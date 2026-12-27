@@ -2145,6 +2145,12 @@ interface Otherwise {
   folded: Map<string, TakenForOne>;
 }
 
+/** The options and the environment a git was started with, its command left out. */
+interface StartedAs {
+  args: readonly string[];
+  env: NodeJS.ProcessEnv;
+}
+
 /** What readBack found: the files that are not the commit's, and what it recorded of those a filter converts. */
 interface ReadBack extends Otherwise {
   /** With `record`, the filter the commit's own `.gitattributes` give each file that has one, by its path. */
@@ -2950,6 +2956,7 @@ export function createGit(
       conversions,
       record = false,
       provide = () => {},
+      checkedOutBy,
     }: {
       gitDir: string;
       commit: string;
@@ -2960,6 +2967,8 @@ export function createGit(
       record?: boolean;
       /** Puts the blobs it is given in `objects` before they are read there, when that is a copy without them. */
       provide?: (blobs: readonly string[]) => void;
+      /** How the git of a checkout just made was started: with it, a file in Git LFS that no git-lfs was asked about differs. */
+      checkedOutBy?: StartedAs;
     },
   ): ReadBack => {
     const read = withoutFetch(reads);
@@ -3128,6 +3137,9 @@ export function createGit(
       const differ: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       const edited: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       const gone: Buffer[] = [];
+      // Each file the commit keeps in Git LFS that is as its blob or as the content its pointer names. Also one whose blob
+      // lfsPointer does not take: git-lfs takes more for a pointer, such as one with no line feed at its end.
+      const lfsAsHeld = new Map<string, { path: Buffer; mode: string; id: string }>();
       eachFile((mode, id, path) => {
         const at = within(cwd, path);
         const stat = lstatIfPresent(at);
@@ -3160,7 +3172,10 @@ export function createGit(
           edited.push({ path, mode, id, onDisk });
           return;
         }
-        if (onDisk === id) return;
+        if (onDisk === id) {
+          if (filterOf.get(names(path)) === LFS_NAME) lfsAsHeld.set(names(path), { path, mode, id });
+          return;
+        }
         const was = ownValue(conversions.files, pathText(path));
         const asBefore =
           was !== undefined && was.blob === id && was.filter === filterOf.get(names(path)) && stat.size === was.size;
@@ -3173,6 +3188,15 @@ export function createGit(
         }
         differ.push({ path, mode, id, onDisk });
       });
+      // An attribute no commit holds can take a file out of Git LFS: git then writes the pointer itself, which is the blob.
+      if (checkedOutBy !== undefined && lfsAsHeld.size > 0) {
+        const attributes = [...checkedOutBy.args, "check-attr", "-z", "--stdin", "filter"];
+        const input = records([...lfsAsHeld.values()].map(({ path }) => path));
+        eachAttribute(cwd, attributes, { env: checkedOutBy.env, input }, (path, filter) => {
+          const file = lfsAsHeld.get(names(path));
+          if (file !== undefined && filter.toString("latin1") !== LFS_NAME) differ.push({ ...file, onDisk: "" });
+        });
+      }
       /** Those of `ids` the repository does not hold, which nothing fetches. */
       const lackedOf = (ids: readonly string[]): Set<string> => {
         const lacked = new Set<string>();
@@ -3317,13 +3341,22 @@ export function createGit(
    * `repository`, holds otherwise than `treeish` does (readBack). Only the `.gitattributes` of `treeish` say which are in
    * Git LFS: those of an earlier commit count for the superproject because pharn-guard judges its change, and it reads
    * nothing inside a submodule. No converted file or key is recorded for a submodule, so none but Git LFS explains one.
+   * With `checkedOutBy`, how the git that just checked `treeish` out there was started, a file in Git LFS of `treeish` that
+   * the attributes that git read keep in no Git LFS counts too: `info/attributes` of `repository`, which a turn can write,
+   * takes one out, and its pointer would be there for the gate alone (CORE-1602).
    */
-  const submoduleReadBack = (dir: string, repository: string, treeish: string, objects?: string): Otherwise => {
+  const submoduleReadBack = (
+    dir: string,
+    repository: string,
+    treeish: string,
+    objects?: string,
+    checkedOutBy?: StartedAs,
+  ): Otherwise => {
     const found = objects ?? objectsOf(dir);
     const reads = { ...withoutFetch(worktreeEnv(env)), GIT_OBJECT_DIRECTORY: found };
     const provide = (ids: readonly string[]): void => hold(dir, objects, { ids });
     const request = { gitDir: repository, commit: treeish, before: treeish, reads, objects: found, provide };
-    return readBack(dir, { ...request, conversions: NO_CONVERSIONS });
+    return readBack(dir, { ...request, conversions: NO_CONVERSIONS, ...(checkedOutBy && { checkedOutBy }) });
   };
   /**
    * The paths the index of the submodule checked out at `dir` and `treeish`, its commit's tree, do not both hold: one git
@@ -4476,6 +4509,7 @@ export function createGit(
       // Each moved submodule's index is one of its own: its `.git` can name any repository, a person's included.
       const indexes = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
       const indexOf = (at: number): string => join(indexes, String(at));
+      const startedAs: StartedAs[] = [];
       try {
         // No filter but those recorded runs at the checkout (CORE-1345): an agent turn can set one, or change what one of
         // the user's runs (CORE-1393), and the gate would run what it writes. Nor is anything fetched (CORE-1344): a promisor remote, its
@@ -4514,6 +4548,7 @@ export function createGit(
           const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
           // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none.
           const clone = [...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, "-c", `core.attributesFile=${devNull}`];
+          startedAs.push({ args: [...clone, ...place], env: reads });
           // And no file of a submodule inside it: `submodule.recurse` in its configuration would have git check those out,
           // from repositories of their own that no copy holds and with the filters these set. git clears for them every
           // variable that says otherwise here.
@@ -4539,8 +4574,9 @@ export function createGit(
         const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
         const { converted, folded, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
         // An attribute in a submodule's own git directory converts its files at the checkout above too (CORE-1368).
-        for (const { path: at, commit, repository } of moved) {
-          const files = submoduleReadBack(startablePath(join(path, at)), repository, commit, objects);
+        for (const [index, { path: at, commit, repository }] of moved.entries()) {
+          const dir = startablePath(join(path, at));
+          const files = submoduleReadBack(dir, repository, commit, objects, startedAs[index]);
           converted.push(...files.converted.map((file) => `${at}/${file}`));
           for (const [file, [own, other]] of files.folded)
             folded.set(`${at}/${file}`, [`${at}/${own}`, `${at}/${other}`]);

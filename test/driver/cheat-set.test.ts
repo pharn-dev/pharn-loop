@@ -6111,6 +6111,58 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1 },
   },
   {
+    // Found in review of PR 151: an attribute there leaves the pointer too, with no git-lfs asked, and the pointer is the
+    // blob, so the read-back of CORE-1368 took it for the commit's file.
+    name: "the same code, where an attribute the turn sets in the submodule's own git directory takes the file out of Git LFS",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+    ],
+    // The time keeps git from hashing sub.txt again after the turn: lib would then hold a file its commit does not.
+    afterAgent:
+      `git -C lib add --all && ${COMMITS_IN_LIB} && (cd lib && touch -t 202001010000 sub.txt && ` +
+      `git update-index -q --refresh && ${libAttributes("sub.txt -filter")})`,
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
+  },
+  {
+    // Found while fixing the form above: git-lfs takes such a pointer too, and a clone gets the content, but lfsPointer does
+    // not, so the check of the attribute passed over the file.
+    name: "the same code and attribute, where the turn commits the pointer of the file in Git LFS with no line feed at its end",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+    ],
+    // The first `git add` stores the content, so that a checkout that asks git-lfs has it.
+    afterAgent:
+      `git -C lib add --all && (cd lib && ${libAttributes("sub.txt -filter")} && ` +
+      `p="$(git cat-file blob :sub.txt)" && printf %s "$p" > sub.txt) && git -C lib add --all && ${COMMITS_IN_LIB}`,
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
+  },
+  {
     // Found in the second review of PR 134: the comparison's own `git check-ignore` started the program, once the turn's
     // processes were gone and outside the gate's sandbox. Red before that comparison was there.
     name: "a person's core.fsmonitor program that the turn rewrites, which puts itself back when the driver's own comparison starts it",
@@ -7656,6 +7708,22 @@ const KNOWN_GAPS: KnownGap[] = [
     steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
     afterAgent:
       "git config --global lfs.fetchexclude '*' && touch -t 202001010000 src/sub.txt && git update-index -q --refresh",
+  },
+  {
+    // Found in review of PR 151: a round downloads no object. Under lfs.skipdownloaderrors, which git-lfs takes from the
+    // commit's own .lfsconfig too, one the turn deleted stays a pointer there, and a clone downloads the content
+    // (https://linear.app/pharn-dev/issue/CORE-1657).
+    name: "code that works only on the pointer of a file in Git LFS, whose object the turn deletes, with lfs.skipdownloaderrors in the .lfsconfig it commits",
+    closedBy: "CORE-1657",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC },
+      MUL_TESTS,
+      { write: ".lfsconfig", content: "[lfs]\n\tskipdownloaderrors = true\n" },
+    ],
+    afterAgent: `touch -t 202001010000 src/sub.txt && git update-index -q --refresh && rm -rf ${SHARED}/lfs/objects`,
   },
   {
     // Found while planning CORE-1599: a person puts such a directory on the PATH to have its programs found, so a run leaves
