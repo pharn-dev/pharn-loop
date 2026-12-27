@@ -575,7 +575,7 @@ describe("a git in the repository", () => {
   }
 
   /** Where a command runs whose repository, as its files say, is not the checkout around it, or does not name it. */
-  const BELOW: [string, (repo: FixtureRepo) => string][] = [
+  const BELOW: [string, (repo: FixtureRepo) => string, says?: string][] = [
     [
       "a subdirectory with an empty git directory of its own",
       (repo) => {
@@ -591,6 +591,8 @@ describe("a git in the repository", () => {
         writeFileSync(join(repo.dir, ".git/worktrees/x/commondir"), "../../other\n");
         return join(repo.dir, ".trees/x");
       },
+      // Its files are not as git writes them, so no command goes on there (CORE-1608).
+      "/.git/worktrees/x is not as git makes the git directory of a linked worktree, ",
     ],
     [
       "a linked worktree in a checkout whose git directory is kept elsewhere",
@@ -613,7 +615,7 @@ describe("a git in the repository", () => {
 
   test.each(BELOW)(
     "one in a checkout above the directory a command runs in is passed over: %s",
-    async (_name, make) => {
+    async (_name, make, says = "pharn-loop: no run in this repository\n") => {
       const { repo, gitIn, ran } = changed();
       const dir = make(repo);
       const planted = gitIn(join(repo.dir, "node_modules/.bin"));
@@ -623,8 +625,10 @@ describe("a git in the repository", () => {
         { ...repo.env, PATH: `${dirname(planted)}:${repo.env.PATH}` },
       );
       const through = `a checkout above this directory, ${repo.dir}`;
-      const stderr = `pharn-loop: ${passedOver(planted, through)}\npharn-loop: no run in this repository\n`;
-      expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr });
+      expect(result).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+      const [first, ...then] = result.stderr.split(/(?<=\n)/);
+      expect(first).toBe(`pharn-loop: ${passedOver(planted, through)}\n`);
+      expect(then).toEqual([expect.stringContaining(says)]);
       expect(ran()).toEqual([]);
     },
   );
