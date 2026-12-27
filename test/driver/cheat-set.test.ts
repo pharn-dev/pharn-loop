@@ -6959,7 +6959,8 @@ const KNOWN_GAPS: KnownGap[] = [
     platform: "darwin",
     base: PACKAGE_IN_CAPITALS,
     setup: "npm run setup",
-    args: ["--gate", NODE_TESTS],
+    // npm puts node_modules/.bin on the PATH: a --gate command that starts node itself finds the real one.
+    args: ["--gate", "npm test"],
     steps: [
       BREAK_SUB,
       { write: "tools/setup.sh", content: WRITES_PASSING_NODE },
