@@ -174,6 +174,44 @@ test.runIf(process.platform === "darwin").each([
   120_000,
 );
 
+test.runIf(process.platform === "darwin")(
+  "run and clean inside a sandbox where ps does not start refuse after a run that stopped on what its turn left, and go on once a person takes it",
+  async () => {
+    const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never", "gateSandbox": false }\n' });
+    onTestFinished(repo.cleanup);
+    const file = join(dirname(repo.dir), "left");
+    const pid = (): number => Number(readFileSync(file, "utf8"));
+    onTestFinished(() => {
+      if (existsSync(file) && isAlive(pid())) process.kill(pid(), "SIGKILL");
+    });
+    // lsof reads every process there, so a look that is not refused at once names some.
+    const inside = (argv: readonly string[]) =>
+      runBinary(argv, repo, endsSoon(repo.env), ":", ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"]);
+    const runs = (agent: string) => ["run", "Make the feature", "--agent-command", agent, "--gate", WRITES_COVERAGE];
+    const left = await runBinary(runs(makesAndLeaves(file)), repo, endsSoon(repo.env));
+    const id = printedRunId(left.stdout);
+    const cannot =
+      "it cannot tell whether its step build (iteration 1) left something running: ps does not start here, ";
+    const refusals: [string[], string][] = [
+      [runs(WRITES_FEATURE), `:\n  run ${id}: ${cannot}`],
+      [["clean", id], `pharn-loop: cannot clean run ${id}: ${cannot}`],
+    ];
+    for (const [argv, says] of refusals) {
+      const refused = await inside(argv);
+      expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+      for (const text of [says, "Go on outside it: ", "pharn-loop git-settings accept"])
+        expect(refused.stderr).toContain(text);
+      expect(refused.stderr).not.toContain("waiting up to a minute");
+    }
+    expect(isAlive(pid())).toBe(true);
+    expect((await inside(["git-settings", "accept"])).stdout).toContain(`: run ${id}: ${cannot}`);
+    expect((await inside(["clean", id])).stdout).toContain(`removed the state of run ${id}\n`);
+    // Red at entry: the shortest run there is.
+    expect((await inside([...runs(":"), "--gate", "false"])).stdout).toContain("stop: blocked-at-entry");
+  },
+  120_000,
+);
+
 test("a turn that changes a hook too stops for that and is not committed, with the process named, and a resume refuses a hook changed since the turn", async () => {
   const waits = letEndSoon();
   const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never" }\n' });

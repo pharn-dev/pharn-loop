@@ -243,7 +243,7 @@ function isRed(step: StepRecord): boolean {
 function redLine(state: RunState, step: StepRecord): string {
   if (step.coverageMissing) return `- the coverage report ${JSON.stringify(state.coverage)} was not written`;
   if (step.coverageStale) {
-    return `- the coverage report ${JSON.stringify(state.coverage)} has no record of lines the run added, so the check did not run`;
+    return `- the coverage report ${JSON.stringify(state.coverage)} has no record of lines the run added, or names a file otherwise than the commit does, so the check did not run`;
   }
   const command =
     step.kind === "check-tests"

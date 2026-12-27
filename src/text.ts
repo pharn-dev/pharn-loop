@@ -27,6 +27,12 @@ export function holdsControlCharacter(text: string): boolean {
   return false;
 }
 
+/** `text` as JSON, each character that is not printable ASCII as its escape: two names that look the same are told apart. */
+export function shownInAscii(text: string): string {
+  const asEscape = (unit: string): string => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  return JSON.stringify(text).replace(/[^\x20-\x7e]/g, asEscape);
+}
+
 /**
  * `text` as a JSON string, its control characters escaped. JSON.stringify escapes only C0 controls, so DEL and C1
  * controls are escaped after it.

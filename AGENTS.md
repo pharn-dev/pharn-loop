@@ -100,8 +100,8 @@ and reads `status`.
   git does not ignore before each gate command and
   names those it wrote and the directories it moved away and back; `git-settings.ts` records the hooks and the git
   settings that no commit holds, says which settings are harmless and why, and what changed since; `stale-coverage.ts` says whether a
-  round's coverage report was written for the run's change, against the base round's report, before
-  pharn-guard starts; `hidden-text.ts` names the changed files whose text git did not show pharn-guard,
+  round's coverage report was written for the run's change, against the base round's report, and names files as the
+  commit does, before pharn-guard starts; `hidden-text.ts` names the changed files whose text git did not show pharn-guard,
   when it passes; `git-dir.ts` makes the git directory pharn-guard and both of these read the run
   through, so nothing an agent turn wrote to the repository's shapes what they read; `git-read.ts` is
   how the two read git; `shown.ts` says, before a run's branch moves to its squash, whether git in the person's

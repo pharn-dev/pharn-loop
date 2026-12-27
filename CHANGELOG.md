@@ -148,7 +148,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)): start it outside that sandbox, or end its profile with
   `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. And on macOS `resume` refuses in
   every sandbox where `ps` does not start, when a step was cut off or the run stopped on what a turn left running: that can
-  run outside the sandbox and be hidden there. Resume the run outside it.
+  run outside the sandbox and be hidden there. Resume the run outside it. After such a run the next `run`, and `clean` of that
+  one, refuse there too, until you call one outside it or `pharn-loop git-settings accept` takes what it left as yours.
 - A project whose lcov report is larger than 64 MB can no longer be run
   ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops `terminal (check-error)`, before any agent
   turn when the base's own report is that large, and names the size. Such a report was read before when the memory was
@@ -188,6 +189,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   leaves running ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). A process that an agent turn, or a program
   of git's configuration, started there could write the code under test where no commit holds it while the gate ran, and
   the run ended green. `run`, `resume` and `answer` now refuse there and name what lets them start.
+- On macOS, code that loads `impl.js` as `./Impl.js` passed ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)): the
+  coverage report then names a file the commit does not hold, so its untested lines did not count, and the code fails on
+  Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it with
+  `git mv`. A file renamed on disk in letter case alone is red until then. The output of a round now also says why a
+  coverage report was not checked. Not covered yet: a file loaded by its whole path in another letter case, which node
+  leaves out of the report, a file no coverage report names, such as a JSON file, and an import under a tool that names
+  every file as the disk does, such as jest 29
+  ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)); a base that sets `coverage.root` in `.pharn/ci.yml`
+  ([CORE-1639](https://linear.app/pharn-dev/issue/CORE-1639)); and a file that a test loads through a link, with
+  `node --preserve-symlinks` ([CORE-1637](https://linear.app/pharn-dev/issue/CORE-1637)).
 - On macOS an agent turn could change a script that the setup command runs, and put a program in place of the gate's, when
   the setup command or its script named a file in another letter case than git holds, or npm as `NPM`
   ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): the run did not watch what that file runs, and ended green.
@@ -341,8 +352,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
-  stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux, and no check of
-  the loop stops it ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
+  stays: code that asks the file system or `process.platform` where it runs can end green on macOS and fail on Linux, and
+  no check of the loop stops it ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/letter-case.md)).
 - With `core.ignoreCase=true` where the file system tells letter case apart, as on Linux when an agent turn sets it, or in a
   worktree that `XDG_STATE_HOME` puts on a case-sensitive volume of macOS, git took `Impl.js` and `impl.js` for one file: a
