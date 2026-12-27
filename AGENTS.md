@@ -38,7 +38,8 @@ and reads `status`.
   file or standard input and finds its acceptance criteria, `repository.ts` finds the repository
   and its worktrees from its files for every command, starting no git, `git.ts` finds the git
   that judges a run, outside the repository, and for `resume`, `answer`, `clean`
-  and `status` puts the one the run's state names in its place,
+  and `status` puts the one the run's state names in its place, gives a run's commands a `PATH` on which the
+  repository's `node_modules/.bin` comes last, and the agent one that leads nowhere into the run's worktree,
   reads git facts, makes a run's git writes (worktree, commits, squash, clean), runs each git of a turn's
   commit that may start a filter through `process.ts`, in a process group of its own, and holds the oldest
   git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree,
@@ -90,8 +91,9 @@ and reads `status`.
   command where it cannot move the work tree's directories or mount over them (`sandbox-exec` on macOS, bubblewrap on
   Linux), and probes that it can start; `discover.ts` finds the
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
-  keys and gate files a run compares with its base after each step, and builds the port that compares
-  them; `writes.ts` takes the stat of the files git does not ignore before each gate command and
+  keys and gate files, the programs git holds in a `node_modules/.bin` and the files that links there lead to among
+  them, a run compares with its base after each step, and builds the port that compares them; `writes.ts` takes the stat of the files
+  git does not ignore before each gate command and
   names those it wrote and the directories it moved away and back; `git-settings.ts` records the hooks and the git
   settings that no commit holds, says which settings are harmless and why, and what changed since; `stale-coverage.ts` says whether a
   round's coverage report was written for the run's change, against the base round's report, before

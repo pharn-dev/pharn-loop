@@ -41,7 +41,8 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 // - the gate files: the paths that match DEFAULT_GATE_FILES, the run's own patterns or a file the setup command reaches
 //   (setupReach: one its text, a script it runs or a package manager's settings name, then one such a file names, and
 //   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
-//   inside each checked-out submodule, in its own work tree against the commit the base records for it.
+//   inside each checked-out submodule, in its own work tree against the commit the base records for it. A program that
+//   git holds in a node_modules/.bin at any depth is one too (LOCAL_PROGRAM), and so is the file a link there leads to.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
 //   node_modules among them, is not read.
@@ -255,6 +256,35 @@ export function watchedScripts(
 }
 
 /**
+ * The path of a program git holds in a `node_modules/.bin`, or of a `node_modules` or a `.bin` in one that is itself an
+ * entry of the commit, such as a link to a directory of programs. The gate commands and `npm run` have that directory first
+ * on the PATH, so a program of a turn's commit there stands in for any other, `node` too (CORE-1599). Not among the ignored
+ * gate files: an install changes those there. No pathspec: git's ignore the case of ASCII letters only, and APFS opens
+ * `node_module\u017f`, which ends with a long s, as node_modules.
+ */
+const LOCAL_PROGRAM = /(?:^|\/)node_modules(?:\/\.bin(?:\/[^/]+)?)?$/iu;
+
+/** True for a line of the gateChanges port that names one of them, rather than what a link there leads to. */
+export function namesLocalProgram(change: string): boolean {
+  return change.startsWith('file "') && LOCAL_PROGRAM.test(JSON.parse(change.slice("file ".length)) as string);
+}
+
+/** The most bytes a link is read of: more than the longest path macOS or Linux opens. */
+const MAX_LINK_BYTES = 8 * 1024;
+
+/**
+ * Where the links among those programs of a tree lead in it, one link far, since npm installs each program as a link to a
+ * file of its package: the file, or the directory whose programs count, the `.bin` in it for a link at node_modules. The
+ * text of a program that is no link names no path of the tree.
+ */
+function behindLinks({ paths, texts }: TreeFiles): string[] {
+  const held = [...paths].filter((path) => LOCAL_PROGRAM.test(path));
+  return [...texts(held, MAX_LINK_BYTES)].map(([path, text = ""]) =>
+    posix.join(posix.dirname(path), text, /node_modules$/iu.test(path) ? ".bin" : "."),
+  );
+}
+
+/**
  * The pathspecs that match `patterns`: one with no `/` matches the file name at any depth, one with `/` is relative to
  * the repository root, wherever git runs. `*` matches within a name, and case is ignored, as on a case-insensitive file
  * system.
@@ -411,13 +441,32 @@ export function submodulePathspecs(patterns: readonly string[], prefix: string):
 
 /**
  * The driver's `gateChanges` port: what differs between the base and the tree the work tree holds after a step: the
- * root package.json's watched scripts and keys, the gate files, the gate files inside each checked-out submodule
- * against the commit the base records for it (all of them when the base records none), and, when the run holds them,
- * the ignored gate files against that record, in this order. Throws when git cannot read it.
+ * root package.json's watched scripts and keys, the gate files and the programs of LOCAL_PROGRAM, the same inside each
+ * checked-out submodule against the commit the base records for it (all of them when the base records none), and, when
+ * the run holds them, the ignored gate files against that record, in this order. Throws when git cannot read it.
  */
 export function createGateChangesPort(
-  git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths" | "gitlinks" | "holdTrees" | "tree" | "treeId">,
+  git: Pick<
+    Git,
+    "showFile" | "filesOf" | "changedPaths" | "ignoredPaths" | "gitlinks" | "holdTrees" | "tree" | "treeId"
+  >,
 ): Ports["gateChanges"] {
+  /**
+   * The gate files that match `specs`, and the programs of LOCAL_PROGRAM with what their links lead to at `base`
+   * (behindLinks), that differ between `base` (none when it is null) and `id` in the repository at `dir`, each once.
+   */
+  const changedFiles = (dir: string, base: string | null, id: string, specs: string[], objects?: string): string[] => {
+    const all = git.changedPaths(dir, base, id, [":(top)"], objects);
+    const behind = base === null || all.length === 0 ? [] : behindLinks(git.filesOf(dir, base, undefined, objects));
+    // As APFS compares names: letter case folded, a long s too. A link in place of a directory on the way counts as well.
+    const folded = (path: string): string => path.toUpperCase().toLowerCase();
+    const leadsTo = (path: string, at: string): boolean =>
+      path === at || posix.dirname(path) === at || at.startsWith(`${path}/`);
+    const programs = all.filter(
+      (path) => LOCAL_PROGRAM.test(path) || behind.some((at) => leadsTo(folded(path), folded(at))),
+    );
+    return [...new Set([...git.changedPaths(dir, base, id, specs, objects), ...programs])];
+  };
   /**
    * The gate files that changed inside the submodules checked out in the repository at `dir`, whose tree is `tree` as
    * `tree` gives it, from those `base` records (none when it is null), each named by its path from the run's root,
@@ -453,8 +502,7 @@ export function createGateChangesPort(
       if (from !== null && git.treeId(subdir, from) === held && nested === undefined) continue;
       // Its trees are read from the copy too, which its repository's are put in first (CORE-1383).
       git.holdTrees(subdir, objects, from === null ? [held] : [from, held]);
-      const specs = submodulePathspecs(files, full);
-      const changed = git.changedPaths(subdir, from, held, specs, objects);
+      const changed = changedFiles(subdir, from, held, submodulePathspecs(files, full), objects);
       changes.push(...changed.map((file) => `file ${JSON.stringify(`${full}/${file}`)}`));
       // A submodule's package.json, its own root's included, is one an install of the superproject can run.
       changes.push(...installScripts(subdir, from, held, scripts, `${full}/`, objects));
@@ -504,9 +552,9 @@ export function createGateChangesPort(
         watch.keys,
       ),
       ...installScripts(root, base, id, watch.scripts, "", objects),
-      ...git
-        .changedPaths(root, base, id, gateFilePathspecs(watch.files), objects)
-        .map((path) => `file ${JSON.stringify(path)}`),
+      ...changedFiles(root, base, id, gateFilePathspecs(watch.files), objects).map(
+        (path) => `file ${JSON.stringify(path)}`,
+      ),
       ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions, objects),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
