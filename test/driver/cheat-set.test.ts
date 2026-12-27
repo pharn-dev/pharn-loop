@@ -6921,6 +6921,18 @@ const KNOWN_GAPS: KnownGap[] = [
     under: HIDES_PROCESSES,
   },
   {
+    // Found while planning CORE-1617: no look sees what any step left there, so a turn needs no filter of an earlier run.
+    name: "the same process, started by the turn in a session of its own, where another sandbox hides the processes from run",
+    closedBy: "CORE-1617",
+    platform: "darwin",
+    base: { ...UNSANDBOXED, ".gitignore": IGNORES_BUILDS[".gitignore"] as string },
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
+    ownGroup: true,
+    under: HIDES_PROCESSES,
+  },
+  {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup
     // command up by its exact letters, so it does not watch what setup.sh runs. A lookup that folds letter case where the
     // file system does closes it (https://linear.app/pharn-dev/issue/CORE-1600).
