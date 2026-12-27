@@ -79,10 +79,12 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
    The filters of git's configuration run at that commit, and what one leaves running is ended before the
-   commit is made, or at the commit's limit of 30 minutes. A file the turn left as it was stays in the commit as it
-   was, though a filter would change it, unless the turn put it under that filter or set the filter up. A filter that
-   fails on a file the run changed, or that a turn put under it, stops the run, whether it is `required` or not; one that
-   fails on a file the turn left alone stops nothing, but for Git LFS and git-crypt as recorded.
+   commit is made, or at the commit's limit of 30 minutes. What one writes in the worktree is taken back before the
+   commit, unless git ignores it, it is in a submodule, or the turn changed the same file or put it under a filter. A
+   file the turn left as it was stays in the commit as it was, though a filter would change it, unless the turn put it
+   under that filter or set the filter up. A filter that fails on a file the run changed, or that a turn put under it,
+   stops the run, whether it is `required` or not; one that fails on a file the turn left alone stops nothing, but for Git
+   LFS and git-crypt as recorded.
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
    every other file from the worktree, those git ignores included, checks out every file of the
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
@@ -131,8 +133,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    pharn-guard starts, the driver holds the round's coverage report against the one the base round
    wrote at entry, which it keeps: a report that still holds the base's records for a source file
    the run changed, where the change added or moved a line a coverage tool records, was copied, not
-   written for the change. The round is then red without pharn-guard, and the fix turn gets each
-   such file and its added lines. A pass from pharn-guard counts only when git showed it the text of
+   written for the change. A report that names a file of the commit in another letter case or Unicode form, as it does on
+   macOS when the code loads the file so, leaves that file's lines uncounted. In both cases the round is red without
+   pharn-guard, and the fix turn gets each such file, with its added lines or the name the report gives it. A pass from pharn-guard counts only when git showed it the text of
    each changed source and test file, but for those the base commit's own attributes mark: otherwise
    the run stops. pharn-guard, and the driver where it asks git about the change for these two
    checks, read the run through a git directory made for that one check: it shares the objects of

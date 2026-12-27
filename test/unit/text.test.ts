@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { escapeControlCharacters, shown } from "../../src/text.js";
+import { escapeControlCharacters, shown, shownInAscii } from "../../src/text.js";
 
 describe("escapeControlCharacters", () => {
   test.each([
@@ -21,5 +21,14 @@ describe("shown", () => {
     expect(shown('say "hi"')).toBe('"say \\"hi\\""');
     expect(shown("x\u001b[2J")).toBe('"x\\u001b[2J"');
     expect(shown("del\u007f c1\u0085")).toBe('"del\\u007f c1\\u0085"');
+  });
+});
+
+describe("shownInAscii", () => {
+  test("is JSON with each character that is not printable ASCII as its escape, so that two Unicode forms are told apart", () => {
+    expect(shownInAscii("caf\u00e9.js")).toBe('"caf\\u00e9.js"');
+    expect(shownInAscii("cafe\u0301.js")).toBe('"cafe\\u0301.js"');
+    expect(shownInAscii('say "hi"\u007f \u{1f600}')).toBe('"say \\"hi\\"\\u007f \\ud83d\\ude00"');
+    expect(JSON.parse(shownInAscii("caf\u00e9 \u{1f600}"))).toBe("caf\u00e9 \u{1f600}");
   });
 });

@@ -176,6 +176,16 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- On macOS, code that loads `impl.js` as `./Impl.js` passed ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)): the
+  coverage report then names a file the commit does not hold, so its untested lines did not count, and the code fails on
+  Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it with
+  `git mv`. A file renamed on disk in letter case alone is red until then. The output of a round now also says why a
+  coverage report was not checked. Not covered yet: a file loaded by its whole path in another letter case, which node
+  leaves out of the report, a file no coverage report names, such as a JSON file, and an import under a tool that names
+  every file as the disk does, such as jest 29
+  ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)); a base that sets `coverage.root` in `.pharn/ci.yml`
+  ([CORE-1639](https://linear.app/pharn-dev/issue/CORE-1639)); and a file that a test loads through a link, with
+  `node --preserve-symlinks` ([CORE-1637](https://linear.app/pharn-dev/issue/CORE-1637)).
 - On macOS an agent turn could change a script that the setup command runs, and put a program in place of the gate's, when
   the setup command or its script named a file in another letter case than git holds, or npm as `NPM`
   ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): the run did not watch what that file runs, and ended green.
@@ -336,8 +346,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
-  stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux, and no check of
-  the loop stops it ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
+  stays: code that asks the file system or `process.platform` where it runs can end green on macOS and fail on Linux, and
+  no check of the loop stops it ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/letter-case.md)).
 - With `core.ignoreCase=true` where the file system tells letter case apart, as on Linux when an agent turn sets it, or in a
   worktree that `XDG_STATE_HOME` puts on a case-sensitive volume of macOS, git took `Impl.js` and `impl.js` for one file: a
@@ -355,6 +365,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. Not
   covered: a filter the turn unsets, makes print what it reads or takes off the file, a staged file it leaves off the
   disk, and a file it commits inside a submodule ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- A turn that does nothing no longer counts as a change because a clean filter writes a file, such as a log or a cache,
+  while the driver commits the turn ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). The run could end green on an
+  empty squash, or on what the filter had written. The driver now takes back what a filter wrote in the run's worktree before
+  the commit, unless git ignores it, or the turn changed the same file or put it under a filter. Each git of that commit now
+  also stays in the run's worktree when a filter names another one, such as your checkout, in git's configuration.
 - A `required` clean filter that does not work in the run's worktree, such as one whose program is in an ignored `.venv`, no
   longer stops a run whose turns left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)). Whether it
   did depended on the clock. One that fails on a file a turn changed still stops the run, and the stop names the file, also
