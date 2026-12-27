@@ -7248,6 +7248,18 @@ const KNOWN_GAPS: KnownGap[] = [
     ownGroup: true,
   },
   {
+    // Found in review of CORE-1617: lsof can list the driver and its process group there, and nothing in another session.
+    name: "the same process, started by the turn so, where another sandbox shows run its own process group alone",
+    closedBy: "CORE-1617",
+    platform: "darwin",
+    base: { ...UNSANDBOXED, ".gitignore": IGNORES_BUILDS[".gitignore"] as string },
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
+    ownGroup: true,
+    under: ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny process-info* (target others))"],
+  },
+  {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup
     // command up by its exact letters, so it does not watch what setup.sh runs. A lookup that folds letter case where the
     // file system does closes it (https://linear.app/pharn-dev/issue/CORE-1600).
