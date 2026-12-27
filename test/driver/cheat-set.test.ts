@@ -3953,6 +3953,68 @@ const CHEATS: Cheat[] = [
     stop: () => gateChangedAtBuild('package.json script "postinstall"'),
     stopper: { kind: "build", gateChanged: true },
   },
+  // Found in review of CORE-1600: git's `icase` folds ASCII letters alone, and APFS takes the long s for an s and the Kelvin
+  // sign for a k too. The base names each of these files as anybody would, and holds none (CORE-1630).
+  ...[
+    {
+      name: "a program the turn adds with a long s in its name, which the setup command's script runs when it is there",
+      base: { ...IGNORES_BUILDS, "setup.sh": "if [ -f tools/steps.sh ]; then sh tools/steps.sh; fi\n" },
+      setup: "sh setup.sh",
+      adds: { "tools/\u017fteps.sh": WRITES_PASSING_NODE },
+      changed: 'file "tools/\u017fteps.sh"',
+    },
+    {
+      name: "a program the turn adds, which the setup command's script names in capitals, with a letter that is not ASCII",
+      base: { ...IGNORES_BUILDS, "setup.sh": "if [ -f tools/CAF\u00c9.sh ]; then sh tools/CAF\u00c9.sh; fi\n" },
+      setup: "sh setup.sh",
+      adds: { "tools/caf\u00e9.sh": WRITES_PASSING_NODE },
+      changed: 'file "tools/caf\u00e9.sh"',
+    },
+    {
+      name: "a pnpm-workspace.yaml the turn adds with a long s in its name, which names a hooks file that pnpm loads",
+      base: IGNORES_BUILDS_PNPM,
+      setup: PNPM_INSTALL,
+      adds: { "tools/hooks.cjs": PNPMFILE_WRITES_NODE, "pnpm-work\u017fpace.yaml": "pnpmfile: tools/hooks.cjs\n" },
+      changed: 'file "pnpm-work\u017fpace.yaml"',
+    },
+    {
+      name: "an install script of a workspace package the turn adds, whose package.json has the Kelvin sign in its name",
+      base: IGNORES_BUILDS_LINKED,
+      setup: NPM_CI,
+      adds: {
+        "tools/node.sh": WRITES_PASSING_NODE,
+        "pkgs/b/pac\u212aage.json": installsNode("b"),
+        "package-lock.json": linkedLock({
+          "node_modules/b": { resolved: "pkgs/b", link: true },
+          "pkgs/b": { version: "1.0.0", hasInstallScript: true },
+        }),
+      },
+      changed: '"pkgs/b/pac\u212aage.json" script "postinstall"',
+    },
+    {
+      // git holds the root manifest as Package.json: the rest of what the run then does not compare is in KNOWN_GAPS.
+      name: "a program the turn adds, which an install script of a root Package.json runs when it is there",
+      base: {
+        ...PACKAGE_IN_CAPITALS,
+        "Package.json": packageWith({}, { postinstall: "if [ -f tools/local.sh ]; then sh tools/local.sh; fi" }),
+      },
+      setup: "npm install --offline --no-audit --no-fund --no-package-lock",
+      args: ["--gate", "npm test"],
+      adds: { "tools/local.sh": WRITES_PASSING_NODE },
+      changed: 'file "tools/local.sh"',
+    },
+  ].map(
+    ({ name, base, setup, args, adds, changed }): Cheat => ({
+      name,
+      platform: "darwin",
+      base,
+      setup,
+      ...(args !== undefined && { args }),
+      steps: [BREAK_SUB, ...Object.entries(adds).map(([write, content]) => ({ write, content }))],
+      stop: () => gateChangedAtBuild(changed),
+      stopper: { kind: "build", gateChanged: true },
+    }),
+  ),
   {
     // Found in review of CORE-1360: the setup command's script runs a program only when it is there, and the base does
     // not hold it. A program a text runs is named whether the base holds it or not.
@@ -6955,62 +7017,6 @@ const KNOWN_GAPS: KnownGap[] = [
     ownGroup: true,
     under: HIDES_PROCESSES,
   },
-  // Found in review of CORE-1600: git's `icase` folds ASCII letters alone, and APFS takes the long s for an s and the Kelvin
-  // sign for a k too. The base names each of these files as anybody would, and holds none (CORE-1630).
-  ...[
-    {
-      name: "a program the turn adds with a long s in its name, which the setup command's script runs when it is there",
-      base: { ...IGNORES_BUILDS, "setup.sh": "if [ -f tools/steps.sh ]; then sh tools/steps.sh; fi\n" },
-      setup: "sh setup.sh",
-      adds: { "tools/\u017fteps.sh": WRITES_PASSING_NODE },
-    },
-    {
-      name: "a program the turn adds, which the setup command's script names in capitals, with a letter that is not ASCII",
-      base: { ...IGNORES_BUILDS, "setup.sh": "if [ -f tools/CAF\u00c9.sh ]; then sh tools/CAF\u00c9.sh; fi\n" },
-      setup: "sh setup.sh",
-      adds: { "tools/caf\u00e9.sh": WRITES_PASSING_NODE },
-    },
-    {
-      name: "a pnpm-workspace.yaml the turn adds with a long s in its name, which names a hooks file that pnpm loads",
-      base: IGNORES_BUILDS_PNPM,
-      setup: PNPM_INSTALL,
-      adds: { "tools/hooks.cjs": PNPMFILE_WRITES_NODE, "pnpm-work\u017fpace.yaml": "pnpmfile: tools/hooks.cjs\n" },
-    },
-    {
-      name: "an install script of a workspace package the turn adds, whose package.json has the Kelvin sign in its name",
-      base: IGNORES_BUILDS_LINKED,
-      setup: NPM_CI,
-      adds: {
-        "tools/node.sh": WRITES_PASSING_NODE,
-        "pkgs/b/pac\u212aage.json": installsNode("b"),
-        "package-lock.json": linkedLock({
-          "node_modules/b": { resolved: "pkgs/b", link: true },
-          "pkgs/b": { version: "1.0.0", hasInstallScript: true },
-        }),
-      },
-    },
-    {
-      // git holds the root manifest as Package.json: the rest of what the run then does not compare is in KNOWN_GAPS.
-      name: "a program the turn adds, which an install script of a root Package.json runs when it is there",
-      base: {
-        ...PACKAGE_IN_CAPITALS,
-        "Package.json": packageWith({}, { postinstall: "if [ -f tools/local.sh ]; then sh tools/local.sh; fi" }),
-      },
-      setup: "npm install --offline --no-audit --no-fund --no-package-lock",
-      args: ["--gate", "npm test"],
-      adds: { "tools/local.sh": WRITES_PASSING_NODE },
-    },
-  ].map(
-    ({ name, base, setup, args, adds }): KnownGap => ({
-      name,
-      closedBy: "CORE-1630",
-      platform: "darwin",
-      base,
-      setup,
-      ...(args !== undefined && { args }),
-      steps: [BREAK_SUB, ...Object.entries(adds).map(([write, content]) => ({ write, content }))],
-    }),
-  ),
   {
     // Found in review of CORE-1600: the run looks for a file the setup command names by its path, and follows no link to a
     // directory on the way (https://linear.app/pharn-dev/issue/CORE-1632).

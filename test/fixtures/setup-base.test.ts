@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { setupBaseOf, setupReach } from "../../src/gate/watch.js";
+import { gateFileMatcher, setupBaseOf, setupReach } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 import { type PartialClone, partialClone } from "../support/partial-clone.js";
@@ -212,6 +212,24 @@ describe("the file of the base that a name finds", () => {
     expect(hidden.nameOf?.("Vendor/LIB/tools/X.sh")).toBe("vendor/lib/tools/X.sh");
     expect(hidden.read("Vendor/LIB/tools/X.sh")).toBeUndefined();
     expect(hidden.unread()).toEqual(["vendor/lib"]);
+  });
+
+  test("stands for the name the text gives too: a turn that adds that one adds a gate file", () => {
+    const guarded = (name: string): string => `[ -f ./${name} ] && sh ./${name}\n`;
+    const repo = newRepo({
+      "caf\u00e9.sh": ":\n",
+      "setup.sh": guarded("cafe\u0301.sh"),
+      "capitals.sh": guarded("CAF\u00c9.sh"),
+    });
+    // Linux tells the two Unicode forms apart, and a file system no name of which tells may tell the two cases apart.
+    for (const [setup, folds, added] of [
+      ["sh setup.sh", false, "cafe\u0301.sh"],
+      ["sh capitals.sh", true, "CAF\u00c9.sh"],
+    ] as const) {
+      const { files } = setupReach(setup, null, baseOf(repo, folds));
+      expect(files).toContain("caf\u00e9.sh");
+      expect([added].filter(gateFileMatcher(files))).toEqual([added]);
+    }
   });
 
   test("is read ahead under the name asked for", () => {
