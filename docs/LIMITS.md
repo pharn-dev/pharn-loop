@@ -2792,12 +2792,14 @@
     ([measured](../measurements/left-running.md#in-a-sandbox-on-macos),
     [CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). Start it outside that sandbox, or end the profile with
     `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`: the look then sees what is
-    in that sandbox, which is all a step can start. `resume` and `answer` refuse the same way.
+    in that sandbox, which is all a step can start but for a program that the profile starts outside it (not covered,
+    below). `resume` and `answer` refuse the same way.
   - **On macOS a run whose step was cut off, or that stopped on what a turn left running, is resumed outside any sandbox
     where `ps` does not start.** What the step left can run outside that sandbox, or in another one with the same profile,
     and be hidden there, so `resume` refuses and says so. It does also where `lsof` reads every process, since the driver
     cannot tell the two apart. It names no process there: `lsof` does not say when one started, so a job of Spotlight's that
-    ran for days would be named too. A step cut off that was an agent turn stops the run, as elsewhere.
+    ran for days would be named too. A step cut off that was an agent turn stops the run for good, as elsewhere: no resume
+    goes on from it, and the stop says to start a new run outside the sandbox.
   - On macOS a step runs at a nice value at least 6 above the driver's and above 0, or at 20, so it gets less of a processor that other
     work wants too. On Linux its limit on file locks is a number over 2^40, and the kernel does not enforce that limit: with
     a limit of one, three locks are taken on Ubuntu 26.04.

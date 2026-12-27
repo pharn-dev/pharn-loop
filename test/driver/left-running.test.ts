@@ -247,7 +247,9 @@ test("a resume that finds a turn cut off names what it left, by the mark of the 
   const killed = store.read(options.id);
   store.write({ ...killed, driverPid: 2 ** 22 + 1, driverStart: null, stepMark: 9 });
   const resumed = await resumeRun(options.id, ports);
-  expect(asked).toEqual([{ since: killed.inFlight?.startedAt, step: "its step build (iteration 1)", mark: 9 }]);
+  expect(asked).toEqual([
+    { since: killed.inFlight?.startedAt, step: "its step build (iteration 1)", mark: 9, over: true },
+  ]);
   expect(resumed).toMatchObject({
     kind: "stopped",
     state: {
