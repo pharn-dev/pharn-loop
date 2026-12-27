@@ -451,7 +451,8 @@
   turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
   ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)), also one that only the setup command installs, or
   whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A `.npmrc` that git ignores,
-  which a clean filter of an earlier run's turn writes at the driver's commit, stops the run as a change of the gate. A smudge filter the turn sets in your global configuration, which adds
+  which a clean filter of an earlier run's turn writes at the driver's commit, stops the run as a change of the gate. So does
+  a lint's configuration that git ignores, which the turn's test writes in a new directory to turn the lint off. A smudge filter the turn sets in your global configuration, which adds
   code to a file of a submodule's commit when the setup command checks it out, makes the setup command red
   (below), so the run stops at its cap. Code that works only with what such a filter writes is red in the
   gate when the turn sets it in the submodule's own git directory, since the setup command's
@@ -1495,7 +1496,10 @@
     at any depth; one with `/` is relative to the repository root, and with no `*` it covers a
     directory of that name too; `*` matches within a name. Names compare on every system as macOS
     compares them by default: letter case is ignored, a letter in two Unicode forms is one, and a
-    long s is an `s` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)). A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
+    long s is an `s` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)). HFS+, the older file system of
+    macOS, also passes over some characters of no width in a name. Where the run's worktree is on such a volume, a gate file
+    a turn adds under a name that holds one is not seen, though a tool opens it; this was not played as a whole run
+    ([CORE-1635](https://linear.app/pharn-dev/issue/CORE-1635)). A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
     `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused.
   - **The files the setup command reaches**: the setup command runs again before each round, on the
     turn's commit, so every file of the base commit that a word names in its text is a gate file, such
@@ -1525,7 +1529,8 @@
     `run` asks that file system by a name in the worktree, and writes nothing. So on macOS a word that is no path
     names a file too: `version=1`, or a comment with "license" or "todo", in a setup script names `VERSION`, `LICENSE` or
     `TODO`, and a turn that edits that file stops for a person. A name does not find a file through a link to its directory
-    (known gap above). The name of a package manager, a shell or a runtime (`NPM ci`) counts in any letter case where
+    (known gap above). Nor is a file found whose name is not UTF-8, as Linux allows: by reading alone, a turn that edits
+    one the setup command's script runs stops nothing ([CORE-1636](https://linear.app/pharn-dev/issue/CORE-1636)). The name of a package manager, a shell or a runtime (`NPM ci`) counts in any letter case where
     the file system that holds `/bin`, or node, does not tell it apart. The base's own name of the file is the one
     compared and printed. A
     bare name matches the file name at any depth, as a `--gate-file` pattern does. A path inside a
@@ -1560,7 +1565,9 @@
   - **The gate files inside each checked-out submodule**, against the commit the base records for
     it, whether the change is committed in the submodule or not, and every one a submodule the base
     does not record holds. Each is named by its path from the repository root, which a pattern with
-    `/` matches as it would a file of the repository.
+    `/` matches as it would a file of the repository. A pattern that names the submodule itself, or a
+    directory above it, covers its commit and not the files in it: what the setup command builds there
+    is no change.
   - **The gate files git ignores**: just before the run's first agent turn, the driver records each
     file that matches the same patterns and that git ignores, by `.gitignore` or by the repository's
     `info/exclude`, with a hash of its content. After each later step, a file added, removed or

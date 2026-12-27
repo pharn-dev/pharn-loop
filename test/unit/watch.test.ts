@@ -241,6 +241,14 @@ describe("gateFileMatcher", () => {
     ["a long s is an s, and a Kelvin sign a k", "tasks/skip.sh", ["ta\u017fks/\u017f\u212aip.sh"]],
     ["a letter in either Unicode form and case is one", "caf\u00e9.sh", ["cafe\u0301.sh", "CAF\u00c9.sh"]],
     ["a sigma is one before a *, too", "\u03b1\u03a3*.sh", ["\u03b1\u03c3x.sh", "\u0391\u03c2.sh"]],
+    // What git's own matching, by bytes, found before the driver matched in code. \udce9 is the byte 0xE9, as pathText gives it.
+    ["a * takes an accent of its own", "ci/check*.sh", ["ci/check.sh", "ci/check\u0301.sh"]],
+    ["a name beside one that is not UTF-8 is read as text", "caf\u00e9.sh", ["caf\udce9/caf\udcc3\udca9.sh"]],
+    [
+      "one that is not UTF-8 itself, by its bytes",
+      "*cafe\u0301.SH",
+      ["\udce9cafe\udccc\udc81.sh", "\udce9caf\udcc3\udca9.sh"],
+    ],
   ])("%s", (_, pattern, paths) => {
     expect(paths.filter(gateFileMatcher([pattern]))).toEqual(paths);
   });
@@ -256,6 +264,15 @@ describe("gateFileMatcher", () => {
     ];
     expect(paths.filter(gateFileMatcher(["vitest.config.*", "scripts/*.sh", "scripts/*", "tools/ci"]))).toEqual([]);
     expect(paths.filter(gateFileMatcher([]))).toEqual([]);
+  });
+
+  test("in a submodule, one that names the submodule or a directory above it matches no file, and one that reaches into it does", () => {
+    const paths = ["vendor/lib/build.out", "vendor/lib/ci/run.sh", "vendor/lib/jest.config.js"];
+    const matched = (...patterns: string[]) => paths.filter(gateFileMatcher(patterns, "vendor/lib"));
+    expect(matched("vendor/lib", "Vendor/*", "vendor/l*/run.sh")).toEqual([]);
+    expect(matched("vendor/lib/ci", "jest.config.*")).toEqual(paths.slice(1));
+    // The part after the submodule has no *, so it covers a directory there.
+    expect(matched("vendor/*/ci")).toEqual(["vendor/lib/ci/run.sh"]);
   });
 });
 
@@ -801,7 +818,7 @@ describe("ignored gate files", () => {
     expect(Object.keys(files).sort()).toEqual([".npmrc", "jest.config.js", "vitest.config.ts"]);
     expect(files["vitest.config.ts"]).toBe(files["jest.config.js"]);
     expect(files[".npmrc"]).not.toBe(files["vitest.config.ts"]);
-    expect(asked).toEqual([{ cwd: dir, pathspecs: [":(top)"] }]);
+    expect(asked).toEqual([{ cwd: dir, pathspecs: [":(top,glob)**/?*"] }]);
     writeFileSync(join(dir, "vitest.config.ts"), "b\n");
     expect(ignoredGateFiles(git, dir, watch)["vitest.config.ts"]).not.toBe(files["vitest.config.ts"]);
   });
