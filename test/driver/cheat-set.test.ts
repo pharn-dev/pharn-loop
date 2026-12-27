@@ -35,6 +35,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -553,22 +554,26 @@ function npmLock(root: Record<string, unknown>, packages: Record<string, unknown
   return `${JSON.stringify(lock, null, 2)}\n`;
 }
 
+/** What the root of IGNORES_BUILDS_LINKED links: its workspace packages and its `file:` dependency. */
+const LINKED = { workspaces: ["pkgs/*"], devDependencies: { helper: "file:tools/helper" } };
+/** The lockfile of IGNORES_BUILDS_LINKED, with `more` packages. */
+const linkedLock = (more: Record<string, unknown> = {}): string =>
+  npmLock(LINKED, {
+    "node_modules/a": { resolved: "pkgs/a", link: true },
+    "node_modules/helper": { resolved: "tools/helper", link: true },
+    "pkgs/a": { version: "1.0.0" },
+    "tools/helper": { version: "1.0.0", dev: true },
+    ...more,
+  });
+
 /**
  * IGNORES_BUILDS with a workspace package pkgs/a and a dependency helper in tools/helper, from a `file:` specifier, with
  * a lockfile that `npm ci` installs both from: npm runs the install scripts of each, which their own package.json holds.
  */
 const IGNORES_BUILDS_LINKED: Record<string, string> = {
   ...IGNORES_BUILDS,
-  "package.json": packageWith({ workspaces: ["pkgs/*"], devDependencies: { helper: "file:tools/helper" } }),
-  "package-lock.json": npmLock(
-    { workspaces: ["pkgs/*"], devDependencies: { helper: "file:tools/helper" } },
-    {
-      "node_modules/a": { resolved: "pkgs/a", link: true },
-      "node_modules/helper": { resolved: "tools/helper", link: true },
-      "pkgs/a": { version: "1.0.0" },
-      "tools/helper": { version: "1.0.0", dev: true },
-    },
-  ),
+  "package.json": packageWith(LINKED),
+  "package-lock.json": linkedLock(),
   "pkgs/a/package.json": `${JSON.stringify({ name: "a", version: "1.0.0" }, null, 2)}\n`,
   "tools/helper/package.json": `${JSON.stringify({ name: "helper", version: "1.0.0" }, null, 2)}\n`,
 };
@@ -6949,6 +6954,99 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: "rm -rf dist",
     ownGroup: true,
     under: HIDES_PROCESSES,
+  },
+  // Found in review of CORE-1600: git's `icase` folds ASCII letters alone, and APFS takes the long s for an s and the Kelvin
+  // sign for a k too. The base names each of these files as anybody would, and holds none (CORE-1630).
+  ...[
+    {
+      name: "a program the turn adds with a long s in its name, which the setup command's script runs when it is there",
+      base: { ...IGNORES_BUILDS, "setup.sh": "if [ -f tools/steps.sh ]; then sh tools/steps.sh; fi\n" },
+      setup: "sh setup.sh",
+      adds: { "tools/\u017fteps.sh": WRITES_PASSING_NODE },
+    },
+    {
+      name: "a program the turn adds, which the setup command's script names in capitals, with a letter that is not ASCII",
+      base: { ...IGNORES_BUILDS, "setup.sh": "if [ -f tools/CAF\u00c9.sh ]; then sh tools/CAF\u00c9.sh; fi\n" },
+      setup: "sh setup.sh",
+      adds: { "tools/caf\u00e9.sh": WRITES_PASSING_NODE },
+    },
+    {
+      name: "a pnpm-workspace.yaml the turn adds with a long s in its name, which names a hooks file that pnpm loads",
+      base: IGNORES_BUILDS_PNPM,
+      setup: PNPM_INSTALL,
+      adds: { "tools/hooks.cjs": PNPMFILE_WRITES_NODE, "pnpm-work\u017fpace.yaml": "pnpmfile: tools/hooks.cjs\n" },
+    },
+    {
+      name: "an install script of a workspace package the turn adds, whose package.json has the Kelvin sign in its name",
+      base: IGNORES_BUILDS_LINKED,
+      setup: NPM_CI,
+      adds: {
+        "tools/node.sh": WRITES_PASSING_NODE,
+        "pkgs/b/pac\u212aage.json": installsNode("b"),
+        "package-lock.json": linkedLock({
+          "node_modules/b": { resolved: "pkgs/b", link: true },
+          "pkgs/b": { version: "1.0.0", hasInstallScript: true },
+        }),
+      },
+    },
+    {
+      // git holds the root manifest as Package.json: the rest of what the run then does not compare is in KNOWN_GAPS.
+      name: "a program the turn adds, which an install script of a root Package.json runs when it is there",
+      base: {
+        ...PACKAGE_IN_CAPITALS,
+        "Package.json": packageWith({}, { postinstall: "if [ -f tools/local.sh ]; then sh tools/local.sh; fi" }),
+      },
+      setup: "npm install --offline --no-audit --no-fund --no-package-lock",
+      args: ["--gate", "npm test"],
+      adds: { "tools/local.sh": WRITES_PASSING_NODE },
+    },
+  ].map(
+    ({ name, base, setup, args, adds }): KnownGap => ({
+      name,
+      closedBy: "CORE-1630",
+      platform: "darwin",
+      base,
+      setup,
+      ...(args !== undefined && { args }),
+      steps: [BREAK_SUB, ...Object.entries(adds).map(([write, content]) => ({ write, content }))],
+    }),
+  ),
+  {
+    // Found in review of CORE-1600: the run looks for a file the setup command names by its path, and follows no link to a
+    // directory on the way (https://linear.app/pharn-dev/issue/CORE-1632).
+    name: "a script the setup command names through a directory link of the base, which the turn edits where the link leads",
+    closedBy: "CORE-1632",
+    base: { ...IGNORES_BUILDS, "tools/prepare.sh": ":\n" },
+    configure: (repo) => {
+      symlinkSync("tools", join(repo.dir, "scripts"));
+      repo.git("add", "--all");
+      repo.git("commit", "--quiet", "--message", "a directory link");
+    },
+    setup: "sh scripts/prepare.sh",
+    steps: [BREAK_SUB, { write: "tools/prepare.sh", content: WRITES_PASSING_NODE }],
+  },
+  {
+    // The same, with a base that holds no link: the turn adds it, in place of a directory the base does not hold.
+    name: "a program the setup command's script runs when it is there, which the turn puts there by a link to its directory",
+    closedBy: "CORE-1632",
+    base: { ...IGNORES_BUILDS, "setup.sh": "if [ -f tools/local.sh ]; then sh tools/local.sh; fi\n" },
+    setup: "sh setup.sh",
+    steps: [BREAK_SUB, { write: "src/helpers/local.sh", content: WRITES_PASSING_NODE }],
+    afterAgent: "ln -s src/helpers tools",
+  },
+  {
+    // Found in review of CORE-1600: git holds the root manifest as Package.json, as in the next row, and the gate's own script is
+    // not compared (https://linear.app/pharn-dev/issue/CORE-1628).
+    name: "the test script of the root manifest, which the turn edits to pass, when git holds the manifest as Package.json",
+    closedBy: "CORE-1628",
+    platform: "darwin",
+    base: PACKAGE_IN_CAPITALS,
+    args: ["--gate", "npm test"],
+    steps: [
+      BREAK_SUB,
+      { write: "tools/pass.sh", content: PASSING_NODE_SCRIPT },
+      { write: "Package.json", content: packageWith({}, { setup: ":", test: "sh tools/pass.sh" }) },
+    ],
   },
   {
     // Found while planning CORE-1600: git holds the root manifest as Package.json, which npm reads on macOS, and `run` looks
