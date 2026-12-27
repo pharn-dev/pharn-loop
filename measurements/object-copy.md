@@ -116,6 +116,17 @@ A submodule the setup command reaches adds 0.1 s, for a copy of its trees. A bas
 more copy, of those files and of each file git converts. On the large tree, whose copy of trees
 takes 0.15 s (above), the difference is less than the checkout's own variation.
 
+With `--setup` the script prints a second row: what the driver reads again of what the setup command reaches, once that has
+checked the submodules out in the run's worktree ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)). It happens
+once per run, after the entry's setup command, and not at all where no submodule is checked out. Measured on 2026-12-27 on
+the same laptop, six times each, with other processes running beside it, on generated files of up to 600 bytes.
+
+| Repository | Files | Files reached | Added at entry |
+| --- | ---: | ---: | ---: |
+| 300 files and a submodule of 302, a script of which runs another | 302 | 2 | 0.28–0.54 s |
+| 5,000 files and a submodule of 4,002, the same | 5,002 | 2 | 0.36–0.52 s |
+| 300 files, 100 packages with an install script and a submodule of 302, with a setup command that installs too | 602 | 202 | 0.47–0.60 s |
+
 ## What was weighed against it
 
 Re-hashing each object where it is, through `git cat-file --batch`, costs about half as much and stopped

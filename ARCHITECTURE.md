@@ -71,7 +71,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
    ask again before they go on, and refuse, changing nothing. The driver then
    runs the setup command in the worktree when there is one (to install what the gate needs; what it
-   leaves running is ended once it exits, as every step's is, below), and runs
+   leaves running is ended once it exits, as every step's is, below), adds to what the run compares what that command
+   reaches in the submodules it checked out, which the checkout `run` was started in may not hold, and runs
    the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the

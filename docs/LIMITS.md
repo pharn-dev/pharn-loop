@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-four, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -751,12 +751,6 @@
     volume, by `XDG_STATE_HOME`: the pair and the import are red there, and the squash of the rename holds
     the new name. Code that asks for the platform still passes there, and so does a name in another Unicode
     form, since such a volume of macOS takes the forms of a letter for one.
-  - **Code that a setup script in a submodule writes the same way, when the commit the base records for the submodule
-    is gone from your checkout's repository of it.** An earlier run can remove it. `run` then names the setup
-    script and does not follow it, as for a clone that has not fetched that commit yet (below), and the setup
-    command checks the submodule out anew. [CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603) closes it.
-    `git submodule update --init` in your checkout, before `run`, puts the commit back when the submodule's
-    remote has it.
   - **A file a clean filter should convert, delivered as it is on disk with no filter failing.** A turn can stage the
     file as it is and leave it off the disk, marked skip-worktree, so there is nothing for the driver's commit to clean.
     Git LFS and git-crypt run as recorded before the first step, and a round stops on a git-crypt file the commit
@@ -1428,7 +1422,8 @@
     (item on what a step leaves running, below); code the
     setup command runs that the comparison with the base does not reach (below,
     [measured](../measurements/setup-turn-code.md)): a file a script names by a path it computes, a
-    file that a file inside a submodule names when that submodule is not checked out where `run` starts, a dependency from a registry or a git remote with an
+    file that a file inside a submodule names when neither the checkout `run` starts in nor the entry's setup command
+    has the commit the base records for it, a dependency from a registry or a git remote with an
     install script, which needs the network ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
     runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
     they read a build's output (known gaps above); a program that your global configuration names, which a turn that can write your home directory can change
@@ -1567,7 +1562,13 @@
     submodule the base records is one too when the commit the base records for it holds a file there,
     read from the submodule as your checkout has it, and is followed; one `run` cannot read there, the
     submodule not being checked out or its clone lacking that commit and git not fetching it, is one
-    whatever it holds, and is not followed. A submodule whose clone holds that commit and whose files git cannot
+    whatever it holds, and is not followed yet. Once the entry's setup command has ended well, before any gate command
+    and any agent turn, the driver reads what it reaches again, in the submodules it checked out in the run's worktree,
+    at the commits the base records ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)): what it finds there is
+    compared from that command on, and printed as `gate files the setup command names in a submodule it checked out:`. So
+    a setup command that changes such a file stops the run at entry, as in a checkout that holds the submodule. It
+    fetches nothing: a file that a sparse partial clone lacks there is named and not followed. It takes 0.3 to 0.6 s, once,
+    in a project whose setup command checks a submodule out ([measured](../measurements/object-copy.md)). A submodule whose clone holds that commit and whose files git cannot
     list refuses the run: one with a damaged tree does, and so does a clone made with `--filter=tree:0` that lacks
     its trees when its remote does not answer. It is compared inside the checked-out submodule. A `package.json` and a
     lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
