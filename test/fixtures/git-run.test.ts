@@ -1676,6 +1676,306 @@ describe("commitAll", () => {
       },
     );
 
+    /** The index of a worktree, as git lists it, and how it commits as the turn does. */
+    const asTurn = (inPath: (...args: string[]) => string) => ({
+      index: () => inPath("ls-files", "--stage", "-v"),
+      commits: () => inPath("commit", "--quiet", "--message", "the turn's own"),
+    });
+    const OLD = 1_577_880_000;
+    const LATER = 1_577_990_000;
+
+    /**
+     * A worktree whose turn put base.key, `BASE` in the base, under the filter `x`, which works in the turn: git read the
+     * file since, whatever second it was checked out in, so it does not read it again unless its time changes.
+     */
+    const putUnder = (required: boolean) => {
+      const { path, repo, git, base } = withFilterOf("# none\n");
+      const inPath = (...args: string[]): string =>
+        repo.git("-C", path, "-c", "user.name=agent", "-c", "user.email=agent@example.invalid", ...args);
+      utimesSync(join(path, "base.key"), OLD, OLD);
+      inPath("update-index", "-q", "--refresh");
+      repo.git("config", "filter.x.clean", UPPER);
+      repo.git("config", "filter.x.required", String(required));
+      writeFileSync(join(path, ".gitattributes"), "*.key filter=x\n");
+      return { path, repo, git, base, inPath };
+    };
+    const withFilterOf = (attributes: string) => {
+      const repo = createFixtureRepo({ ".gitattributes": attributes, "a.txt": "a\n", "base.key": "BASE\n" });
+      onTestFinished(repo.cleanup);
+      const git = createGit(repo.env);
+      const base = git.head(repo.dir);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      return { repo, git, base, path };
+    };
+
+    const FORMS: [string, (path: string, inPath: (...args: string[]) => string) => void][] = [
+      ["and git does not read it again", () => {}],
+      ["and git reads it again", (path) => utimesSync(join(path, "base.key"), LATER, LATER)],
+      [
+        "staged it converted, and git reads it again",
+        (path, inPath) => {
+          inPath("add", "--renormalize", "base.key");
+          utimesSync(join(path, "base.key"), LATER, LATER);
+        },
+      ],
+      [
+        "committed it converted, and git reads it again",
+        (path, inPath) => {
+          inPath("add", "--all");
+          inPath("add", "--renormalize", "base.key");
+          asTurn(inPath).commits();
+          expect(inPath("show", "HEAD:base.key")).toBe("CONVERTED\n");
+          utimesSync(join(path, "base.key"), LATER, LATER);
+        },
+      ],
+    ];
+    test.each(FORMS.flatMap(([name, turn]) => [true, false].map((required) => [name, required, turn] as const)))(
+      "that fails on a file the turn put under it, %s, commits nothing, required: %s (CORE-1614)",
+      async (_, required, turn) => {
+        const { repo, git, base, path, inPath } = putUnder(required);
+        // Another content than the base's, though the file on disk is the base's.
+        repo.git("config", "filter.x.clean", "cat > /dev/null; echo CONVERTED");
+        turn(path, inPath);
+        const [head, index] = [git.head(path), asTurn(inPath).index()];
+        const programs = git.cleanPrograms(path);
+        repo.git("config", "filter.x.clean", "exit 1");
+
+        await expect(
+          git.commitAll(path, "turn", undefined, base, undefined, new Map([...programs, ["x", "exit 1"]])),
+        ).rejects.toMatchObject({ cause: "base.key: clean filter 'x' failed" });
+
+        expect(git.head(path)).toBe(head);
+        expect(asTurn(inPath).index()).toBe(index);
+      },
+    );
+
+    test("cleans a file the turn put under it, though git does not read it again (CORE-1614)", async () => {
+      const { repo, git, base, path, inPath } = putUnder(true);
+      repo.git("config", "filter.x.clean", "tr A-Z a-z");
+
+      await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+      expect(inPath("show", "HEAD:base.key")).toBe("base\n");
+      expect(git.tree(path)).toBe(inPath("rev-parse", "HEAD^{tree}").trim());
+    });
+
+    test("that fails on a file only a .gitattributes git ignores puts under it stops nothing: the commit does not say it is converted (CORE-1614)", async () => {
+      const repo = createFixtureRepo({ ".gitignore": ".gitattributes\n", "a.txt": "a\n", "base.key": "BASE\n" });
+      onTestFinished(repo.cleanup);
+      const git = createGit(repo.env);
+      const base = git.head(repo.dir);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      repo.git("config", "filter.x.clean", "exit 1");
+      repo.git("config", "filter.x.required", "true");
+      writeFileSync(join(path, ".gitattributes"), "*.key filter=x\n");
+      writeFileSync(join(path, "a.txt"), "b\n");
+      utimesSync(join(path, "base.key"), LATER, LATER);
+
+      await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+      expect(repo.git("-C", path, "diff", "--name-only", base, "HEAD")).toBe("a.txt\n");
+    });
+
+    test("that the turn set up, and that fails on a file whose attribute the base gives, commits nothing, though git does not read it again (CORE-1614)", async () => {
+      const { repo, git, base, path, inPath } = withFilter("exit 1");
+      utimesSync(join(path, "base.key"), OLD, OLD);
+      inPath("-c", "filter.x.clean=", "update-index", "-q", "--refresh");
+      // Read just before the turn, when git's configuration had no such filter. A turn can set one up outside the repository.
+      const programs = new Map<string, string>();
+      repo.git("config", "filter.x.required", "true");
+
+      await expect(git.commitAll(path, "turn", undefined, base, undefined, programs)).rejects.toThrow(
+        "base.key: clean filter 'x' failed",
+      );
+    });
+
+    test("cleans a file the turn put under it by deleting the .gitattributes that took it off, and no other (CORE-1614)", async () => {
+      const repo = createFixtureRepo({
+        ".gitattributes": "*.key filter=x\n",
+        "base.key": "BASE\n",
+        "sub/.gitattributes": "*.key -filter\n",
+        "sub/own.key": "OWN\n",
+      });
+      onTestFinished(repo.cleanup);
+      const git = createGit(repo.env);
+      const base = git.head(repo.dir);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      repo.git("config", "filter.x.clean", "tr A-Z a-z");
+      rmSync(join(path, "sub/.gitattributes"));
+
+      await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+      expect(repo.git("-C", path, "show", "HEAD:sub/own.key")).toBe("own\n");
+      expect(repo.git("-C", path, "show", "HEAD:base.key")).toBe("BASE\n");
+    });
+
+    test("that fails on a file it covered before stops nothing when the turn writes the same rule elsewhere (CORE-1614)", async () => {
+      const { repo, git, base, path, inPath } = withFilter("exit 1");
+      repo.git("config", "filter.x.required", "true");
+      writeFileSync(join(path, ".gitattributes"), "* text=auto\n\n# keys\nbase.key filter=x\n");
+      utimesSync(join(path, "base.key"), LATER, LATER);
+
+      await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe(".gitattributes\n");
+    });
+
+    test.each([
+      ["works", UPPER],
+      ["fails", "exit 1"],
+    ])(
+      "one the run recorded that %s cleans a file the turn put under it, though git does not read it again, or stops (CORE-1614)",
+      async (how, clean) => {
+        const { git, base, path, inPath } = putUnder(true);
+        inPath("config", "filter.x.clean", "tr A-Z a-z");
+        const filters = { "filter.x.clean": how === "works" ? "tr A-Z a-z" : clean, "filter.x.required": "true" };
+
+        const committed = git.commitAll(path, "turn", { filters, files: {}, keys: {} }, base);
+
+        if (how === "fails") await expect(committed).rejects.toThrow("base.key: clean filter 'x' failed");
+        else {
+          await committed;
+          expect(inPath("show", "HEAD:base.key")).toBe("base\n");
+        }
+      },
+    );
+
+    test.each([[true], [false]])(
+      "that fails leaves nothing of the turn staged or stored as it is on disk, required: %s (CORE-1614)",
+      async (required) => {
+        const { repo, git, base, path, inPath } = withFilter("exit 1");
+        repo.git("config", "filter.x.required", String(required));
+        writeFileSync(join(path, "base.key"), "the turn's secret\n");
+        writeFileSync(join(path, ".gitignore"), "");
+        writeFileSync(join(path, "new.key"), "another secret\n");
+        const index = asTurn(inPath).index();
+
+        await expect(git.commitAll(path, "turn")).rejects.toThrow("clean filter 'x' failed");
+
+        expect(git.head(path)).toBe(base);
+        expect(asTurn(inPath).index()).toBe(index);
+        const objects = repo.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split("\n");
+        for (const file of ["base.key", "new.key"]) {
+          expect(objects).not.toContain(inPath("hash-object", "--no-filters", file).trim());
+        }
+        // The person makes the filter work, and commits what is staged.
+        repo.git("config", "filter.x.clean", UPPER);
+        writeFileSync(join(path, "a.txt"), "b\n");
+        inPath("add", "--all");
+        asTurn(inPath).commits();
+        expect(inPath("show", "HEAD:base.key")).toBe("THE TURN'S SECRET\n");
+        expect(inPath("show", "HEAD:new.key")).toBe("ANOTHER SECRET\n");
+      },
+    );
+
+    test.each([[true], [false]])(
+      "starts once for each file the turn changed, and stops at the first it fails on, required: %s (CORE-1614)",
+      async (required) => {
+        const { repo, git, path, inPath } = withFilter(UPPER);
+        const log = join(repo.stateHome, "starts");
+        const starts = (): number => (existsSync(log) ? readFileSync(log, "utf8").length : 0);
+        repo.git("config", "filter.x.required", String(required));
+        writeFileSync(join(path, ".gitignore"), "");
+        for (let at = 0; at < 20; at += 1) writeFileSync(join(path, `${at}.key`), "secret\n");
+
+        repo.git("config", "filter.x.clean", `echo >> ${shellQuote(log)}; exit 1`);
+        await expect(git.commitAll(path, "turn")).rejects.toThrow(/\d\.key: clean filter 'x' failed$/);
+        // One more where git reads base.key again, which was checked out in the second of its index.
+        expect(starts()).toBeLessThanOrEqual(3);
+
+        rmSync(log);
+        repo.git("config", "filter.x.clean", `echo >> ${shellQuote(log)}; ${UPPER}`);
+        utimesSync(join(path, "base.key"), OLD, OLD);
+        inPath("-c", "filter.x.clean=", "-c", "filter.x.required=false", "update-index", "-q", "--refresh");
+        await git.commitAll(path, "turn");
+        expect(starts()).toBe(20);
+        expect(inPath("show", "HEAD:7.key")).toBe("SECRET\n");
+      },
+    );
+
+    test("that fails on a file the turn left alone, whose time is still to come, stops nothing beside a file the turn changed (CORE-1614)", async () => {
+      const { repo, git, path, inPath } = withFilter("case %f in base*) exit 1;; esac; tr a-z A-Z");
+      repo.git("config", "filter.x.required", "true");
+      const later = Date.now() / 1000 + 3600;
+      utimesSync(join(path, "base.key"), later, later);
+      // The turn's own git read it since, so its stat is in the index.
+      inPath("-c", "filter.x.clean=", "-c", "filter.x.required=false", "update-index", "-q", "--refresh");
+      writeFileSync(join(path, ".gitignore"), "");
+      writeFileSync(join(path, "new.key"), "secret\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe(".gitignore\nnew.key\n");
+      expect(inPath("show", "HEAD:new.key")).toBe("SECRET\n");
+      // The time the driver gives the index meanwhile, later than any file's, does not stay.
+      const index = inPath("rev-parse", "--path-format=absolute", "--git-path", "index").trim();
+      expect(lstatSync(index).mtimeMs).toBeLessThan(Date.now() + 1000);
+    });
+
+    test("that writes a file beside the one it cleans has it in no commit of that turn (CORE-1614)", async () => {
+      const { git, path, inPath, repo } = withFilter(UPPER);
+      repo.git("config", "filter.x.clean", `echo cleaned > filter.log; ${UPPER}`);
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("base.key\n");
+    });
+
+    test.each([
+      ["and git does not read it again", false, false],
+      ["and git reads it again", true, false],
+      ["recorded, and git does not read it again", false, true],
+    ])(
+      "does not encrypt twice a file the base holds encrypted that the turn puts under git-crypt, %s (CORE-1614)",
+      async (_, touches, recorded) => {
+        const { repo, git, path, inPath } = withCrypt("hunter two\n");
+        utimesSync(join(path, "secret.txt"), OLD, OLD);
+        await git.commitAll(path, "turn");
+        const encrypted = inPath("rev-parse", "HEAD:secret.txt");
+        // As a base that lacks the rule holds it, and its checkout with no filter gives it.
+        writeFileSync(
+          join(path, "secret.txt"),
+          execFileSync("git", ["cat-file", "blob", encrypted.trim()], { cwd: path, env: repo.env }),
+        );
+        writeFileSync(join(path, ".gitattributes"), "# none\n");
+        await git.commitAll(path, "turn");
+        expect(inPath("rev-parse", "HEAD:secret.txt")).toBe(encrypted);
+        const before = git.head(path);
+        writeFileSync(join(path, ".gitattributes"), "secret.txt filter=git-crypt\n");
+        if (touches) utimesSync(join(path, "secret.txt"), LATER, LATER);
+
+        const clean = repo.git("config", "filter.git-crypt.clean").trim();
+        const conversions = recorded
+          ? { filters: { "filter.git-crypt.clean": clean }, files: {}, keys: {} }
+          : undefined;
+        await git.commitAll(path, "turn", conversions, before, undefined, git.cleanPrograms(path));
+
+        expect(inPath("rev-parse", "HEAD:secret.txt")).toBe(encrypted);
+      },
+    );
+
+    test("does not put back a secret the turn encrypted with git-crypt when git-crypt fails since: nothing is committed (CORE-1614)", async () => {
+      const { repo, git, base, path, inPath } = withCrypt("hunter two\n");
+      repo.git("config", "filter.git-crypt.required", "true");
+      const asAgent = (...args: string[]): string =>
+        inPath("-c", "user.name=agent", "-c", "user.email=agent@example.invalid", ...args);
+      asAgent("add", "--renormalize", "secret.txt");
+      asTurn(asAgent).commits();
+      expect(inPath("show", "HEAD:secret.txt")).toMatch(/^\0GITCRYPT\0/);
+      const head = git.head(path);
+      repo.git("config", "filter.git-crypt.clean", "exit 1");
+      utimesSync(join(path, "secret.txt"), LATER, LATER);
+
+      await expect(
+        git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path)),
+      ).rejects.toMatchObject({ cause: "secret.txt: clean filter 'git-crypt' failed" });
+      expect(git.head(path)).toBe(head);
+    });
+
     test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", async () => {
       const { git, path, inPath, stageRaw } = withFilter(UPPER);
       stageRaw("two\nlines.key", "secret\n");
