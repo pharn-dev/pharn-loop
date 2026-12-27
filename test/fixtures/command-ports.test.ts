@@ -14,6 +14,7 @@ import { newRunId } from "../../src/driver/run-id.js";
 import { fixturePorts, hostSandbox, readRunLog } from "../support/driver-harness.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { letEndSoon } from "../support/let-end.js";
+import { startedByNpx } from "../support/started-by-npx.js";
 import { waitFor } from "../support/wait.js";
 
 const ports = createCommandPorts(isolatedGitEnv());
@@ -88,6 +89,24 @@ describe("the gate", () => {
     expect(await ports.gate.run(request("test -f here.txt", dir))).toEqual({ exitCode: 0, timedOut: false, tail: "" });
     // Standard input is empty: read finds no line and fails.
     expect(await ports.gate.run(request("read -r line", dir))).toEqual({ exitCode: 1, timedOut: false, tail: "" });
+  });
+
+  test("a command finds the worktree's own programs, then the checkout's node_modules/.bin that npx puts first last (CORE-1599)", async () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const worktree = scratch();
+    const { env, writeTool } = startedByNpx(repo);
+    const { gate } = createCommandPorts(env);
+    const exits = async (command: string, setup: boolean): Promise<unknown> =>
+      await gate.run({ ...request(command, worktree), setup });
+    for (const setup of [true, false]) {
+      writeTool(repo.dir, "sh", 9);
+      writeTool(repo.dir, "pharn-loop-test-tool", 5);
+      expect(await exits("pharn-loop-test-tool", setup)).toMatchObject({ exitCode: 5 });
+      writeTool(worktree, "pharn-loop-test-tool", 4);
+      expect(await exits("pharn-loop-test-tool", setup)).toMatchObject({ exitCode: 4 });
+      rmSync(join(worktree, "node_modules"), { recursive: true });
+    }
   });
 
   test("puts the request's directories, inside its working directory, first on the PATH in order, and none when it has none", async () => {

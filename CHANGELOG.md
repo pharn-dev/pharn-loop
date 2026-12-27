@@ -183,6 +183,25 @@ All notable changes to pharn-loop are recorded here. The format follows
   leaves running ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). A process that an agent turn, or a program
   of git's configuration, started there could write the code under test where no commit holds it while the gate ran, and
   the run ended green. `run`, `resume` and `answer` now refuse there and name what lets them start.
+- A program in the `node_modules/.bin` of the checkout, or of a directory above it, which `npx` puts first on the
+  `PATH`, no longer stands in for another one of a run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)),
+  except where a gate command runs `npm run` ([limits](./docs/LIMITS.md#the-driver-today)). A
+  `node` an agent turn put there passed the gate with no test run, a `python3` hid a deleted Python test from
+  pharn-guard, and a `git` could rewrite the state of a run that waits for answers. The setup and gate commands now
+  find the worktree's own programs in its place and the checkout's last; the run's git and pharn-guard do not look
+  there at all. On Linux `run` takes no `bwrap` that is in the repository.
+- The agent and the read of its version are found on one `PATH`, the checkout's `node_modules/.bin` last and no
+  entry that leads into the run's worktree on it, so no relative or empty one
+  ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). With `pnpm exec`, a `claude` that a turn left in the
+  worktree could start as the next turn, outside the agent's own sandbox. An agent that only the setup command
+  installs in the worktree is no longer found: install it for your user, or in the checkout when you start the run
+  with `npx`, since `pnpm exec` names no directory of the checkout unless it is a pnpm workspace.
+- A turn that commits a program in a `node_modules/.bin`, a link in place of that directory or of `node_modules`, or a
+  change of the program that a link there leads to, stops the run `needs-person (gate-command-changed)`
+  ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). A project that does not ignore `node_modules`, and
+  whose setup command writes a program there or links the directory, is stopped at entry. The summary says how to go
+  on: add `node_modules` to `.gitignore`, with no `/` at its end, and untrack what git holds there, or commit the
+  change yourself.
 - What a step leaves running is ended wherever it moved to, or stops the run ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A process that an agent turn, a filter
   at the driver's commit of a turn, the setup command, a gate command or a program of git's configuration at the start of
   `run` started in a process group or session of its own outlived the step. It could wait for a gate command to make

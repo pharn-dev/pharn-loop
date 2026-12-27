@@ -1204,11 +1204,13 @@ describe("gate commands from package.json", () => {
     expect(result.stderr).toContain("local\n");
   });
 
-  test("the setup, agent and gate commands get the PATH run was started with, its relative entry first", async () => {
+  // The agent starts in the run's worktree, where a relative entry would find a program an earlier turn left (CORE-1599).
+  test("the setup and gate commands get the PATH run was started with, its relative entry first, the agent without it", async () => {
     const repo = newRepo();
     const relativeFirst = 'case "$PATH" in tools:*) ;; *) exit 1 ;; esac';
+    const noRelative = 'case ":$PATH:" in *:tools:*) exit 1 ;; esac';
     const result = await runCli(
-      ["run", TASK, "--setup", relativeFirst, "--agent-command", `${relativeFirst} && ${WRITES_FEATURE}`].concat([
+      ["run", TASK, "--setup", relativeFirst, "--agent-command", `${noRelative} && ${WRITES_FEATURE}`].concat([
         "--gate",
         relativeFirst,
         "--gate",
