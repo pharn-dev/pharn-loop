@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -664,6 +664,9 @@
   - **Code that a hook or a program writes the same way, when a turn of another run set it while this run was at its
     entry.** This run has no record yet, and takes it for yours ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). The other run
     stops and names it: do not trust a green of this one then.
+  - **Code that a program writes the same way, when an earlier run's turn set it in the `config.worktree` of the linked
+    worktree you start `run` in.** With `extensions.worktreeConfig` on, which `git sparse-checkout` turns on, git copies that
+    file into the run's new worktree, and no run compares it ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)).
   - **Code that a file of the commit writes the same way when a hook you installed runs it.** Your hook runs
     `tools/hook.sh`, as husky's runs `.husky/pre-commit`; a turn changes that file, and a `git fetch` in the setup
     command runs the hook. The hook itself did not change, so it does not stop the run (below), and its text does
