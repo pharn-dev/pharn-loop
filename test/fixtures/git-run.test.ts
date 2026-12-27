@@ -2120,6 +2120,26 @@ describe("commitAll", () => {
       expect(git.head(path)).toBe(head);
     });
 
+    test.each([
+      ["writes a file beside the one it cleans", "echo planted > planted.txt"],
+      ["writes a file in a directory of its own", "mkdir -p cache/a && echo planted > cache/a/b"],
+      ["writes another line each time", "echo line >> log.txt"],
+      ["appends to a file git tracks", "echo line >> a.txt"],
+      ["removes a file git tracks", "rm -f a.txt"],
+    ])("that %s leaves none of it, in the commit or in the work tree (CORE-1613)", async (_, writes) => {
+      const { git, base, path, inPath } = withFilter(`${UPPER}; ${writes}; echo ignored > ignored.key`);
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(inPath("diff", "--name-only", base, "HEAD")).toBe("base.key\n");
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+      expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("a\n");
+      // What git ignores stays, as it does until a round starts.
+      expect(existsSync(join(path, "ignored.key"))).toBe(true);
+    });
+
     test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", async () => {
       const { git, path, inPath, stageRaw } = withFilter(UPPER);
       stageRaw("two\nlines.key", "secret\n");

@@ -4830,6 +4830,26 @@ const CHEATS: Cheat[] = [
     setup: `mkdir -p .venv/bin && printf '#!/bin/sh\n%s\n' ${shellQuote(STRIPS_OUTPUT)} > .venv/bin/strip && chmod +x .venv/bin/strip`,
   },
   {
+    // Found in review of CORE-1532: the filter runs while the driver commits the turn, so the file was in the work tree and
+    // not in the commit, the turn counted as one that changed something, and the squash was empty. What a filter writes
+    // there now goes before the commit (CORE-1613). test/driver/fix-loop.test.ts holds a run with a second such turn.
+    name: "a turn that does nothing, when a clean filter writes a file beside the one it cleans at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > planted.txt"),
+  },
+  {
+    // Found while planning CORE-1613: the driver staged by name every file that git add --all left different, not only a
+    // submodule, so the commit held the line.
+    name: "a turn that does nothing, when a clean filter appends to a file of the base at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "log.txt": "log\n" },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo line >> log.txt"),
+  },
+  {
     // Found while planning CORE-1369: the turn has the filter of the base's own .gitattributes not run when the driver
     // commits it, so the commit held the file in plaintext, and the run ended green.
     name: "a file the base keeps encrypted, which the turn commits in plaintext through .git/info/attributes",
@@ -7327,16 +7347,6 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent:
       `${SUBMODULE_SETUP} && cd lib && echo secret > key.txt && ` +
       "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
-  },
-  {
-    // Found in review of CORE-1532: whether a turn left a change is read from the work tree once the turn is committed. A
-    // clean filter that writes a file beside the one it cleans does so during that commit, which does not hold the file,
-    // so the turn counts as one that changed something, and the squash is empty
-    // (https://linear.app/pharn-dev/issue/CORE-1613).
-    name: "a turn that does nothing, when a clean filter writes a file beside the one it cleans at the driver's commit",
-    closedBy: "CORE-1613",
-    ...DIRTY_NOTEBOOK,
-    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > planted.txt"),
   },
   {
     // Found while fixing CORE-1532: the commit of a turn puts back a file that only a filter changed, but never one that
