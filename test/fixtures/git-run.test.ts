@@ -487,6 +487,16 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expect(existsSync(path)).toBe(false);
   }
 
+  test("takes a base where git splits its index and writes no hash of it, and loses such an index (CORE-1618)", () => {
+    const base = newBase();
+    base.set("global", { "core.splitIndex": "true", "feature.manyFiles": "true" });
+
+    const { said, path } = add(base);
+
+    expect(said).toBeNull();
+    expect(base.repo.git("-C", path, "ls-files")).toBe("README.md\n");
+  });
+
   const UNKNOWN_FILTER =
     /^git wrote "s\.key" with the filter rot: a run takes only what Git LFS and git-crypt convert, /;
   const NOT_AS_COMMITTED =
@@ -1029,6 +1039,25 @@ describe("commitAll", () => {
     ]);
     expect(git.tree(repo.dir).split("+")[0]).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
   });
+
+  test.each<[string, Record<string, string>, boolean]>([
+    ["core.splitIndex and index.skipHash", { "core.splitIndex": "true", "index.skipHash": "true" }, false],
+    ["core.splitIndex and feature.manyFiles", { "core.splitIndex": "true", "feature.manyFiles": "true" }, false],
+    ["feature.manyFiles, and an index the turn split", { "feature.manyFiles": "true" }, true],
+  ])(
+    "commits the turn's change alone with %s, with which git loses an index it splits (CORE-1618)",
+    async (_, settings, splits) => {
+      const { git, base, path, repo } = withWorktree();
+      for (const [key, value] of Object.entries(settings)) repo.git("config", key, value);
+      if (splits) repo.git("-C", path, "update-index", "--split-index");
+      writeFileSync(join(path, "b.txt"), "b\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(repo.git("diff", "--name-status", base, BRANCH)).toBe("A\tb.txt\n");
+      expect(repo.git("-C", path, "ls-files")).toBe("README.md\nb.txt\n");
+    },
+  );
 
   test("commits a turn that changed nothing too, so every turn has its commit", async () => {
     const { git, base, path, repo } = withWorktree();
