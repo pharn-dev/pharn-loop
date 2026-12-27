@@ -28,7 +28,7 @@ import {
 } from "../../src/gate/pharn-guard.js";
 import { findSandbox } from "../../src/gate/sandbox.js";
 import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.js";
-import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
+import { createGateChangesPort, createWatchAfterSetupPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
 import { leftSince, stepMark } from "../../src/left-running.js";
@@ -251,6 +251,7 @@ export function fixturePorts(
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
+    watchAfterSetup: createWatchAfterSetupPort(git),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),

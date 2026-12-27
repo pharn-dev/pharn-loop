@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
 import { namesPlaceholder } from "./agents/template.js";
@@ -65,6 +65,7 @@ import { shellWord } from "./gate/shell.js";
 import { otherGitDir, readAsShown, replacedObjects, writtenSince } from "./gate/shown.js";
 import {
   createGateChangesPort,
+  createWatchAfterSetupPort,
   gateWatch,
   ignoredGateFiles,
   manifestRepeats,
@@ -144,7 +145,13 @@ import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
 import { asidesOf, markIdle, removeStamp, touchedSince } from "./work-tree-files.js";
-import { foldsLetterCase, placeRefusal, type RepositoryPlaces, worktreePath } from "./worktree-path.js";
+import {
+  foldsLetterCase,
+  placeRefusal,
+  programsFoldLetterCase,
+  type RepositoryPlaces,
+  worktreePath,
+} from "./worktree-path.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
 export interface Io {
@@ -753,7 +760,7 @@ async function runFrom(
   // A name finds a file, and a program, in any letter case where the file system that holds it does not tell case apart. The
   // worktree's is asked again once the worktree is there: before, no name may tell. A shell is in /bin, npm beside node.
   const guessed = foldsLetterCase(path);
-  const programsFold = ["/bin", dirname(process.execPath)].some(foldsLetterCase);
+  const programsFold = programsFoldLetterCase();
   const reachOf = (reads: Git, copy: string, hidden: readonly string[] = [], folds = guessed) => {
     if (setup === null) return { files: [], commands: [], unread: [] };
     const held = setupBaseOf(reads, root, base, copy, hidden, folds);
@@ -2166,6 +2173,15 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
+    watchAfterSetup: (request) => {
+      const watch = createWatchAfterSetupPort(git)(request);
+      const added = watch.files.filter((path) => !request.watch.files.includes(path));
+      if (added.length > 0) {
+        const named = escapeControlCharacters(added.join(", "));
+        io.stdout(`gate files the setup command names in a submodule it checked out: ${named}\n`);
+      }
+      return watch;
+    },
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),

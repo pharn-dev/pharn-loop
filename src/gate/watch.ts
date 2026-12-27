@@ -6,6 +6,7 @@ import type { Conversions, GateWatch } from "../driver/state.js";
 import {
   byteText,
   type Git,
+  NotItsIdError,
   pathBytes,
   pathText,
   ReadTimeLimitError,
@@ -14,6 +15,7 @@ import {
   UnreadableObjectError,
 } from "../git.js";
 import { foldedPath, unicodePath } from "../letter-case.js";
+import { foldsLetterCase, programsFoldLetterCase } from "../worktree-path.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -45,7 +47,8 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   (setupReach: one its text, a script it runs or a package manager's settings name, then one such a file names, and
 //   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
 //   inside each checked-out submodule, in its own work tree against the commit the base records for it. A name the setup
-//   command gives finds a file as the file system does, in another letter case too where that one folds it (CORE-1600). The
+//   command gives finds a file as the file system does, in another letter case too where that one folds it (CORE-1600). In a
+//   submodule the checkout does not hold it is looked up once the entry's setup command has checked that out (CORE-1603). The
 //   patterns are matched here and not by git, whose `icase` folds ASCII letters alone (gateFileMatcher). A program that
 //   git holds in a node_modules/.bin at any depth is one too (LOCAL_PROGRAM), and so is the file a link there leads to.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
@@ -53,7 +56,8 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   node_modules among them, is not read.
 // What is not followed: a file a command executes or reads that no pattern lists and no word names, a path a script
 // computes, a file inside a directory git ignores as a whole, a workspace's own package.json but its install scripts and
-// the programs it links, a script the base does not define, the text of a file inside a submodule, a dependency from a registry or a git
+// the programs it links, a script the base does not define, the text of a file inside a submodule that neither the checkout
+// nor the entry's setup command has at the commit the base records, a dependency from a registry or a git
 // remote, and configuration from outside the repository. docs/LIMITS.md says so.
 
 /**
@@ -735,6 +739,50 @@ export function setupBaseOf(
         for (const [at, text] of of.texts(names.keys(), largest)) read.set(names.get(at) ?? at, text);
       }
     },
+  };
+}
+
+/** `base`, with a file whose content git cannot read here named and not followed, as one of a submodule that is not there. */
+function passingOver(base: SetupBase): SetupBase {
+  const passed = <Result>(read: () => Result): Result | undefined => {
+    try {
+      return read();
+    } catch (error) {
+      if (error instanceof NotItsIdError || error instanceof ReadTimeLimitError) throw error;
+      return undefined;
+    }
+  };
+  // Without what `ahead` reads, `read` asks for each file on its own.
+  const { ahead } = base;
+  return {
+    ...base,
+    read: (path) => passed(() => base.read(path)),
+    ...(ahead && { ahead: (paths, largest) => passed(() => ahead(paths, largest)) }),
+  };
+}
+
+/**
+ * The driver's `watchAfterSetup` port. `run` follows what the setup command reaches in a submodule as the checkout it is
+ * started in has it, and that one can lack the submodule, or the commit the base records for it: an agent turn of an
+ * earlier run can have removed it, and so does a clone that has not fetched it yet (CORE-1603). The entry's setup command
+ * has checked it out in the run's worktree, so what it reaches is read there again, at the commits the base records, by the
+ * same rule (setupBaseOf, setupReach). A file whose content the submodule's repository lacks, as a sparse checkout of a
+ * partial clone does, is named and not followed: it is not on disk, and nothing is fetched here.
+ */
+export function createWatchAfterSetupPort(
+  git: Pick<Git, "showFile" | "filesOf" | "gitlinks" | "holdTrees" | "holdsCommit">,
+): Ports["watchAfterSetup"] {
+  return ({ root, base, tree, setup, watch, objects }) => {
+    // A tree with no "+" has no checked-out submodule: `run` read all there is.
+    if (!tree.includes("+")) return watch;
+    const manifest = git.showFile(root, base, "package.json", objects);
+    const held = setupBaseOf(git, root, base, objects, [], foldsLetterCase(root));
+    const { files, commands } = setupReach(setup, manifest, passingOver(held), programsFoldLetterCase());
+    return {
+      scripts: [...new Set([...watch.scripts, ...watchedScripts(manifest, [], commands)])].sort(),
+      keys: watch.keys,
+      files: [...new Set([...watch.files, ...files])],
+    };
   };
 }
 

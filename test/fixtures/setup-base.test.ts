@@ -4,9 +4,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { gateFileMatcher, setupBaseOf, setupReach } from "../../src/gate/watch.js";
+import { createWatchAfterSetupPort, gateFileMatcher, setupBaseOf, setupReach } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
+import { copyRepositoryObjects } from "../../src/objects.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { forgeObject } from "../support/forged-tree.js";
 import { type PartialClone, partialClone } from "../support/partial-clone.js";
 
 const PACKAGES = 40;
@@ -300,5 +302,73 @@ describe("showFile in a partial clone", () => {
     expect(git.showFile(clone.dir, "HEAD", "docs/absent.md")).toBeNull();
     expect(git.showFile(clone.dir, "HEAD", "docs")).toBeNull();
     expect(existsSync(join(clone.dir, "docs"))).toBe(false);
+  });
+});
+
+describe("what the setup command reaches in a submodule it checked out in the run's worktree (CORE-1603)", () => {
+  const SETUP = "sh lib/tools/setup.sh";
+  const WATCH = { scripts: ["test"], keys: ["jest"], files: ["lib/tools/setup.sh"] };
+
+  /** A run's worktree of a checkout that records the submodule lib, whose files are `lib`, and has it not checked out. */
+  function worktree(lib: Record<string, string>) {
+    const origin = newRepo(lib);
+    origin.git("config", "uploadpack.allowFilter", "true");
+    origin.git("config", "uploadpack.allowAnySHA1InWant", "true");
+    const scripts = { prepare: "sh hooks.sh" };
+    const repo = newRepo({ "package.json": `${JSON.stringify({ scripts })}\n`, "hooks.sh": ":\n" });
+    repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", `file://${origin.dir}`, "lib");
+    repo.git("commit", "--quiet", "--message", "lib");
+    repo.git("submodule", "--quiet", "deinit", "--force", "lib");
+    const root = join(repo.dir, "..", "worktree");
+    repo.git("worktree", "add", "--quiet", "--detach", root);
+    const at = (...args: string[]): string => repo.git("-C", root, ...args);
+    /** The run's watch then, as the driver asks for it: with a git that fetches nothing. */
+    const watchThen = async () => {
+      const git = createGit(repo.env);
+      const base = git.head(root);
+      const { objects, remove } = await copyRepositoryObjects(
+        repo.env,
+        join(repo.dir, ".git"),
+        [base],
+        [],
+        undefined,
+        false,
+      );
+      onTestFinished(remove);
+      const request = { root, base, tree: git.tree(root), setup: SETUP, watch: WATCH, objects };
+      return createWatchAfterSetupPort(git)(request);
+    };
+    return { root, at, watchThen, origin };
+  }
+
+  test("counts too, with the package scripts it names, and nothing is taken out", async () => {
+    const run = worktree({ "tools/setup.sh": "sh lib/tools/install.sh\nnpm run prepare\n", "tools/install.sh": ":\n" });
+    expect(await run.watchThen()).toBe(WATCH);
+    run.at("-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init");
+    expect(await run.watchThen()).toEqual({
+      scripts: ["postprepare", "prepare", "preprepare", "test"],
+      keys: ["jest"],
+      files: ["lib/tools/setup.sh", "hooks.sh", "lib/tools/install.sh"],
+    });
+  });
+
+  test("a file that a sparse partial clone lacks is named and not followed, and stops nothing", async () => {
+    const files = { "tools/setup.sh": "cat lib/docs/a.md; sh lib/tools/b.sh\n", "tools/b.sh": ":\n" };
+    const run = worktree({ ...files, "docs/a.md": "sh c.sh\n", "docs/c.sh": ":\n" });
+    const lib = join(run.root, "lib");
+    run.at("clone", "--quiet", "--filter=blob:none", "--no-checkout", `file://${run.origin.dir}`, lib);
+    run.at("-C", lib, "sparse-checkout", "set", "tools");
+    run.at("-C", lib, "checkout", "--quiet");
+    expect(existsSync(join(lib, "docs"))).toBe(false);
+    expect((await run.watchThen()).files).toEqual(["lib/tools/setup.sh", "lib/docs/a.md", "lib/tools/b.sh"]);
+  });
+
+  test("a file of the submodule that does not hold what its id names is an error", async () => {
+    const run = worktree({ "tools/setup.sh": "sh lib/tools/install.sh\n", "tools/install.sh": ":\n" });
+    const lib = join(run.root, "lib");
+    run.at("clone", "--quiet", run.origin.dir, lib);
+    const id = run.origin.git("rev-parse", "HEAD:tools/setup.sh").trim();
+    forgeObject({ ...run.origin, dir: lib }, id, ":\n", "blob");
+    await expect(run.watchThen()).rejects.toThrow(`git's object ${id} does not hold what its id names`);
   });
 });

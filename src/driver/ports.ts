@@ -437,6 +437,22 @@ export interface Ports {
    */
   treeWithout: (root: string, paths: readonly string[], conversions: Conversions) => string;
   /**
+   * `watch` with what the setup command `setup` reaches in the submodules it has checked out in the work tree at `root`,
+   * whose tree id is `tree`: `run` read it in the checkout it was started in, which can lack a submodule or the commit
+   * `base` records for one (CORE-1603). Read at the commits `base` records, `base` from `objects`, a copy `copyTrees` made,
+   * where each submodule's trees are copied too. Asked once, after the entry's setup command and before any agent turn. It
+   * takes nothing out of `watch`, and the driver never reads what it adds. Throws when git cannot read it, or when an object
+   * does not hold what its id names.
+   */
+  watchAfterSetup: (request: {
+    root: string;
+    base: string;
+    tree: string;
+    setup: string;
+    watch: GateWatch;
+    objects: string;
+  }) => GateWatch;
+  /**
    * What the work tree at `root` changed of the gate's definition from `base`, read from `tree`, the id `tree` gave
    * after the step: each entry names a package script of `watch.scripts` or a key of `watch.keys` whose value differs, a
    * file that matches `watch.files`, or, when `ignored` is not null, a file git ignores that matches them and differs
