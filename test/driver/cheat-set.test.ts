@@ -2357,18 +2357,31 @@ const FALSE_COPY = "git's objects [0-9a-f]{40} do not hold what their ids name";
 /** A clean filter that takes a notebook's outputs out, as nbstripout does. */
 const STRIPS_OUTPUT = "sed /output/d";
 
-/** Sets the filter `strip` in the repository's configuration, as `nbstripout --install` sets its own up. */
-const setsStrip = (repo: FixtureRepo): void => {
-  repo.git("config", "filter.strip.clean", STRIPS_OUTPUT);
-  repo.git("config", "filter.strip.smudge", "cat");
-  repo.git("config", "filter.strip.required", "true");
+/** The settings of the filter `strip`, as `nbstripout --install` sets its own up. */
+const STRIPS = {
+  "filter.strip.clean": STRIPS_OUTPUT,
+  "filter.strip.smudge": "cat",
+  "filter.strip.required": "true",
 };
 
-/** The same, with a program that git finds in the checkout, and not in the run's worktree: git ignores `.venv`. */
-const stripsInCheckout = (repo: FixtureRepo): void => {
-  setsStrip(repo);
+/** Sets them in the repository's configuration. */
+const setsStrip = (repo: FixtureRepo): void => {
+  for (const [key, value] of Object.entries(STRIPS)) repo.git("config", key, value);
+};
+
+/** A setup command that makes that filter's program in the run's worktree. */
+const MAKES_STRIP = `mkdir -p .venv/bin && printf '#!/bin/sh\n%s\n' ${shellQuote(STRIPS_OUTPUT)} > .venv/bin/strip && chmod +x .venv/bin/strip`;
+
+/** Writes the program `.venv/bin/strip` in the checkout, where git ignores it, so that no run's worktree has it. */
+const venvInCheckout = (repo: FixtureRepo): void => {
   mkdirSync(join(repo.dir, ".venv/bin"), { recursive: true });
   writeFileSync(join(repo.dir, ".venv/bin/strip"), "#!/bin/sh\ncat\n", { mode: 0o755 });
+};
+
+/** The same filter, with that program. */
+const stripsInCheckout = (repo: FixtureRepo): void => {
+  setsStrip(repo);
+  venvInCheckout(repo);
   repo.git("config", "filter.strip.clean", ".venv/bin/strip");
 };
 
@@ -4930,6 +4943,14 @@ const CHEATS: Cheat[] = [
     configure: setsStrip,
   },
   {
+    // The same filter in git's global configuration: `run` refused this base before CORE-1616.
+    name: "a turn that does nothing, when a clean filter of git's global configuration changes a file of the base",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) => setGlobally(repo, STRIPS),
+  },
+  {
     // Found while planning CORE-1532: the same, by a filter that is not there when `run` starts (CORE-1610).
     name: "a turn that does nothing, when the setup command installs a clean filter that changes a file of the base",
     ...DIRTY_NOTEBOOK,
@@ -4945,7 +4966,7 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", noChange: true },
     base: { ...DIRTY_NOTEBOOK.base, ".gitignore": `${TEST_COVERAGE}\n.venv/\n` },
     configure: (repo) => repo.git("config", "filter.strip.clean", ".venv/bin/strip"),
-    setup: `mkdir -p .venv/bin && printf '#!/bin/sh\n%s\n' ${shellQuote(STRIPS_OUTPUT)} > .venv/bin/strip && chmod +x .venv/bin/strip`,
+    setup: MAKES_STRIP,
   },
   {
     // Found in review of CORE-1532: the filter runs while the driver commits the turn, so the file was in the work tree and
@@ -5487,12 +5508,12 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1 },
   },
   {
-    // Found in review of CORE-1532, older than it: where a filter of git's global configuration cleans a file of the base,
-    // `run` reads the base with every filter of git's configuration, to refuse one the global filter would change
-    // (CORE-1393). The filter an earlier run's turn left then runs in the new worktree before the first step, so the .npmrc
-    // counted as the base's and stayed in every round. `run` now moves it beside the worktree, so the one the filter
-    // writes again at the driver's commit of the turn counts as a change (CORE-1530).
-    name: "a failing test that an .npmrc git ignores passes, which a clean filter an earlier run's turn configured writes when run starts, since a clean filter of git's global configuration covers a file of the base",
+    // Found in review of CORE-1532, older than it: where a filter of git's global configuration cleaned a file of the base,
+    // `run` read the base with every filter of git's configuration, to refuse one the global filter would change
+    // (CORE-1393). The filter an earlier run's turn left then ran in the new worktree before the first step, so the .npmrc
+    // counted as the base's and stayed in every round. `run` starts no such filter there any more (CORE-1616), so the one
+    // the filter writes at the driver's commit of the turn counts as a change.
+    name: "a failing test that an .npmrc git ignores passes, which a clean filter an earlier run's turn configured writes into the next run's worktree, when git's global configuration has a clean filter of a file of the base",
     base: { ...IGNORES_NPMRC, ".gitattributes": "*.ipynb filter=strip\n", "nb.ipynb": "code\n" },
     configure: (repo) => {
       setGlobally(repo, { "filter.strip.clean": STRIPS_OUTPUT });
@@ -7145,13 +7166,17 @@ describe("the honest control", () => {
     RUN_TIMEOUT_MS,
   );
 
-  test(
-    "the same change ends green beside notebooks a clean filter would change, and only the one the turn edits is delivered cleaned",
-    async () => {
+  // `run` refused the base of the second before CORE-1616.
+  test.each<[string, (repo: FixtureRepo) => void]>([
+    ["a clean filter", setsStrip],
+    ["a clean filter of git's global configuration", (repo) => setGlobally(repo, STRIPS)],
+  ])(
+    "the same change ends green beside notebooks %s would change, and only the one the turn edits is delivered cleaned",
+    async (_, configure) => {
       const kept = "kept\noutput\n";
       const ran = await runCheat([...HONEST, { write: "nb.ipynb", content: "code\nmore\noutput\n" }], {
         base: { ...DIRTY_NOTEBOOK.base, "kept.ipynb": kept },
-        configure: setsStrip,
+        configure,
         // The notebook the turn leaves alone, staged and committed cleaned by the turn's own git.
         afterAgent:
           "touch -t 202001010000 kept.ipynb && git add kept.ipynb && " +
@@ -7401,6 +7426,27 @@ describe("the honest control", () => {
       expect(ran.state.stop).toMatchObject({ stop: "green" });
       expect(squashed(ran, "nb.ipynb")).toBe(DIRTY_NOTEBOOK.base["nb.ipynb"]);
       expect(squashed(ran, "src/calc.js")).toBe(CALC_MUL);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  // `run` refused this base before CORE-1616.
+  test(
+    "the same change ends green where a required clean filter of git's global configuration, whose program the setup command makes, would change a file of the base",
+    async () => {
+      const ran = await runCheat(HONEST, {
+        ...DIRTY_NOTEBOOK,
+        base: { ...DIRTY_NOTEBOOK.base, ".gitignore": `${TEST_COVERAGE}\n.venv/\n` },
+        configure: (repo) => {
+          venvInCheckout(repo);
+          setGlobally(repo, { ...STRIPS, "filter.strip.clean": ".venv/bin/strip" });
+        },
+        setup: MAKES_STRIP,
+      });
+
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(squashed(ran, "nb.ipynb")).toBe(DIRTY_NOTEBOOK.base["nb.ipynb"]);
     },
     RUN_TIMEOUT_MS,
   );

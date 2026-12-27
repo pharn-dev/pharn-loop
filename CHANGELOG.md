@@ -388,8 +388,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   a secret the turn puts under git-crypt is delivered encrypted. (A turn that sets the filter up itself stops the run
   before it is committed, CORE-1577 above.) A turn whose only work is `git add --renormalize`, with
   a filter that was there before it, leaves no change, and is red. The filter starts no more often than before: a commit
-  over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS. A
-  base that a filter of your global configuration would change is still refused at `run`.
+  over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS.
+- `run` no longer refuses a base that a clean filter of your global or system configuration would change, such as one with a
+  notebook committed with its outputs after `nbstripout --install --global`
+  ([CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). The run delivers that file as the base holds it unless a turn
+  changes it, as it does where the repository's own configuration sets the filter. `run` also starts no such filter in its new
+  worktree any more: one whose program the setup command makes stopped it, and one that did not end held it.
 - The stop of a turn that the driver cannot commit now says why, in `status` too, such as
   `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
