@@ -1578,22 +1578,32 @@
       still there, until you say that it is yours (next item). Where `answer` or `resume` refused, undo the change and call it again, and the same run goes on.
     - **The next run asks** ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `.git/hooks` and `.git/config` outlive a run,
       and `pharn-loop clean` does not touch them. So a run also keeps what it found there before its first agent turn, in
-      `<id>.git-settings.json` beside its seal, and removes that file at its end when it changed nothing. Otherwise the next
-      `run` names what is not as it was before that turn, and refuses before it makes anything or starts a program from
-      there. What you undo needs no more. `pharn-loop git-settings accept` takes the rest as yours, and names it.
-      - What a run changed counts while it is not **as before** the run: a hook that a turn wrote and that changes itself
-        once your own git starts it is still named.
-      - After a run that could not compare at its end, since Ctrl-C, a kill or a crash ended it, a comparison failed or
-        something it started still runs, **every** change since it recorded them counts, yours too. Of ten ordinary things
-        a person does in the checkout, six then need one `git-settings accept`: `git push -u`, `git branch -D` of a branch
-        that tracks one, Git Town, a credential manager, `gh`'s default repository and husky's first install. After a run
-        that ended by itself none does, unless it is the setting that the run named.
-      - What counts is what every worktree of the repository shares: not a worktree's own `config.worktree`, and not a
-        hooks directory in a worktree, which a relative `core.hooksPath` names.
-      - Not covered: a second hook or setting that a program a turn left writes once your own git starts it, after the run
-        ended; the "yes" of an agent that types the command itself, which nothing tells from yours; what runs as your user in
-        no sandbox, which can remove the file as it can the seal, though while the run goes on its driver writes the file
-        again; a repository moved after the run, whose files are kept under its old place; and what a run of an older
+      `<id>.git-settings.json` beside its seal, and compares it once more at its end. That file goes only when nothing of the
+      run can still run and nothing differs. Otherwise the next `run` names what is not as it was before that turn, and
+      refuses before it makes anything or starts a program from there. So does a `resume` of a run that was killed before
+      its own first turn. What you undo needs no more. `pharn-loop git-settings accept` takes the rest as yours, and names it.
+      - What counts is each hook and setting that is not **as before** the run, whoever changed it since: a hook that a turn
+        wrote and that changes itself once your own git starts it is still named, and so is what you changed yourself
+        while the file is there. A list of what the turn changed would not be whole: a turn can hide one change behind
+        another. So after a run that was killed, that stopped for a changed setting, or that stopped while something of it may
+        still run, a command of yours that [would stop a run](../measurements/git-settings-writers.md), such as
+        `git push -u`, `git branch -D` of a branch that tracks one or an install of husky, needs one `git-settings accept`.
+        After any other run none does, but for one you type while the run's check goes on.
+      - After a run that was killed, the next one refuses while the process of that run's step still runs. For anything else
+        that run may have left running it waits up to a minute, then refuses and names it. End it. `git-settings accept`
+        takes such a process as yours, but not that of the step. `clean` keeps the run for the same reason.
+      - When git cannot read the configuration, `run` and `accept` both refuse and take nothing: repair the file first. When
+        the file of the run cannot be read, as one of another version, `accept` shows all that is there now.
+      - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
+        writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
+        `git-settings` refuse any other, and say what to remove.
+      - What counts is what every worktree of the repository shares: not a worktree's own `config.worktree` (known gap
+        above), and not a hooks directory in a worktree, which a relative `core.hooksPath` names.
+      - Not covered: a second hook or setting that a program a turn left writes once your own git starts it, after you
+        accepted; the "yes" of an agent that types the command itself, which nothing tells from yours; what runs as your user in
+        no sandbox, which can remove the file as it can the seal, and then end the driver, which writes the file again before
+        each step and at its end, or put another `.git` in your checkout; a repository moved after the run, whose files are
+        kept under its old place; and what a run of an older
         pharn-loop left, which kept no such file. After one, read `.git/config`, the files it includes, `.git/hooks` and the
         directory `core.hooksPath` names yourself.
     - **What an honest turn does that stops a run** ([measured](../measurements/git-settings-writers.md) on 70 ordinary commands,
@@ -2857,7 +2867,10 @@ the run's state keeps them. What this does not do:
 - **A self-hosted runner is `local`.** It is a machine someone keeps, maybe a developer's, and it
   needs an acceptance. So does a container you start: the driver cannot tell one that mounts your home
   directory or your credentials from one that does not. Other CI services are `local` too until
-  they are supported.
+  they are supported. A job there that is cancelled during a run can keep every later one in the same checkout from
+  starting: the hooks and git settings are then held against what that run found (above), and `actions/checkout` can write
+  another token to `.git/config` for each job. Look at what the job's log names, on the runner, and run
+  `pharn-loop git-settings accept` there once. A step of the workflow that always runs it would take a turn's change too.
 - **An acceptance covers the repository, not a version of it.** It covers every later run, with
   whatever commits, gate commands and agent the repository then has, until `host revoke`. Runs
   already started go on, and `resume` and `answer` do not ask again: they go on with the place the
