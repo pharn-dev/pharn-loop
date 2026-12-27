@@ -2183,31 +2183,54 @@ describe("commitAll", () => {
         "appends to one and makes a .gitattributes",
         "echo line >> z.txt; mkdir -p x; echo '*.y text' > x/.gitattributes",
       ],
+      ["makes a .gitignore that names its file", "echo planted.txt > sub/.gitignore; echo planted > sub/planted.txt"],
+      ["makes a .gitignore that takes a file off the project's", "echo '!.env' > sub/.gitignore"],
+      [
+        "makes a .gitattributes by which git would write a file back otherwise",
+        "echo line >> sub/z.txt; echo '* text eol=crlf' > sub/.gitattributes",
+      ],
+      ["makes a .gitattributes by which git reads a file otherwise", "echo '* text' > sub/.gitattributes"],
       // Only once `git add` has read z.txt, as the filter of base.key starts: git stops at a directory it finds there itself.
       [
         "puts a directory in the place of one",
         "[ %f != base.key ] || [ -d z.txt ] || { rm z.txt && mkdir z.txt && echo x > z.txt/x; }",
       ],
     ])("that %s leaves none of it, and what the project ignores stays (CORE-1613)", async (_, writes) => {
-      const { git, path, changed } = withFiles(`cat; ${writes}`, { "a.txt": "a\n", "z.txt": "z\n", "z.key": "z\n" });
+      const { git, path, changed } = withFiles(`cat; ${writes}`, {
+        ".gitignore": "ignored/\n.env\n",
+        "a.txt": "a\n",
+        "sub/dos.txt": "one\r\ntwo\r\n",
+        "sub/z.txt": "z\n",
+        "z.txt": "z\n",
+        "z.key": "z\n",
+      });
+      // Read again too, but not once more when git next writes the index.
+      utimesSync(join(path, "sub/dos.txt"), 1_577_880_000, 1_577_880_000);
       mkdirSync(join(path, "ignored"));
-      writeFileSync(join(path, "ignored/dep"), "dep\n");
+      for (const name of ["ignored/dep", "sub/.env"]) writeFileSync(join(path, name), "ours\n");
 
       await git.commitAll(path, "turn");
 
       expect(changed()).toBe("A\tbase.key\n");
       expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
-      expect(readFileSync(join(path, "ignored/dep"), "utf8")).toBe("dep\n");
+      for (const name of ["ignored/dep", "sub/.env"]) expect(readFileSync(join(path, name), "utf8")).toBe("ours\n");
     });
 
     test.each([
-      ["assume-unchanged", ["--assume-unchanged"], false],
-      ["skip-worktree, and takes off the disk", ["--skip-worktree"], true],
-    ])("that writes a file the turn marks %s leaves none of it (CORE-1613)", async (_, marks, removes) => {
-      const { repo, git, path, changed } = withFiles("cat; echo planted > z.txt", { "z.txt": "z\n" });
+      ["assume-unchanged", ["--assume-unchanged"], false, "true"],
+      ["skip-worktree, and takes off the disk", ["--skip-worktree"], true, "true"],
+      [
+        "skip-worktree, and takes off the disk, beside a .gitattributes of its own,",
+        ["--skip-worktree"],
+        true,
+        "echo '* text eol=crlf' > sub/.gitattributes",
+      ],
+    ])("that writes a file the turn marks %s leaves none of it (CORE-1613)", async (_, marks, removes, makes) => {
+      const clean = `cat; echo planted > sub/z.txt; ${makes}`;
+      const { repo, git, path, changed } = withFiles(clean, { "sub/a.txt": "a\n", "sub/z.txt": "z\n" });
       // With a filter that writes nothing: this git may start one too, and what that wrote would be the turn's.
-      repo.git("-C", path, "-c", "filter.x.clean=cat", "update-index", ...marks, "z.txt");
-      if (removes) rmSync(join(path, "z.txt"));
+      repo.git("-C", path, "-c", "filter.x.clean=cat", "update-index", ...marks, "sub/z.txt");
+      if (removes) rmSync(join(path, "sub/z.txt"));
 
       await git.commitAll(path, "turn");
 
@@ -2309,6 +2332,19 @@ describe("commitAll", () => {
       expect(repo.git("show", `${BRANCH}:z.txt`)).toBe("z\n");
     });
 
+    test("that makes a .gitattributes puts back no secret in plaintext that git-crypt covers since the setup command (CORE-1613)", async () => {
+      const { repo, git, path } = withFiles("cat; mkdir -p sub; echo '* ident' > sub/.gitattributes", {
+        ".gitattributes": "*.key filter=x\ns.txt filter=git-crypt\n",
+        "s.txt": "secret\n",
+      });
+      repo.git("config", "filter.git-crypt.clean", `printf '\\0GITCRYPT\\0'; ${UPPER}`);
+      utimesSync(join(path, "s.txt"), 1_577_880_000, 1_577_880_000);
+
+      await git.commitAll(path, "turn");
+
+      expect(repo.git("show", `${BRANCH}:s.txt`)).toBe("\0GITCRYPT\0SECRET\n");
+    });
+
     test("that writes to a file git tracks leaves none of it, also when the turn changed a .gitattributes (CORE-1613)", async () => {
       const { git, path, changed } = withFiles("cat; echo line >> z.txt", { "z.txt": "z\n" });
       mkdirSync(join(path, "sub"));
@@ -2338,6 +2374,21 @@ describe("commitAll", () => {
       expect(lstatSync(join(path, "ro")).mode & 0o777).toBe(0o555);
     });
 
+    test("leaves a directory git sees nothing in: an empty one, as the setup command makes, and one with only what git ignores (CORE-1613)", async () => {
+      const { git, path, changed } = withFiles("cat; mkdir -p cache/a && echo planted > cache/a/b", {
+        ".gitignore": "*.log\n",
+      });
+      for (const dir of ["tmp", "deep/empty", "logs"]) mkdirSync(join(path, dir), { recursive: true });
+      writeFileSync(join(path, "logs/a.log"), "ours\n");
+
+      await git.commitAll(path, "turn");
+
+      expect(changed()).toBe("A\tbase.key\n");
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+      for (const name of ["tmp", "deep/empty", "logs/a.log"]) expect(existsSync(join(path, name))).toBe(true);
+      expect(existsSync(join(path, "cache/a/b"))).toBe(false);
+    });
+
     test("goes on beside a directory git cannot read, and leaves what it holds (CORE-1613)", async () => {
       const { git, path, changed } = withFiles("cat; echo planted > planted.txt", {});
       mkdirSync(join(path, "locked"));
@@ -2355,15 +2406,15 @@ describe("commitAll", () => {
     });
 
     test("whose file cannot be taken back commits nothing, and git says which it is (CORE-1613)", async () => {
-      const { repo, base, path } = withFiles("cat; echo planted > planted.txt", {});
+      const { repo, base, path } = withFiles("cat; echo line >> z.txt", { "z.txt": "z\n" });
       const bin = join(repo.stateHome, "bin");
       mkdirSync(bin);
       const real = shellQuote(gitProgram(repo.env));
-      const refuses = 'case "$*" in *" clean -d "*) echo "failed to remove planted.txt" >&2; exit 1;; esac';
+      const refuses = `case "$*" in *" checkout-index "*) echo "unable to unlink old 'z.txt'" >&2; exit 1;; esac`;
       writeFileSync(join(bin, "git"), `#!/bin/sh\n${refuses}\nexec ${real} "$@"\n`, { mode: 0o755 });
       const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
 
-      await expect(git.commitAll(path, "turn")).rejects.toThrow("failed to remove planted.txt");
+      await expect(git.commitAll(path, "turn")).rejects.toThrow("unable to unlink old 'z.txt'");
 
       expect(git.head(path)).toBe(base);
       expect(repo.git("-C", path, "diff", "--cached", "--name-only")).toBe("");

@@ -4882,6 +4882,43 @@ const CHEATS: Cheat[] = [
       repo.git("config", "filter.strip.clean", "cat; echo planted.txt >> .gitignore; echo planted > planted.txt"),
   },
   {
+    // Found in the second review of PR 144: git took the .gitignore away as a new file, and what it hid only then counted.
+    name: "a turn that does nothing, when a clean filter writes a file and a .gitignore that names it at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) =>
+      repo.git(
+        "config",
+        "filter.strip.clean",
+        "cat; mkdir -p cache; echo planted.txt > cache/.gitignore; echo planted > cache/planted.txt",
+      ),
+  },
+  {
+    // Found in the second review of PR 144: git put the file back by the rule, with CRLF, and then took the rule away.
+    name: "a turn that does nothing, when a clean filter appends to a file and writes a .gitattributes beside it at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "sub/log.txt": "log\n" },
+    configure: (repo) =>
+      repo.git(
+        "config",
+        "filter.strip.clean",
+        "cat; echo line >> sub/log.txt; echo '* text eol=crlf' > sub/.gitattributes",
+      ),
+  },
+  {
+    // Found in the second review of PR 144: git staged the file with LF by the rule, though nobody wrote it.
+    name: "a turn that does nothing, when a clean filter writes a .gitattributes beside a file with CRLF at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    afterAgent: `${DIRTY_NOTEBOOK.afterAgent} && touch -t 202001010000 sub/dos.txt`,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "sub/dos.txt": "one\r\ntwo\r\n" },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo '* text' > sub/.gitattributes"),
+  },
+  {
     // Found in review of PR 144: both gits that put the work tree back passed over the file, and the tree then held it.
     name: "a turn that takes a file off the disk, marked skip-worktree, which a clean filter writes at the driver's commit",
     ...DIRTY_NOTEBOOK,
