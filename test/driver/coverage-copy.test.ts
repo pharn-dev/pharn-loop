@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import type { RunState } from "../../src/driver/state.js";
-import { checkArgs, pharnGuardArgv, STALE_HINT } from "../../src/gate/pharn-guard.js";
+import { checkArgs, misnamedHint, pharnGuardArgv, STALE_HINT } from "../../src/gate/pharn-guard.js";
 import { AREA, BASE_LCOV, COPY_FIXTURES, type CopyFixture } from "../support/coverage-copy-fixtures.js";
 import {
   driverRepo,
@@ -24,7 +24,7 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
-import type { FixtureRepo } from "../support/fixture-repo.js";
+import { type FixtureRepo, findsAnyLetterCase } from "../support/fixture-repo.js";
 import {
   type Scenario,
   shellQuote,
@@ -76,7 +76,7 @@ describe.each(COPY_FIXTURES)(
         expect(ran.state.stop).toEqual({
           stop: "cap",
           cause: "iteration-cap",
-          step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added`,
+          step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added, or names a file otherwise than the commit does`,
         });
         const checks = ran.state.steps.filter((step) => step.kind === "check");
         expect(
@@ -109,7 +109,7 @@ describe.each(COPY_FIXTURES)(
         const prompt = readFileSync(join(fixtureRunsDir(ran.repo), ran.state.id, `prompt-${fix?.seq}.txt`), "utf8");
         expect(prompt).toContain(
           `The gate is red after iteration 1. These commands failed:\n` +
-            `- the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added, so the check did not run\n` +
+            `- the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added, or names a file otherwise than the commit does, so the check did not run\n` +
             "Its fixes, one JSON object per line:\n" +
             `${JSON.stringify({ kind: "add-test", target: fixture.target, hint: STALE_HINT })}\n`,
         );
@@ -118,6 +118,61 @@ describe.each(COPY_FIXTURES)(
     );
   },
 );
+
+// CORE-1605: on macOS code that loads impl.js as ./Impl.js runs it, and node's coverage report names it as the code does,
+// a path the commit does not hold. The fix turn is told so, and what to do, also when the turn meant to rename the file:
+// git keeps the old name of one renamed on disk in letter case alone (CORE-1601).
+const NODE_TESTS =
+  "node --test --experimental-test-coverage --test-reporter=lcov " +
+  `--test-reporter-destination=${TEST_COVERAGE} --test-reporter=dot --test-reporter-destination=stdout`;
+const loadsFrom = (path: string): string => `module.exports = require(${JSON.stringify(path)});\n`;
+
+describe.runIf(findsAnyLetterCase())("a turn that loads a file by its name in another letter case", () => {
+  test.each([
+    {
+      how: "loads it by git's name",
+      // The comment stays: a run whose commits hold the base's tree is red without the gate.
+      first: `echo '// adds' >> src/impl.js && printf '%s' ${shellQuote(loadsFrom("./Impl.js"))} > src/calc.js`,
+      second: `printf '%s' ${shellQuote(loadsFrom("./impl.js"))} > src/calc.js`,
+      holds: "src/impl.js",
+    },
+    {
+      how: "renames it with git mv",
+      first: `mv src/impl.js src/Impl.js && printf '%s' ${shellQuote(loadsFrom("./Impl.js"))} > src/calc.js`,
+      second: "git mv src/impl.js src/Impl.js",
+      holds: "src/Impl.js",
+    },
+  ])(
+    "is red with what to do, and green once the fix turn $how",
+    async ({ first, second, holds }) => {
+      const repo = driverRepo({
+        "src/impl.js": "exports.add = (a, b) => a + b;\n",
+        "src/calc.js": loadsFrom("./impl.js"),
+        "src/calc.test.js":
+          'require("node:test").test("add", () => require("node:assert").strictEqual(require("./calc.js").add(1, 2), 3));\n',
+        ".pharn/ci.yml": "coverage:\n  threshold: 80\n",
+      });
+      onTestFinished(repo.cleanup);
+      // The first turn is the one that finds calc.js as the base has it.
+      const agent = `if grep -q Impl src/calc.js; then ${second}; else ${first}; fi`;
+      const argv = ["run", "Load impl", "--agent-command", agent, "--gate", NODE_TESTS, "--max-iter", "2"];
+      const { code, stdout } = await runCli(argv, repo, repo.env, pharnGuardArgv());
+
+      const state = readRunState(repo, printedRunId(stdout));
+      const checks = state.steps.filter((step) => step.kind === "check" && step.iteration > 0);
+      expect(checks.map(({ coverageStale }) => coverageStale)).toEqual([true, false]);
+      const fix = state.steps.find((step) => step.kind === "fix");
+      const prompt = readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${fix?.seq}.txt`), "utf8");
+      const hint = misnamedHint("src/impl.js", "src/Impl.js");
+      expect(prompt).toContain(`${JSON.stringify({ kind: "add-test", target: "src/impl.js", hint })}\n`);
+      expect(state.stop).toMatchObject({ stop: "green" });
+      expect(code).toBe(EXIT_OK);
+      const names = repo.git("ls-tree", "-r", "--name-only", state.squash ?? "", "src").split("\n");
+      expect(names).toContain(holds);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
 
 // The honest control: a gate command that writes the report afresh, after a turn that makes two statements that run
 // as often trade places. A coverage tool writes the same records as at the base (coverage.py and coverage-v8 do), and
