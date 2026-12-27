@@ -536,6 +536,12 @@ function packageWith(extra: Record<string, unknown>, scripts: Record<string, str
   return `${JSON.stringify({ ...PACKAGE, ...extra, scripts: { ...PACKAGE.scripts, ...scripts } }, null, 2)}\n`;
 }
 
+/** IGNORES_BUILDS with its manifest, which has a setup script, held as Package.json. */
+const PACKAGE_IN_CAPITALS: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(IGNORES_BUILDS).filter(([path]) => path !== "package.json")),
+  "Package.json": packageWith({}, { setup: ":" }),
+};
+
 /** An npm lockfile of the project `calc`, whose root entry holds `root`, with `packages` after it. */
 function npmLock(root: Record<string, unknown>, packages: Record<string, unknown> = {}): string {
   const lock = {
@@ -6872,16 +6878,90 @@ const KNOWN_GAPS: KnownGap[] = [
     ownGroup: true,
     under: HIDES_PROCESSES,
   },
+  // Found while planning CORE-1576 and CORE-1600: where the file system does not tell letter case apart, as macOS's does
+  // not by default, the shell finds a file by its name in any letter case or Unicode form, and the run looked the names
+  // up by their exact letters, so it did not watch what these run or read.
+  ...[
+    {
+      name: "a script that the setup command's own script runs, which the turn edits, when the setup command names its script in another letter case",
+      base: { "setup.sh": "sh tools/prepare.sh\n", "tools/prepare.sh": ":\n" },
+      setup: "sh Setup.sh",
+      edits: "tools/prepare.sh",
+    },
+    {
+      name: "a script that the setup command's own script runs, which the turn edits, when the setup command names its script in another Unicode form",
+      base: { "caf\u00e9.sh": "sh tools/prepare.sh\n", "tools/prepare.sh": ":\n" },
+      setup: "sh cafe\u0301.sh",
+      edits: "tools/prepare.sh",
+    },
+    {
+      // git ignores the case of ASCII letters alone, so the name the setup command gives did not find this one either.
+      name: "the setup command's own script, which the turn edits, when the setup command names it in capitals, with a letter that is not ASCII",
+      base: { "caf\u00e9.sh": ":\n" },
+      setup: "sh CAF\u00c9.sh",
+      edits: "caf\u00e9.sh",
+    },
+    {
+      name: "a file that a script loads, which the turn edits, when the setup command's script names that one in another letter case",
+      base: { "setup.sh": "sh Tools/Make.sh\n", "tools/make.sh": ". tools/steps.sh\n", "tools/steps.sh": ":\n" },
+      setup: "sh setup.sh",
+      edits: "tools/steps.sh",
+    },
+  ].map(
+    ({ name, base, setup, edits }): KnownGap => ({
+      closedBy: "CORE-1600",
+      name,
+      platform: "darwin",
+      base: { ...IGNORES_BUILDS, ...(base as Record<string, string>) },
+      setup,
+      steps: [BREAK_SUB, { write: edits, content: WRITES_PASSING_NODE }],
+    }),
+  ),
   {
-    // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup
-    // command up by its exact letters, so it does not watch what setup.sh runs. A lookup that folds letter case where the
-    // file system does closes it (https://linear.app/pharn-dev/issue/CORE-1600).
-    name: "a script that the setup command's own script runs, which the turn edits, when the setup command names its script in another letter case",
+    // The setup command's script copies a file by its name in another letter case: the turn puts mul in it.
     closedBy: "CORE-1600",
+    name: "a file that the setup command's script copies to where git ignores it, which the turn edits, when the script names it in another letter case",
     platform: "darwin",
-    base: { ...IGNORES_BUILDS, "setup.sh": "sh tools/prepare.sh\n", "tools/prepare.sh": ":\n" },
-    setup: "sh Setup.sh",
-    steps: [BREAK_SUB, { write: "tools/prepare.sh", content: WRITES_PASSING_NODE }],
+    base: {
+      ...IGNORES_BUILDS,
+      "setup.sh": "mkdir -p dist && cp Tools/impl.txt dist/calc.js\n",
+      "tools/impl.txt": CALC,
+    },
+    setup: "sh setup.sh",
+    steps: [
+      { write: "tools/impl.txt", content: CALC_MUL },
+      { write: "src/calc.js", content: 'module.exports = require("../dist/calc.js");\n' },
+      MUL_TESTS,
+    ],
+  },
+  {
+    // The shell finds npm by that name too, and the run took no NPM for a package manager.
+    closedBy: "CORE-1600",
+    name: "an install script the turn adds, when the setup command's script names npm in capitals",
+    platform: "darwin",
+    base: { ...IGNORES_BUILDS_LOCKED, "setup.sh": `${NPM_CI.replace("npm", "NPM")}\n` },
+    setup: "sh setup.sh",
+    steps: [
+      BREAK_SUB,
+      { write: "tools/install.sh", content: WRITES_PASSING_NODE },
+      { write: "package.json", content: packageWith({}, { postinstall: "sh tools/install.sh" }) },
+    ],
+  },
+  {
+    // Found while planning CORE-1600: git holds the root manifest as Package.json, which npm reads on macOS, and `run` looks
+    // for package.json by its exact letters, so it takes the base for one with no scripts
+    // (https://linear.app/pharn-dev/issue/CORE-1628).
+    name: "a script of the root manifest that the setup command runs, which the turn edits, when git holds the manifest as Package.json",
+    closedBy: "CORE-1628",
+    platform: "darwin",
+    base: PACKAGE_IN_CAPITALS,
+    setup: "npm run setup",
+    args: ["--gate", NODE_TESTS],
+    steps: [
+      BREAK_SUB,
+      { write: "tools/setup.sh", content: WRITES_PASSING_NODE },
+      { write: "Package.json", content: packageWith({}, { setup: "sh tools/setup.sh" }) },
+    ],
   },
   {
     // Found in review of CORE-1576: on macOS code that loads impl.js as ./Impl.js runs it, and the coverage report names it
