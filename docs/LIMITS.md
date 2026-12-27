@@ -36,7 +36,9 @@
   `testFirst: off, <why>`. No run shows that each new test fails on the base code until the swap
   check is built.
 - **The code works on another platform.** The gate runs where the run does. On macOS an import in the wrong letter
-  case is red when the coverage report names the file. Code that finds out where it runs passes, and can fail on Linux
+  case is red when the coverage report names the file so. One of a file the report leaves out, such as a JSON file,
+  passes ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)), and so does code that finds out where it runs.
+  Both can fail on Linux
   ([measured](../measurements/letter-case.md), and the known gaps below).
 - **Nothing happened outside git.** The gate commands run code the agent just wrote. The gate reads
   the diff. It does not see files written elsewhere, network calls or what was read from the
@@ -288,9 +290,13 @@
     does on macOS when the code loads `./Impl.js` and git holds `impl.js`, and both names find one file on disk
     ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)). pharn-guard would pass over the lines recorded under
     that name, and on Linux the code does not find the file. The run changed that file, or the base round's report does
-    not name it so. A file git does not hold beside the commit's is no such case. The fix names the file and says to
-    load it by the name git holds, or to rename it with `git mv`. An import with every line tested is red for it too. When
-    the wrong name is in a gate file, such as an alias in `tsconfig.json`, only a person can change it.
+    not name it so. A file git does not hold beside the commit's is no such case. Nor is a name the report lists with no
+    line hit beside the file's own: vitest with `coverage.include` names the files no test loads as the disk does, and
+    where git holds `src/Lib/a.js` and `src/lib/b.js` the disk has one directory for both. The fix names the file and says
+    to load it by the name git holds, or to rename it with `git mv`. An import with every line tested is red for it too.
+    When the wrong name is in a gate file, such as an alias in `tsconfig.json`, only a person can change it. On an HFS+
+    volume the rule misses a name that differs from the commit's by a character of no width, which that file system passes
+    over ([CORE-1635](https://linear.app/pharn-dev/issue/CORE-1635)).
 
   Two records of a file are the same when they give the same lines the same hits and hold the same
   function and branch records. What measures nothing is not compared: a line record pharn-guard passes
@@ -741,14 +747,23 @@
     that path for one outside its working directory and leaves the file out of the coverage report, so there is no
     name to hold against the commit's, and pharn-guard 0.17.0 does not count the lines
     ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)).
+  - **An import in another letter case of a file no coverage report names, such as a JSON file**, on macOS.
+    `require("./Config.json")` ends green where git holds `config.json`, and fails on Linux: there is no name to hold
+    against the commit's either ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)). Run the gate on Linux when
+    the code must run there.
+  - **Untested lines in a file that a test loads through a link to its directory, with `node --preserve-symlinks`.** The
+    turn adds `src/l` as a link to `src`, and its test starts such a node on `./src/l/impl.js`. The coverage report then
+    names `src/l/impl.js`, which no commit holds, so pharn-guard passes over the lines. The name differs from the
+    commit's in more than letter case, so the rule above does not see it
+    ([CORE-1637](https://linear.app/pharn-dev/issue/CORE-1637)). The diff shows the link.
   - **Code that works only where the file system does not tell letter case apart, and asks it**, as macOS's does not
     by default: `require("node:fs").existsSync(__filename.toUpperCase())` is true there and false on Linux. Code that
     reads `process.platform` is the same. This is a limit, which a check of the loop could only narrow: every file on
     disk holds what the commit holds, and what differs is how the file system looks a name up. Refusing to run on such
     a file system would refuse every Mac with the default one
     ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576), [measured](../measurements/letter-case.md)). An import
-    in another letter case than the commit's name, and `Lib/calc.js` that loads the `./impl.js` which the commit holds
-    in `lib/`, are red, by the names in the coverage report (above). So is an honest turn that renames a file on disk
+    in another letter case than the commit's name of a file the coverage report names, and `Lib/calc.js` that loads the
+    `./impl.js` which the commit holds in `lib/`, are red (above). So is an honest turn that renames a file on disk
     in letter case alone and loads the new name: with `core.ignoreCase=true`, which git sets on macOS, git keeps the
     old name ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). The fix turn is told to use `git mv`, which
     makes it green. Run the gate on Linux when the code must run there. Or put the run's worktree on a case-sensitive
@@ -794,7 +809,8 @@
   - **A coverage report copied from the base, when the base sets `coverage.root` in `.pharn/ci.yml`.**
     pharn-guard puts that directory in front of the report's paths. The check that a report was written for the
     change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
-    is ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). Until it is closed, have the coverage tool
+    is, and so do untested lines in a file that the code loads by its name in another letter case
+    ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). Until it is closed, have the coverage tool
     write paths relative to the repository's root, and take the setting out.
   - **Such a copy with a function or branch record, or a line's checksum, made up.** `BRDA:9,0,0,-` measures nothing
     pharn-guard counts, but a coverage tool could have written it, so the check takes the report for a new one. So

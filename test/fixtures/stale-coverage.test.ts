@@ -555,6 +555,20 @@ describe("a file the report names otherwise than the commit", () => {
     expect(stale(lcov, record("src/Area.js", [4, 8]))).toEqual([]);
   });
 
+  // A tool that lists the files no test loads takes their names from the disk. Where git holds a directory in two letter
+  // cases, as src/Lib/a.js and src/lib/b.js, the disk has one name for it: vitest with `coverage.include` then names b.js as
+  // the code loads it and, with no line hit, as the disk does.
+  test("only listed under the other name, with no line hit, beside its own, is none; without its own it is one", () => {
+    const { repo, stale } = changed(CHANGED);
+    alsoFoundAs(repo, "src/area.js", "Src/area.js");
+    const listed = record("Src/area.js", LINES, 0);
+    expect(stale(record("src/area.js", LINES) + listed)).toEqual([]);
+    const found = [{ path: "src/area.js", lines: [], as: "Src/area.js" }];
+    expect(stale(listed)).toEqual(found);
+    // One line hit: some code loaded it so.
+    expect(stale(record("src/area.js", LINES) + listed.replace("DA:4,0", "DA:4,1"))).toEqual(found);
+  });
+
   test("a name of no file is none", () => {
     const { repo, stale } = changed(CHANGED);
     expect(stale(record("src/area.js", LINES) + record("src/areas.js", [1]))).toEqual([]);
@@ -857,6 +871,24 @@ describe("the check port", () => {
     expect(fake.calls()).toEqual([]);
     // The kept report is the base round's: a later round does not replace it.
     expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
+  });
+
+  test("after a round shows a file's name on the output as text, its control characters escaped", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changed({ "src/\u001b[31m.js": "export const o = f();\n" });
+    writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+    let output = "";
+    const asked = { ...request(repo, base, false, kept), output: (chunk: string) => (output += chunk) };
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(asked);
+
+    expect(result).toMatchObject({ coverageStale: true });
+    expect(output).toBe(
+      'pharn-loop: the coverage report "lcov.info" has no record for the lines this run added to src/\\u001b[31m.js\n',
+    );
   });
 
   test("after a round names a file the report names otherwise than the commit, beside a copy, on the output too", async () => {

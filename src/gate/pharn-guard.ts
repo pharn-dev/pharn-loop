@@ -8,7 +8,7 @@ import { FILE_MODE, readRegularFile } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runStep } from "../process.js";
-import { shown, shownInAscii } from "../text.js";
+import { escapeControlCharacters, shown, shownInAscii } from "../text.js";
 import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
 import { isAncestor } from "./git-read.js";
 import { hiddenFiles } from "./hidden-text.js";
@@ -237,7 +237,7 @@ export function createCheckPort(
       }
       if (stale.length > 0) {
         const why = whyStale(request.coverage, stale);
-        request.output(`pharn-loop: ${why}\n`);
+        request.output(`pharn-loop: ${escapeControlCharacters(why)}\n`);
         return {
           spawnError: why,
           timedOut: false,
@@ -498,7 +498,7 @@ const MAX_HINT_CHARS = 200;
 
 /**
  * The longest line a fix object is handed on as, in bytes: half of what a fix prompt holds, so the first one always fits.
- * Only a target can make a line longer, since the hint has its own limit.
+ * Only a path can make a line longer, a target or the name in misnamedHint: pharn-guard's hints have a limit of their own.
  */
 const MAX_FIX_BYTES = 2048;
 
@@ -606,9 +606,8 @@ function calledName(path: string, as: string): string {
 /** The hint of the fix for a file of the commit that the coverage report names `as`. */
 export function misnamedHint(path: string, as: string): string {
   return (
-    `The coverage report names this file ${calledName(path, as)}, as the code loads it: load it by the name git holds, ` +
-    "the only one a case-sensitive file system finds. To rename it, use git mv: git keeps the old name of a file renamed " +
-    "on disk in letter case alone."
+    `The coverage report names this file ${calledName(path, as)}, and git does not. Load it by git's name, the only one a ` +
+    "case-sensitive file system finds. To rename it, or a directory git holds in two letter cases, use git mv."
   );
 }
 

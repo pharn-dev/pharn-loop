@@ -628,7 +628,7 @@ function staleFile(change: {
  * HEAD, finds the same file as one of them that differs from it in letter case or Unicode form alone. The file system says
  * so, by the entry: where the two are two files, as a generated one beside the commit's is on Linux, or the report names a
  * file that is not there, it is none. Nor is one the base round's report names so too, unless the run changed the file: the
- * project itself loads it by that name.
+ * project itself loads it by that name. Nor one the report only lists so (isOnlyListed).
  */
 function misnamedFiles(request: {
   cwd: string;
@@ -643,9 +643,19 @@ function misnamedFiles(request: {
   const byKey = Map.groupBy(others, foldedPath);
   return [...held].flatMap((path) =>
     (byKey.get(foldedPath(path)) ?? [])
-      .filter((name) => (changed.has(path) || !base.has(name)) && isSameEntry(join(cwd, name), join(cwd, path)))
+      .filter((name) => (changed.has(path) || !base.has(name)) && !isOnlyListed(report, path, name))
+      .filter((name) => isSameEntry(join(cwd, name), join(cwd, path)))
       .map((name) => ({ path, lines: [], as: name })),
   );
+}
+
+/**
+ * True when `report` names the file at `path` so too, and no line it records under `name` ran: no code loaded the file by
+ * that name. A tool that lists the files no test loads, as vitest does with `coverage.include`, takes their names from the
+ * disk, where a directory that git holds in two letter cases has one. pharn-guard counts the lines recorded under `path`.
+ */
+function isOnlyListed(report: Records, path: string, name: string): boolean {
+  return report.has(path) && [...(report.get(name)?.hits.values() ?? [])].every((hits) => most(hits) === 0);
 }
 
 /** True when `a` and `b` find one entry of a directory, a symbolic link's own, and not what it leads to. */

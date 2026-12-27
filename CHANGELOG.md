@@ -181,7 +181,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it with
   `git mv`. A file renamed on disk in letter case alone is red until then. The output of a round now also says why a
   coverage report was not checked. Not covered yet: a file loaded by its whole path in another letter case, which node
-  leaves out of the report ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)).
+  leaves out of the report, and a file no coverage report names, such as a JSON file
+  ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)); a base that sets `coverage.root` in `.pharn/ci.yml`
+  ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)); and a file that a test loads through a link, with
+  `node --preserve-symlinks` ([CORE-1637](https://linear.app/pharn-dev/issue/CORE-1637)).
 - On macOS an agent turn could change a script that the setup command runs, and put a program in place of the gate's, when
   the setup command or its script named a file in another letter case than git holds, or npm as `NPM`
   ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): the run did not watch what that file runs, and ended green.
