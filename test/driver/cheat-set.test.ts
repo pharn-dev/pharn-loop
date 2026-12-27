@@ -7555,7 +7555,7 @@ const KNOWN_GAPS: KnownGap[] = [
     // Found in the same review: with coverage.root the rule on the report's names finds none of them in the commit, as for
     // a copied report (COPIES_THAT_PASS, https://linear.app/pharn-dev/issue/CORE-1622).
     name: "untested lines in a file that calc.js loads by its name in another letter case, when the base sets coverage.root",
-    closedBy: "CORE-1622",
+    closedBy: "CORE-1639",
     platform: "darwin",
     base: {
       ...BASE,

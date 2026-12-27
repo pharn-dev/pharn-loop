@@ -810,7 +810,7 @@
     pharn-guard puts that directory in front of the report's paths. The check that a report was written for the
     change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
     is, and so do untested lines in a file that the code loads by its name in another letter case
-    ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). Until it is closed, have the coverage tool
+    ([CORE-1639](https://linear.app/pharn-dev/issue/CORE-1639)). Until it is closed, have the coverage tool
     write paths relative to the repository's root, and take the setting out.
   - **Such a copy with a function or branch record, or a line's checksum, made up.** `BRDA:9,0,0,-` measures nothing
     pharn-guard counts, but a coverage tool could have written it, so the check takes the report for a new one. So

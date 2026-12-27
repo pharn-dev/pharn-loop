@@ -183,7 +183,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   coverage report was not checked. Not covered yet: a file loaded by its whole path in another letter case, which node
   leaves out of the report, and a file no coverage report names, such as a JSON file
   ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)); a base that sets `coverage.root` in `.pharn/ci.yml`
-  ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)); and a file that a test loads through a link, with
+  ([CORE-1639](https://linear.app/pharn-dev/issue/CORE-1639)); and a file that a test loads through a link, with
   `node --preserve-symlinks` ([CORE-1637](https://linear.app/pharn-dev/issue/CORE-1637)).
 - On macOS an agent turn could change a script that the setup command runs, and put a program in place of the gate's, when
   the setup command or its script named a file in another letter case than git holds, or npm as `NPM`
