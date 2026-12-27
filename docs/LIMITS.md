@@ -446,7 +446,8 @@
   the one without it, and when the commit's own `.gitattributes` convert both. So do a file the base keeps encrypted that the turn commits in plaintext, through
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. A file whose clean filter fails, which git would commit as it is on disk,
-  stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself,
+  stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself, only put a
+  secret of the base under git-crypt ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)),
   or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
   turn that sets `core.splitIndex` and `index.skipHash` in the repository's configuration, with which git loses its index and the driver's commit deleted
   every file, stops the run as a change of git's settings ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A
@@ -1227,9 +1228,10 @@
        ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). So a turn that only runs
        `git add --renormalize` leaves no change. Set up in your global or system configuration, as with
        `--global`, it is refused on such a base (3 below), whichever attributes file names it, your own
-       included, though the commit of a turn would now leave that file alone too. A `required` filter of the
-       repository's own configuration that does not work in the run's worktree can stop the run when the driver
-       commits a turn, though the turn left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
+       included, though the commit of a turn would now leave that file alone too. A filter of the
+       repository's own configuration that does not work in the run's worktree, `required` or not, stops the run only
+       when a turn changes a file it covers or puts one under it, but for one that is `required` and has neither
+       a `clean` nor a `process` (below, [CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
        attribute in `.gitattributes`. So is a repository on a file system without symbolic links or
@@ -1922,20 +1924,27 @@
   and so a process group, of its own, and what a filter leaves running in that group is killed once that
   git ends ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), and in another one before the commit is made
   (item on what a step leaves running, below). So a filter has no terminal
-  there: one that asks for a passphrase on it fails. A filter that fails on a file the run changed
-  stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the stop names the file: git
-  alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean a changed
-  file again, with its filter required, when the filter is not `required`, and when the agent staged or
-  committed the file itself, whatever its filter. So a file whose filter failed only in the agent's turn is
-  delivered converted, and one whose filter works only there stops the run. The agent's own commit still holds
+  there: one that asks for a passphrase on it fails. A filter that fails on a file the run changed,
+  or that a turn put under it, stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the stop names
+  the file: git alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean each
+  such file once, with its filter required, and stops at the first that fails
+  ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)). A turn put a file under a filter when the attribute `filter`
+  that the turn's `.gitattributes` give it is another than those of the commit before give it, or when the turn set the
+  filter up. The file is cleaned then though the turn did not change it, whatever its time, but for one the commit before
+  holds encrypted for git-crypt. So a file whose filter failed only in the agent's turn is
+  delivered converted, and one whose filter works only there stops the run. A file the commit before holds unconverted
+  under the same filter, and that the turn only had git convert, stays as it was (above), unless the filter is git-crypt.
+  So a secret that the base holds in plaintext under another filter that encrypts goes back to plaintext, also when the turn
+  committed it encrypted: git cannot tell such a filter from one that tidies a notebook.
+  After a stop at a filter that fails, the index of the run's worktree is as the turn left it, and the driver has stored
+  nothing of the file as it is on disk. The agent's own commit still holds
   the file as the agent committed it: on the branch of a run that is not squashed, and under
   `refs/pharn-loop/runs/<id>/iterations` after the squash. Push neither when the file had to be encrypted.
-  Cleaning again makes the commit take about twice as long for changed files behind a filter that is not
-  `required`: on macOS 3.8 s in place of 1.8 s for 300 files with `tr`, and 11.9 s in place of 6.8 s with a
-  Python start for each. A `process` filter that cannot clean, such as one that only smudges, counts as
+  A `process` filter that cannot clean, such as one that only smudges, counts as
   failing. A changed file with a filter that the driver cannot look at, or whose filter has a name that is not
-  UTF-8, stops the run too. A filter that is not `required` and fails only on files the run did not change
-  stops nothing, unless the time of such a file, as the turn left it, is still to come. Not covered: a file
+  UTF-8, stops the run too. A filter that fails only on files the run did not change stops nothing, `required` or not.
+  Git LFS and git-crypt as recorded, and a `required` filter that has neither a `clean` nor a `process`, still stop the run on such a file when git
+  reads it again, as after a `touch`. Not covered: a file
   delivered as it is with no filter failing, and one committed inside a submodule (known gaps of the cheat
   set, above). SIGINT
   (Ctrl-C), SIGTERM or SIGHUP to the driver meanwhile is passed on to that git and its filter. git ends at it,
@@ -1944,9 +1953,9 @@
   `resume` stops the run `terminal (interrupted-agent-turn)`.
   The whole commit has a limit of 30 minutes, chosen, not measured, and no option changes it: past it, git and
   the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
-  killed at its limit of 1800s`. In a large commit that is about 900 changed files behind a filter that takes 1 s
-  for each and is not `required`, since it cleans each one twice, and about 1,800 when it is. A file written in the
-  second before the commit was cleaned up to 3 times. The gits of the commit that only list the index or read
+  killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
+  commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
+  too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or read
   attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
   not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
   the log names the commit. A process a filter leaves in a session of its own that
@@ -1956,7 +1965,9 @@
   there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
   ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
-  them. End them yourself. With `index.skipHash` on, which `feature.manyFiles` turns on, git loses an index that it splits in
+  them. End them yourself. The index of the run's worktree can then hold part of the turn's changes, an empty file for one
+  the turn added, and files marked assume-unchanged, but no file as it is on disk that a filter had to convert, unless the turn staged it so. With
+  `index.skipHash` on, which `feature.manyFiles` turns on, git loses an index that it splits in
   two files. The driver's git splits none. The agent's own git does with `core.splitIndex` on too, in your configuration
   or by a turn's `git config --global`, and when the turn runs `git update-index --split-index`. The driver then adds each
   file again as a new one, so the turn's commit can differ from the base where the turn changed nothing. It lacks a file the
