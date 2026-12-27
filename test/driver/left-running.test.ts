@@ -145,11 +145,13 @@ test("a turn that leaves a process names it in the stop and in status, and a res
 }, 120_000);
 
 test.runIf(process.platform === "darwin").each([
-  ["outside it", []],
-  ["in another with the same profile", ["/usr/bin/sandbox-exec", "-p", SHOWS_ITSELF]],
+  ["outside it", SHOWS_ITSELF, []],
+  ["in another with the same profile", SHOWS_ITSELF, ["/usr/bin/sandbox-exec", "-p", SHOWS_ITSELF]],
+  // lsof gives no start, so what it lists there can be an older process of the person's: it is not named.
+  ["outside it, where lsof reads every process", "(version 1)(allow default)", []],
 ])(
-  "a resume inside a sandbox that shows what is in it alone does not go on from a turn that left a process %s",
-  async (_, under) => {
+  "a resume inside a sandbox where ps does not start does not go on from a turn that left a process %s",
+  async (_, profile, under) => {
     const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never", "gateSandbox": false }\n' });
     onTestFinished(repo.cleanup);
     const file = join(dirname(repo.dir), "left");
@@ -164,7 +166,9 @@ test.runIf(process.platform === "darwin").each([
     const stopped = readRunState(repo, id);
     expect(stopped.stop).toMatchObject({ cause: "agent-failed", goesOn: "gate" });
 
-    const refused = await runBinary(["resume", id], repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", SHOWS_ITSELF]);
+    // With its minute, what the turn left would have ended by the time a resume that waits for it names it.
+    const inside = ["/usr/bin/sandbox-exec", "-p", profile];
+    const refused = await runBinary(["resume", id], repo, endsSoon(repo.env), ":", inside);
     expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
     expect(refused.stderr).toContain(
       `cannot resume run ${id}: it cannot tell whether its step build (iteration 1) left`,

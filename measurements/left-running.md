@@ -88,21 +88,23 @@ and nono do not. Not measured: another macOS than 27.
 ## A chain of short processes on Linux
 
 Linux lists the ids of the processes first and each is read after, so of a chain of processes that each start the next and
-end, a list shows none: each is gone when its turn comes. The newest of a chain always still runs, since it ends only once it
-has started the next, and the kernel says which id it gave last (`/proc/loadavg`). So after the list a look reads the last 8
-ids, again and again until three tries bring no new one, and 100 times at most
-([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)).
+end, a list shows none: each is gone when its turn comes ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). The
+kernel says which id it gave last (`/proc/loadavg`). So a look was tried that after its list read the last 8 ids, again and
+again until three tries brought no new one, and 100 times at most.
 
-`test/fixtures/step-left-running.test.ts` measures it, on each run of the tests on Linux: ten steps that leave a chain of
-perl processes that each wait a millisecond, and ten whose processes wait for nothing. It prints in how many of the ten every
-look found the chain until the driver gave up on it, after 5 s, and it is red below ten of ten. To repeat it, on Linux:
+Measured on 2026-12-27 by the tests of [#148](https://github.com/pharn-dev/pharn-loop/pull/148) on GitHub's Linux runner
+(Ubuntu 26.04), with the same look in both runs. Each step left one chain of perl processes, and it counts as found when the
+driver still saw the chain as it gave up on it, after 5 s:
 
-```bash
-pnpm build && pnpm exec vitest run test/fixtures/step-left-running.test.ts -t "a chain of processes"
-```
+| Run of the tests | Each process waits a millisecond | Each waits for nothing |
+| --- | --- | --- |
+| [first](https://github.com/pharn-dev/pharn-loop/actions/runs/52115942650) | 8 of 10 steps | 8 of 10 steps |
+| [second](https://github.com/pharn-dev/pharn-loop/actions/runs/52125765644) | 10 of 10 steps | 10 of 10 steps |
 
-Not measured: a chain written in C, whose processes can start the next faster than perl's, and a container whose
-`/proc/loadavg` is not the kernel's.
+In the four steps of the first run where it was not found, the look said nothing of it. So it finds a chain in some steps
+and not in others, and it was taken out: a check gives the same answer each time or is not one. The code and its test are in
+[fc85bca](https://github.com/pharn-dev/pharn-loop/commit/fc85bca991dfa37358aad328463c0d739480009c). Not measured: a chain
+written in C, and a namespace of process ids around each step, which would show all of a chain.
 
 ## A leftover beside a person's job
 

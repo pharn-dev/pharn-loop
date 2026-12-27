@@ -573,23 +573,21 @@ async function byLimit(): Promise<Marking> {
       return { prefix: prefixOf(limit), proven };
     },
     list: () => {
-      let ids: number[];
+      let names: string[];
       try {
-        ids = readdirSync("/proc").flatMap((name) => (/^[0-9]+$/.test(name) ? [Number(name)] : []));
+        names = readdirSync("/proc");
       } catch {
         return null;
       }
-      const seen = (id: number): Seen | null => {
-        const entry = procEntry(id);
-        if (entry === null || entry.ended) return null;
+      return names.flatMap((id) => {
+        const entry = /^[0-9]+$/.test(id) ? procEntry(Number(id)) : null;
+        if (entry === null || entry.ended) return [];
         const { pid, start, parent, group, session } = entry;
         const value = limitOf(pid);
-        if (value === null) return null;
+        if (value === null) return [];
         const owned = runsAs(pid) === user;
-        return { pid, name: `${pid} ${start}`, parent, group, session, value, lasting: value < own, owned };
-      };
-      const listed = ids.flatMap((id) => seen(id) ?? []);
-      return [...listed, ...newest(lastId, (id) => (isThread(id) ? null : seen(id)), ids)];
+        return [{ pid, name: `${pid} ${start}`, parent, group, session, value, lasting: value < own, owned }];
+      });
     },
     alike: (one, other) => Math.floor(one / STEPS) === Math.floor(other / STEPS),
     // A step can lower its limit further, and not raise it. Whatever the driver's own is: that of one that is gone, whose
@@ -614,51 +612,6 @@ async function byLimit(): Promise<Marking> {
     marking.unmarked = "/bin/sh here cannot set the limit on file locks, by which a step's processes are told";
   }
   return marking;
-}
-
-/** How many of the ids given last are read at each try, how many tries at most, and how many with no new id end them. */
-const BACK = 8;
-const TRIES = 100;
-const QUIET = 3;
-
-/**
- * What started while the processes were read one after another, by the ids given last: `last` gives the newest, and `known`
- * holds those that were read. Of a chain of processes that each start the next and end, a list shows none: each is gone
- * when its turn comes (CORE-1624). Its newest still runs, since it ends only once it has started the next.
- */
-export function newest<T>(last: () => number, read: (id: number) => T | null, known: Iterable<number>): T[] {
-  const asked = new Set(known);
-  const found: T[] = [];
-  for (let tries = 0, quiet = 0; tries < TRIES && quiet < QUIET; tries += 1) {
-    const newestId = last();
-    quiet += 1;
-    for (let id = newestId; id > Math.max(newestId - BACK, 1); id -= 1) {
-      if (asked.has(id)) continue;
-      asked.add(id);
-      quiet = 0;
-      const one = read(id);
-      if (one !== null) found.push(one);
-    }
-  }
-  return found;
-}
-
-/** The id the system gave last, to a process or a thread, and 0 where it does not say. */
-function lastId(): number {
-  try {
-    return Number(readFileSync("/proc/loadavg", "utf8").trim().split(" ").at(-1)) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-/** True for the id of a thread that is not its process's first: `/proc` lists none of these, and shows one that is asked for. */
-function isThread(id: number): boolean {
-  try {
-    return Number(readFileSync(`/proc/${id}/status`, "utf8").match(/^Tgid:\s+(\d+)/m)?.[1]) !== id;
-  } catch {
-    return true;
-  }
 }
 
 /** The user a process runs as, or null when it has ended. Its directory can name another: root, of one that is not dumpable. */
@@ -841,6 +794,9 @@ export async function leftSince({
   mark: number;
 }): Promise<LeftRunning | null> {
   const marking = await markingOf();
+  // Before any look. lsof says no start, so it would name what ran for days, as Spotlight's jobs do, and once that had
+  // ended the run would still not go on here.
+  if (marking.partial === true) return unseen(step);
   // A start is given to the second. One that cannot be read counts as later.
   const second = Math.floor(Date.parse(since) / 1000) * 1000;
   let left: Member[] = [];
@@ -866,7 +822,7 @@ export async function leftSince({
       return [{ pid: one.pid, name: one.name, parent: one.parent, whose, adopted: adopted(one) }];
     });
     left = leftOf(members, new Set(), process.pid);
-    if (left.length === 0) return marking.partial === true ? unseen(step) : null;
+    if (left.length === 0) return null;
     if (performance.now() - from > LET_END.ms) {
       const processes = described(left);
       return { why: escapeControlCharacters(cannotTell(step, processes.map(asText))), processes };
@@ -875,8 +831,8 @@ export async function leftSince({
 }
 
 /**
- * What `leftSince` gives where only lsof reads the processes and it lists none that `step` may have left. A sandbox can show
- * what is in it alone, and the driver that is gone ran outside it, or in another one with the same profile (CORE-1617).
+ * What `leftSince` gives where only lsof reads the processes, whatever it would list. A sandbox can show what is in it
+ * alone, and the driver that is gone ran outside it, or in another one with the same profile (CORE-1617).
  */
 export const unseen = (step: string): LeftRunning => ({
   why: escapeControlCharacters(

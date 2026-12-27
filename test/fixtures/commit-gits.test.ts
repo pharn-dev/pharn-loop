@@ -107,3 +107,31 @@ test("a signal while the driver reads what the turn left alone removes the index
   await expect(git.commitAll(repo.dir, "turn")).rejects.toThrow();
   expect(there).toEqual([true, false]);
 });
+
+test("a signal while the turn's files are staged puts the index back as the turn left it before the driver stops (CORE-1614)", async () => {
+  const { repo, git } = changed();
+  const listed = (): string => repo.git("ls-files", "--stage", "-v");
+  const before = listed();
+  const kill = process.kill.bind(process);
+  const seen: string[] = [];
+  // The driver's own process goes on: a stand-in takes the signal it sends itself, and says what is staged then.
+  const stopped = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid !== process.pid) return kill(pid, signal);
+    seen.push(listed());
+    return true;
+  });
+  onTestFinished(() => stopped.mockRestore());
+  ended = (spec) => {
+    if (seen.length > 0 || !spec.argv.includes("--assume-unchanged")) return;
+    seen.push(listed());
+    process.emit("SIGTERM", "SIGTERM");
+  };
+  onTestFinished(() => {
+    ended = () => {};
+  });
+
+  // A driver that did stop would not go on from this.
+  await git.commitAll(repo.dir, "turn").catch(() => {});
+  expect(seen[0]).not.toBe(before);
+  expect(seen[1]).toBe(before);
+});

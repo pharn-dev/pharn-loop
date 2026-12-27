@@ -223,11 +223,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   its own during a turn is ended on Linux, and on macOS stops the run: `pharn-loop resume <id>` then goes on from the turn's
   commit, once that process has ended. MCP servers, hooks and plugins of the agents were not measured. Runs side by side do
   not stop each other. A step takes about 25 to 40 ms longer on macOS
-  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/left-running.md)). On
-  Linux a look also reads the process ids the kernel gave last, and so finds a chain of processes that each start the next and
-  end at once ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). Not covered
-  ([limits](./docs/LIMITS.md#the-driver-today)): a process that a service outside the run starts, root, one that takes the
-  mark of another run's steps while that run goes on, and one that a first `run` named and refused and that still runs at
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/left-running.md)). Not covered
+  ([limits](./docs/LIMITS.md#the-driver-today), [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): a process that a
+  service outside the run starts, root, on Linux a chain of processes that each start the next and end at once, one that takes
+  the mark of another run's steps while that run goes on, and one that a first `run` named and refused and that still runs at
   the second.
 - An agent turn, or a test, can no longer change what git runs or says in the next setup and gate commands
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git
@@ -339,11 +338,17 @@ All notable changes to pharn-loop are recorded here. The format follows
   when a turn changes a file it covers. A project with a broken filter that is not `required` stops once a turn changes a
   file it covers, and goes on while none does. A file the agent changed and staged or committed itself is cleaned again
   whatever its filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
-  is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. The
-  commit takes about twice as long for changed files behind a filter that is not `required`: 3.8 s in place of 1.8 s for 300
-  files with `tr`, on macOS. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
-  staged file it leaves off the disk, and a file it commits inside a submodule
-  ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+  is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. Not
+  covered: a filter the turn unsets, makes print what it reads or takes off the file, a staged file it leaves off the
+  disk, and a file it commits inside a submodule ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- A `required` clean filter that does not work in the run's worktree, such as one whose program is in an ignored `.venv`, no
+  longer stops a run whose turns left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)). Whether it
+  did depended on the clock. One that fails on a file a turn changed still stops the run, and the stop names the file, also
+  when the program is not there. So does one that fails on a file a turn put under it and did not change, `required` or
+  not: a secret put under git-crypt could be delivered in plaintext, with an attribute that says it is encrypted, also when
+  the turn had committed it encrypted. A file a turn puts under a filter that works is now always delivered converted; that
+  depended on the clock too. The driver has git clean each file once, and after such a stop the index of the run's worktree is
+  as the turn left it.
 - With `core.splitIndex` and `index.skipHash` both on, which `feature.manyFiles` turns on in part, the driver's commit of a
   turn no longer deletes every file of the base ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). git loses an
   index it splits in two files then, and a run could end green on that commit. Where both were set before the run, `run`
