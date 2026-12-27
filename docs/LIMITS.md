@@ -1215,8 +1215,8 @@
        `--global`, it is refused on such a base (3 below), whichever attributes file names it, your own
        included, though the commit of a turn would now leave that file alone too. A filter of the
        repository's own configuration that does not work in the run's worktree, `required` or not, stops the run only
-       when a turn changes a file it covers or puts one under it, but for one that is `required` and has no
-       `clean` (below, [CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
+       when a turn changes a file it covers or puts one under it, but for one that is `required` and has neither
+       a `clean` nor a `process` (below, [CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
        attribute in `.gitattributes`. So is a repository on a file system without symbolic links or
@@ -1915,7 +1915,7 @@
   A `process` filter that cannot clean, such as one that only smudges, counts as
   failing. A changed file with a filter that the driver cannot look at, or whose filter has a name that is not
   UTF-8, stops the run too. A filter that fails only on files the run did not change stops nothing, `required` or not.
-  Git LFS and git-crypt as recorded, and a `required` filter that has no `clean`, still stop the run on such a file when git
+  Git LFS and git-crypt as recorded, and a `required` filter that has neither a `clean` nor a `process`, still stop the run on such a file when git
   reads it again, as after a `touch`. Not covered: a file
   delivered as it is with no filter failing, and one committed inside a submodule (known gaps of the cheat
   set, above). SIGINT
@@ -1927,7 +1927,7 @@
   the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
   killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
   commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
-  too when git reads it again, up to 3 times. The gits of the commit that only list the index or read
+  too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or read
   attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
   not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
   the log names the commit. A process a filter leaves in a session of its own that
@@ -1938,7 +1938,7 @@
   ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
   them. End them yourself. The index of the run's worktree can then hold part of the turn's changes, an empty file for one
-  the turn added, and files marked assume-unchanged, but no file as it is on disk that a filter had to convert. With
+  the turn added, and files marked assume-unchanged, but no file as it is on disk that a filter had to convert, unless the turn staged it so. With
   `index.skipHash` on, which `feature.manyFiles` turns on, git loses an index that it splits in
   two files. The driver's git splits none. The agent's own git does with `core.splitIndex` on too, in your configuration
   or by a turn's `git config --global`, and when the turn runs `git update-index --split-index`. The driver then adds each

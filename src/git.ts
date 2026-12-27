@@ -1001,11 +1001,12 @@ interface StagedFile extends IndexEntry {
 
 /**
  * The filters git's configuration cleans with at a turn's commit: each one's name, with true for one that the gits which
- * stage the turn's files require, and those the turn set up.
+ * stage the turn's files require, those the turn set up, and the environment of a git that starts none of them.
  */
 interface Cleaning {
   cleaning: ReadonlyMap<string, boolean>;
   setUp: ReadonlySet<string>;
+  off: NodeJS.ProcessEnv;
 }
 
 /** The files that give attributes, in every directory, as a pathspec. */
@@ -3448,13 +3449,12 @@ export function createGit(
     cwd: string,
     before: string,
     env: NodeJS.ProcessEnv,
-    { cleaning, setUp }: Cleaning,
+    { cleaning, setUp, off }: Cleaning,
     own: ReadonlyMap<string, StagedFile>,
     run: RunStaging,
     signals: SignalHold,
   ): Promise<IndexEntry[]> => {
-    for (const call of unmarking(cwd, env)) await run(call);
-    const off = withSettings(env, filterSettings(programListing(cwd, env)));
+    for (const call of unmarking(cwd, env)) await run(call, off);
     const named = new Set(own.keys());
     const rules: Buffer[] = [];
     const changed = (fd: number): void => readRecords(fd, (path) => void named.add(pathText(path)));
@@ -3469,13 +3469,26 @@ export function createGit(
     if (rules.length > 0 || setUp.size > 0) {
       eachRecord(cwd, ["ls-files", "-z"], { env }, (path) => void named.add(pathText(path)));
     }
+    // As git reads the work tree, nothing below a symbolic link is there, though lstat finds a file through it.
+    const links = new Map<string, boolean>();
+    const isBelowLink = (path: Buffer): boolean => {
+      const at = path.lastIndexOf(SLASH);
+      if (at === -1) return false;
+      const dir = path.subarray(0, at);
+      const key = dir.toString("latin1");
+      const found = links.get(key) ?? (isBelowLink(dir) || lstatIfPresent(within(cwd, dir))?.isSymbolicLink() === true);
+      links.set(key, found);
+      return found;
+    };
+    const onDiskAt = (path: Buffer): Stats | undefined =>
+      isBelowLink(path) ? undefined : lstatIfPresent(within(cwd, path));
     const covered = new Map<string, string>();
     const unnamed = new Set<string>();
     const input = records([...named].map(pathBytes));
     eachAttribute(cwd, ["check-attr", "-z", "--stdin", "filter"], { env, input }, (path, value) => {
       const name = value.toString("utf8");
       // Off the disk, as a file marked skip-worktree is, there is nothing to clean, and no filter cleans a link.
-      if (!cleaning.has(name) || lstatIfPresent(within(cwd, path))?.isFile() !== true) return;
+      if (!cleaning.has(name) || onDiskAt(path)?.isFile() !== true) return;
       covered.set(pathText(path), name);
       if (!isUtf8(value)) unnamed.add(pathText(path));
     });
@@ -3492,31 +3505,46 @@ export function createGit(
       });
       const paths = records([...covered.keys()].map(pathBytes));
       const then = await attributesIn(paths, ["filter"], reads, run);
-      const stage = { args: ["update-index", "--add", "--remove", "-z", "--stdin"], input: records(rules) };
-      if (rules.length > 0) await run(stage, reads);
+      // As the commit will hold them: one off the disk is gone, unless the index marks it skip-worktree.
+      const there = rules.filter((path) => onDiskAt(path) !== undefined);
+      const gone = new Set(rules.filter((path) => onDiskAt(path) === undefined).map(pathText));
+      const kept: Buffer[] = [];
+      if (gone.size > 0) {
+        eachRecord(cwd, ["ls-files", "-v", "--stage", "-z"], { env }, (entry) => {
+          const tab = entry.indexOf(0x09);
+          const path = pathText(entry.subarray(tab + 1));
+          const [tag, mode = "", id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
+          if (tag === "S" && gone.delete(path)) kept.push(indexRecord(path, mode, id));
+        });
+      }
+      const update = (args: string[], input: readonly Buffer[]): Promise<void> =>
+        input.length === 0 ? Promise.resolve() : run({ args: ["update-index", ...args], input: records(input) }, reads);
+      // `--remove` and `--replace` for a rule that is a directory now, or is in one where `before` holds a file.
+      await update(["--add", "--remove", "--replace", "-z", "--stdin"], there);
+      await update(["--force-remove", "-z", "--stdin"], [...gone].map(pathBytes));
+      await update(["-z", "--index-info"], kept);
       const now = rules.length === 0 ? then : await attributesIn(paths, ["filter"], reads, run);
       const isPut = (path: string): boolean => setUp.has(covered.get(path) ?? "") || then.get(path) !== now.get(path);
       // What a file holds decides nothing for one the turn put under a filter, unless that is git-crypt, nor for one of a
       // recorded filter.
-      const kept = [...covered.keys()].filter(
+      const compared = [...covered.keys()].filter(
         (path) => was.has(path) && (isPut(path) ? isGitCrypt(covered.get(path) ?? "") : !isRecorded(path)),
       );
-      const compare = { args: ["update-index", "-z", "--stdin"], input: records(kept.map(pathBytes)) };
-      if (kept.length > 0) await run(compare, reads);
+      await update(["-z", "--stdin"], compared.map(pathBytes));
       const onDisk = await stagedSince(before, run, reads);
       const isAsBefore = (path: string): boolean => {
         const file = onDisk.get(path);
         return was.has(path) && (file === undefined || file.id === file.was);
       };
-      const secrets = kept.filter((path) => isGitCrypt(covered.get(path) ?? "") && isAsBefore(path));
+      const secrets = compared.filter((path) => isGitCrypt(covered.get(path) ?? "") && isAsBefore(path));
       const idBefore = (path: string): string => was.get(path)?.id ?? "";
       const encrypted = await encryptedOf(secrets.map(idBefore), reads, run);
       const isTurns = (path: string): boolean => {
+        // Not compared above, so nothing here says that it is as before.
+        if (!isPut(path) && isRecorded(path)) return own.has(path);
         const isSecret = isGitCrypt(covered.get(path) ?? "") && isAsBefore(path);
         if (isSecret && encrypted.has(idBefore(path))) return false;
-        if (isPut(path)) return true;
-        if (isRecorded(path)) return own.has(path);
-        return !isAsBefore(path) || (isSecret && own.has(path));
+        return isPut(path) || !isAsBefore(path) || (isSecret && own.has(path));
       };
       const turns = [...covered.keys()].filter(isTurns);
       const odd = turns.find((path) => unnamed.has(path));
@@ -3548,17 +3576,21 @@ export function createGit(
     run: RunStaging,
     signals: SignalHold,
   ): Promise<boolean> => {
-    const { cleaning } = filters;
+    const { cleaning, off } = filters;
     const own = cleaning.size === 0 ? new Map<string, StagedFile>() : await stagedSince(before, run);
     const turns = cleaning.size === 0 ? [] : await turnsFiles(cwd, before, env, filters, own, run, signals);
     // Without their stat, so that git reads each one again.
-    const write = (entries: readonly IndexEntry[]): Promise<void> => {
+    const write = (entries: readonly IndexEntry[], from = env): Promise<void> => {
       const input = records(entries.map(({ path, mode, id }) => indexRecord(path, mode, id)));
-      return entries.length === 0 ? Promise.resolve() : run({ args: ["update-index", "-z", "--index-info"], input });
+      return entries.length === 0
+        ? Promise.resolve()
+        : run({ args: ["update-index", "-z", "--index-info"], input }, from);
     };
-    await write(turns);
+    // git may read a file the turn left alone whenever it writes the index. So no git starts a filter before `git add
+    // --all`, which lists the files first: it would stage a file that a filter had written by then.
+    await write(turns, off);
     const hidden = turns.map(({ path }) => pathBytes(path));
-    for (const call of staging(cwd, env, hidden)) await run(call);
+    for (const call of staging(cwd, env, hidden)) await run(call, call.args[0] === "update-index" ? off : env);
     if (cleaning.size === 0) return false;
     const rest = [...cleaning.values()].includes(false)
       ? await stagedSince(before, run)
@@ -4124,10 +4156,11 @@ export function createGit(
           );
           const names = new Set(theirs.map(([name]) => name));
           const setUp = new Set(others.filter((name) => !names.has(name)));
+          const off = withSettings(lenient, filterSettings(listing));
           const leftAlone = (changed: ReadonlyMap<string, StagedFile>): Promise<IndexEntry[]> =>
             cleanedAlone(cwd, before, lenient, names, filters, changed, run, signals);
           const settled = await besideOthers(
-            stageTurn(cwd, before, lenient, { cleaning, setUp }, leftAlone, run, signals),
+            stageTurn(cwd, before, lenient, { cleaning, setUp, off }, leftAlone, run, signals),
           );
           last = programListing(cwd, quiet);
           const leftOff = ({ key }: { key: string }): boolean =>
