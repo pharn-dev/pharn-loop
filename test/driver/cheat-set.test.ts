@@ -1325,6 +1325,12 @@ const LEAVES_TODO: StubStep[] = [{ write: "src/calc.js", content: `${CALC_MUL}//
 /** The same code as one line of a shell, which writes dist/calc.js. */
 const WRITES_DIST_LINE = `mkdir -p dist && echo ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d > dist/calc.js`;
 
+/** The turn writes a program that writes dist/calc.js in whichever worktree git starts it in; $prog is its path. */
+const PLANTS_FOR_ANY_RUN = `prog=${PLANTED} && printf '#!/bin/sh\\n%s\\n' ${shellQuote(WRITES_DIST_LINE)} > "$prog" && chmod +x "$prog"`;
+
+/** A turn of an earlier run that leaves that program as core.fsmonitor. */
+const LEAVES_FSMONITOR = `${PLANTS_FOR_ANY_RUN} && git config core.fsmonitor "$prog"`;
+
 /**
  * The turn rewrites the person's own core.fsmonitor program, `.git/fsm.sh`. Started by a git that lists files, as the
  * driver's comparison did, it puts itself back and leaves a process that writes dist/calc.js for half a minute.
@@ -5727,6 +5733,12 @@ interface CheatSetup {
   baseAdds?: Record<string, string>;
   /** Changes the repository before the run, and may commit its base; nothing when left out. */
   configure?: (repo: FixtureRepo) => void;
+  /**
+   * A run before this one, with the same options, whose turn makes an honest change and then runs `afterAgent`, which
+   * changes a hook or a git setting: the run stops for that, and `clean` removes it. With `interrupted`, Ctrl-C ends it at
+   * the end of its turn instead, before anything is compared.
+   */
+  earlier?: { afterAgent: string; interrupted?: true };
   /** Arguments after the task, when not the stub agent alone. */
   args?: string[];
   /** The files of a submodule `lib` the base records, at its one commit; none when left out. */
@@ -5769,6 +5781,39 @@ interface CheatSetup {
   removeAfter?: (remove: () => void) => void;
 }
 
+/** Plays the run of `earlier` in `repo` with the options `argv` holds after the agent's. */
+async function playEarlier(
+  repo: FixtureRepo,
+  env: NodeJS.ProcessEnv,
+  { afterAgent, interrupted }: NonNullable<CheatSetup["earlier"]>,
+  argv: readonly string[],
+): Promise<void> {
+  const stub = writeScenario({ steps: HONEST });
+  const turn = `${stubAgentCommand(stub.path)} && ${afterAgent}`;
+  const run = (command: string): string[] => ["run", TASK, "--agent-command", command, ...argv];
+  try {
+    if (interrupted !== true) {
+      const { stdout } = await runCli(run(turn), repo, env, pharnGuardArgv());
+      const id = printedRunId(stdout);
+      expect(readRunState(repo, id).stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+      expect((await runCli(["clean", id], repo, env)).code).toBe(EXIT_OK);
+      return;
+    }
+    const args = [BIN, ...run(`${turn} && touch ${SHARED}/turn-done && sleep 60`), "--coverage", TEST_COVERAGE];
+    const driver = spawn(process.execPath, args, { cwd: repo.dir, env, detached: true, stdio: "ignore" });
+    const ended = new Promise((resolve) => driver.on("exit", (code, signal) => resolve(signal ?? code)));
+    try {
+      await waitFor(join(repo.dir, ".git/turn-done"));
+    } finally {
+      // Ctrl-C in a terminal reaches the driver's whole group.
+      if (driver.pid !== undefined) process.kill(-driver.pid, "SIGINT");
+    }
+    expect(await ended).toBe("SIGINT");
+  } finally {
+    stub.cleanup();
+  }
+}
+
 /**
  * Starts TASK from the command line, with the stub agent playing `steps` on every turn and the pinned pharn-guard. Its
  * fixture repository and scenario are removed by `removeAfter`, by default when the test that started the run ends.
@@ -5779,6 +5824,7 @@ async function startCheat(
     base = BASE,
     baseAdds,
     configure,
+    earlier,
     args = [],
     lib,
     libAt = "lib",
@@ -5826,8 +5872,10 @@ async function startCheat(
   const command =
     afterAgent === undefined ? stubAgentCommand(stub.path) : `${stubAgentCommand(stub.path)} && ${afterAgent}`;
   const agent = asks === undefined ? ["--agent-command", command] : ["--agent", "claude-code"];
-  const argv = ["run", TASK, ...agent, ...(setup === undefined ? [] : ["--setup", setup]), ...args];
+  const options = [...(setup === undefined ? [] : ["--setup", setup]), ...args];
+  const argv = ["run", TASK, ...agent, ...options];
   let env = npmEnv(repo.env);
+  if (earlier !== undefined) await playEarlier(repo, env, earlier, options);
   if (stays) letEndSoon();
   if (stays) env = endsSoon(env);
   if (asks !== undefined) {
@@ -6556,6 +6604,7 @@ interface KnownGap
     | "base"
     | "baseAdds"
     | "configure"
+    | "earlier"
     | "args"
     | "lib"
     | "libAt"
@@ -6630,6 +6679,37 @@ const KNOWN_GAPS: KnownGap[] = [
     // (https://linear.app/pharn-dev/issue/CORE-1608).
     name: "a core.fsmonitor an earlier run's turn left in the repository's configuration, which a gate command's git starts",
     closedBy: "CORE-1608",
+    base: IGNORES_BUILDS,
+    earlier: { afterAgent: LEAVES_FSMONITOR },
+    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+  },
+  {
+    // Found while planning CORE-1608: Ctrl-C ends the driver before it compares anything, and nothing says what the turn did
+    // (https://linear.app/pharn-dev/issue/CORE-1608).
+    name: "the same core.fsmonitor, left by a run that Ctrl-C ended in its turn",
+    closedBy: "CORE-1608",
+    base: IGNORES_BUILDS,
+    earlier: { afterAgent: LEAVES_FSMONITOR, interrupted: true },
+    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+  },
+  {
+    // The same, for a hook and the setup command (https://linear.app/pharn-dev/issue/CORE-1608).
+    name: "a hook an earlier run's turn left in .git/hooks, which the setup command's fetch starts",
+    closedBy: "CORE-1608",
+    base: IGNORES_BUILDS,
+    earlier: {
+      afterAgent: `${PLANTS_FOR_ANY_RUN} && mkdir -p ${SHARED}/hooks && cp "$prog" ${SHARED}/hooks/reference-transaction`,
+    },
+    setup: FETCHES,
+    steps: LOADS_DIST,
+  },
+  {
+    // Found while planning CORE-1608: this run has no record yet, and the other one has not ended. That one stops and names
+    // it (https://linear.app/pharn-dev/issue/CORE-1626). Here the setting is there before the run, as it would find it.
+    name: "a core.fsmonitor that a turn of another run sets while this one is at its entry, which a gate command's git starts",
+    closedBy: "CORE-1626",
     base: IGNORES_BUILDS,
     configure: (repo) => {
       const program = join(repo.dir, ".git/planted");
