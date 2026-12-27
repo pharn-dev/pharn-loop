@@ -91,8 +91,8 @@ and reads `status`.
   command where it cannot move the work tree's directories or mount over them (`sandbox-exec` on macOS, bubblewrap on
   Linux), and probes that it can start; `discover.ts` finds the
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
-  keys and gate files, the programs git holds in a `node_modules/.bin` among them, a run compares with its base after each step, and builds the port that compares
-  them; `writes.ts` takes the stat of the files git does not ignore before each gate command and
+  keys and gate files, the programs git holds in a `node_modules/.bin` among them, a run compares with its base after
+  each step, and builds the port that compares them; `writes.ts` takes the stat of the files git does not ignore before each gate command and
   names those it wrote and the directories it moved away and back; `git-settings.ts` records the hooks and the git
   settings that no commit holds, says which settings are harmless and why, and what changed since; `stale-coverage.ts` says whether a
   round's coverage report was written for the run's change, against the base round's report, before

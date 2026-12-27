@@ -2348,7 +2348,7 @@
     Python test is red. That goes for the tools directory of a superproject, and for everything in
     `/opt/homebrew/bin` when you work in a tap, as for a directory of the project. Name a filter's program
     by its absolute path, or keep it in a directory that holds no `git`. A `node_modules/.bin` of the
-    repository is left out whether it holds a `git` or not, and no line says so: a `python3` or a filter's program
+    repository is left out also when it holds no `git`, and no line says so then: a `python3` or a filter's program
     there is not run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). Any other entry of the
     repository that holds no `git`, such as `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it,
     is passed over too, and the next one, which may be older, judges the run: to use another, install it
