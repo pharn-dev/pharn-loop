@@ -2733,8 +2733,10 @@ function refLines(state: RunState): string {
     "to go on: look at the commit each leads to. A turn that fetched a new commit and merged it or rebased onto it, a " +
     "commit of anyone's with a file as the run changed it, or you when you merged the run's branch, leave the same as a turn " +
     "that moved the ref to its own commit. git update-ref --no-deref <ref> <what it was> puts one back, git fetch then brings " +
-    "a remote-tracking ref up to date, and git tag -d or git branch -D removes a new one. Then start a new run. When a setup or gate command " +
-    "of yours moved it, change that command first, or the next run stops too. The branch above holds the turn's work\n"
+    "a remote-tracking ref up to date, and git update-ref --no-deref -d <ref> removes a new one. One whose name does not start " +
+    "with refs/ is a file of that name in the git directory, or a ref in another letter case: remove that instead, or git " +
+    "goes on taking it for the name. Then start a new run. When a setup or gate command of yours moved it, change that " +
+    "command first, or the next run stops too. The branch above holds the turn's work\n"
   );
 }
 

@@ -1374,6 +1374,9 @@ const MASTER_ONLY = (repo: FixtureRepo): void => void repo.git("branch", "--move
 const searchesChanged = (range: string): string =>
   `! git diff --name-only ${range} -- src | xargs grep -n TODO /dev/null | grep .`;
 
+/** The same with where `origin/HEAD` and the run part, or with `origin/main` when git finds no `origin/HEAD`. */
+const ASKS_FOR_ORIGIN_HEAD_FIRST = `b=origin/HEAD; git rev-parse --quiet --verify $b > /dev/null || b=origin/main; ${searchesChanged("$b...HEAD")}`;
+
 /** origin/main is at the base, as after a push. */
 const TRACKED = (repo: FixtureRepo): void => void repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
 
@@ -7870,6 +7873,17 @@ const KNOWN_GAPS: KnownGap[] = [
     },
     args: ["--gate", searchesChanged("origin/main...HEAD"), "--gate", NODE_TESTS],
     afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main "${makesCommit('"origin/main^{tree}" -p origin/main~1')}"`,
+  },
+  {
+    // Found in the second review of CORE-1619: no ref had the name, and it is none of those that count all the same, since a
+    // fetch makes it by itself (https://linear.app/pharn-dev/issue/CORE-1658). actions/checkout leaves a clone without it.
+    name: "a new refs/remotes/origin/HEAD at the turn's commit, by a gate command that asks for origin/HEAD first and for origin/main when git finds none",
+    closedBy: "CORE-1658",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    args: ["--gate", ASKS_FOR_ORIGIN_HEAD_FIRST, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/HEAD HEAD`,
   },
   {
     // Found while planning CORE-1608: this run has no record yet, and the other one has not ended. That one stops and names

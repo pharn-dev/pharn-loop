@@ -107,7 +107,7 @@ compares with the last tag.
 
 ## What a comparison costs
 
-The median of five, with every ref packed. The driver records the refs once and compares two or three times a round. git is asked what it finds for
+The median of five, with every ref packed. The driver records the refs once and compares after each turn, each later setup command and each gate command. git is asked what it finds for
 each name a ref has, three names or more a ref, which most of the time of 10,000 refs is. The size is what the run's state holds.
 
 | Files | Refs | Moved | The record | One comparison | The record's size |

@@ -533,7 +533,8 @@ export async function settingsRefusal(
       `the repository's ${what} changed since the run recorded them: ${named.join("; ")}. ` +
       (settings.length === 0
         ? "A gate command that checks only what changed since such a ref passes over that part of the run's change. Put the " +
-          "ref back, with git update-ref --no-deref <ref> <what it was>, and try again or start a new run"
+          "ref back, with git update-ref --no-deref <ref> <what it was>, or remove one that was not there or whose name does " +
+          "not start with refs/, and try again or start a new run"
         : "They decide what git runs and says in the setup and gate commands. Undo the change and try again, or start a " +
           "new run, which asks first about what a turn changed") +
       `; pharn-loop clean ${state.id} removes this one`

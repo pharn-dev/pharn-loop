@@ -363,6 +363,18 @@ describe("what hides nothing of the run's change", () => {
     },
   );
 
+  test.each<[string, () => void]>([
+    ["ORIG_HEAD", () => inGit("worktrees/tree/ORIG_HEAD", `${own}\n`)],
+    ["FETCH_HEAD", () => inGit("worktrees/tree/FETCH_HEAD", `${own}\t\tbranch 'main' of x\n`)],
+    ["stash", () => move("refs/stash", own)],
+  ])("a branch on record named %s, which git finds first and moves by itself", async (name, moves) => {
+    const ref = `refs/heads/${name}`;
+    move(ref, base);
+    expect(await found(moves)).toEqual([]);
+    expect(repo.git("-C", tree, "rev-parse", name).trim()).toBe(own);
+    expect(await found(() => move(ref, own))).toEqual([holdsCommit(ref, base, own)]);
+  });
+
   test("a branch on record named as a directory of the git directory", async () => {
     repo.git("branch", "hooks/x", base);
     repo.git("branch", "config", base);

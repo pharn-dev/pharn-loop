@@ -38,6 +38,15 @@ const NOT_COMPARED = /^refs\/(?:heads\/pharn-loop\/|pharn-loop\/|stash$)/;
  */
 const ASKED_BY_DEFAULT = ["main", "master", "origin/main", "origin/master"];
 
+/**
+ * The names git finds a ref of its own for, which it moves by itself: the run's HEAD, which each turn moves, what git notes of
+ * a reset, a fetch, a merge or a rebase, and the stash. A branch or a tag may have one of these names too.
+ */
+const MOVED_BY_GIT = [
+  ...["HEAD", "@", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"],
+  ...["AUTO_MERGE", "stash"],
+];
+
 const READING_LIMIT_MS = 2 * 60_000;
 const about = (limitMs: number) => ({ what: "the reading of the repository's refs", limitMs });
 
@@ -84,8 +93,7 @@ async function readRefs(git: ReadGit, record: Readonly<Refs>): Promise<Refs> {
   const names = new Map([...leads(record), ...leads(Object.fromEntries(refs))]);
   // Last, so that a ref is named by its full name where it has one.
   for (const name of ASKED_BY_DEFAULT) if (!names.has(name)) names.set(name, name);
-  // The run's own HEAD, which moves with each turn: a branch may have one of these names too.
-  for (const own of ["HEAD", "@"]) names.delete(own);
+  for (const name of MOVED_BY_GIT) names.delete(name);
   const asked = [...names.keys()];
   const given = lines(await objects(git, asked));
   for (const [at, name] of asked.entries()) {
