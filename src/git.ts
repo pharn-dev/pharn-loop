@@ -65,7 +65,7 @@ import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
 import { shown, shownInAscii } from "./text.js";
-import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
+import { emptyWorkTree, mountPointIn, openDirectories, withReadOnlyOpened } from "./work-tree-files.js";
 import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
@@ -787,7 +787,8 @@ export interface Git {
    * filter up: `programs`, what `cleanPrograms` gave just before the turn, says which filters were there. Without it each is
    * taken for one that was. Nothing is committed inside a submodule.
    * What a filter leaves running in the process group of its git is killed once that git has ended (CORE-1379). A signal
-   * that stops the driver meanwhile is passed on to that group first (runProcess).
+   * that stops the driver meanwhile is passed on to that group first (runProcess). What a filter that `conversions` does
+   * not record writes in the work tree meanwhile is taken back, unless git ignores it (undoesWrites, CORE-1613).
    * Rejects, and commits nothing, when a filter fails on a file that differs from `before`, the commit the turn started
    * from, HEAD by default, or that the turn put under it: git would commit the file as it is unless the filter is `required`
    * (CORE-1546, CORE-1614). Rejects too when it has not ended after `limitMs` (COMMIT_TIMEOUT_MS by default): its git and
@@ -2249,10 +2250,22 @@ export function createGit(
     // left out above that moved too, is staged by name, whatever setting hid it: git then compares its HEAD alone, and
     // starts nothing in it. `dirty`, given here, goes before every such setting: a submodule differs when its HEAD is
     // at another commit than the index records, and never for its files, which no commit here holds.
+    // Only a submodule, or what took the place of one: another file differs by now when a filter wrote it meanwhile, and
+    // that is no turn's change (CORE-1613).
     const passedOver: Buffer[] = [];
+    let entry = "";
+    // Each file is `:<mode> <mode> <id> <id> <status>`, then its path.
+    const each = (record: Buffer): void => {
+      if (entry === "") {
+        entry = record.toString("latin1");
+        return;
+      }
+      if (/^:(?:\d+ )?160000 /.test(entry)) passedOver.push(record);
+      entry = "";
+    };
     yield {
-      args: ["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"],
-      read: (fd) => readRecords(fd, (path) => passedOver.push(path)),
+      args: ["diff-files", "--ignore-submodules=dirty", "--raw", "--no-renames", "-z"],
+      read: (fd) => readRecords(fd, each),
     };
     if (passedOver.length > 0) {
       const byName = ["--force", "--pathspec-from-file=-", "--pathspec-file-nul"];
@@ -2277,6 +2290,15 @@ export function createGit(
     const own = statSync(dir);
     return theirs !== undefined && theirs.dev === own.dev && theirs.ino === own.ino;
   };
+  /** Copies the index at `index`, when there is one, to `copy`. */
+  const copyIndex = (index: string, copy: string): void => {
+    if (!existsSync(index)) return;
+    copyFileSync(index, copy);
+    // git hashes a file again when its recorded stat is as new as the index: a same-size edit in that second looks
+    // clean otherwise. The copy keeps the index's time, so that check holds for it too.
+    const { atime, mtime } = statSync(index);
+    utimesSync(copy, atime, mtime);
+  };
   /**
    * The id `Git.tree` gives, with `without` left out. With `unlisted` false, what the directory of a submodule that is not
    * checked out holds is left out too: `unrecorded` names such a submodule itself, and not the one that holds it. The
@@ -2295,17 +2317,10 @@ export function createGit(
     // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
     // index's file stats, so git hashes only the files that changed. `without` is dropped from that copy before the
     // id is taken, and the work tree itself is not changed.
-    const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
     const dir = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
     try {
       const copy = join(dir, "index");
-      if (existsSync(index)) {
-        copyFileSync(index, copy);
-        // git hashes a file again when its recorded stat is as new as the index: a same-size edit in that second
-        // looks clean otherwise. The copy keeps the index's time, so that check holds for it too.
-        const { atime, mtime } = statSync(index);
-        utimesSync(copy, atime, mtime);
-      }
+      copyIndex(indexOf(cwd), copy);
       // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it;
       // so is each filter, whose program a turn can set or change (CORE-1345, CORE-1393), but those the run recorded
       // before its first step (CORE-1369).
@@ -3379,8 +3394,11 @@ export function createGit(
     }
     return found;
   };
-  /** Where the index of the work tree at `cwd` is. */
-  const indexOf = (cwd: string): string => resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
+  /** Where the index of the work tree at `cwd` is, by the git directory that `from` names, or that is found there. */
+  const indexOf = (cwd: string, from = env): string => {
+    const args = ["rev-parse", "--git-path", "index"];
+    return resolve(cwd, outputOf(args, spawnGit(cwd, args, { env: from })).trim());
+  };
   /**
    * What puts the index of the work tree at `cwd` back as it is now, with its time, by which git knows the files it has to
    * read again.
@@ -3400,10 +3418,10 @@ export function createGit(
    * when its time is not before the index's, in whole seconds: one a turn wrote just before its commit would be read by
    * `tree` with a filter off that ran at the commit, such as nbstripout's, so the tree would not be the commit's
    * (CORE-1393). git compares each such file, with the filters `run` gives it, before it writes. It waits a second at
-   * most, and a little more for a file system whose clock is behind.
+   * most, and a little more for a file system whose clock is behind. `env` names the git directory, as commitAll says.
    */
-  const settleIndex = async (cwd: string, run: RunStaging): Promise<void> => {
-    const wait = (Math.floor(statSync(indexOf(cwd)).mtimeMs / 1000) + 1) * 1000 - Date.now();
+  const settleIndex = async (cwd: string, env: NodeJS.ProcessEnv, run: RunStaging): Promise<void> => {
+    const wait = (Math.floor(statSync(indexOf(cwd, env)).mtimeMs / 1000) + 1) * 1000 - Date.now();
     if (wait > 0) await sleep(Math.min(wait, 1000) + 20);
     await run({ args: ["update-index", "--force-write-index"] });
   };
@@ -3642,7 +3660,7 @@ export function createGit(
    * stops at the first, and what a filter writes beside a file is not staged. A filter that fails on a file the turn left
    * alone stops nothing: `env` requires none but those the run recorded (CORE-1614). What `leftAlone` gives, of the files the
    * index then holds otherwise than `before`, is put back. `run` runs each git that reads the files, with `env` or the one it
-   * is given. True when it left the index as settleIndex does.
+   * is given. `settled` is true when it left the index as settleIndex does; `own` are the paths turnsFiles gave.
    */
   const stageTurn = async (
     cwd: string,
@@ -3652,10 +3670,11 @@ export function createGit(
     leftAlone: (changed: ReadonlyMap<string, StagedFile>) => Promise<IndexEntry[]>,
     run: RunStaging,
     signals: SignalHold,
-  ): Promise<boolean> => {
+  ): Promise<{ settled: boolean; own: ReadonlySet<string> }> => {
     const { cleaning, off } = filters;
-    const own = cleaning.size === 0 ? new Map<string, StagedFile>() : await stagedSince(before, run);
-    const turns = cleaning.size === 0 ? [] : await turnsFiles(cwd, before, env, filters, own, run, signals);
+    const staged = cleaning.size === 0 ? new Map<string, StagedFile>() : await stagedSince(before, run);
+    const turns = cleaning.size === 0 ? [] : await turnsFiles(cwd, before, env, filters, staged, run, signals);
+    const own = new Set(turns.map(({ path }) => path));
     // Without their stat, so that git reads each one again.
     const write = (entries: readonly IndexEntry[], from = env): Promise<void> => {
       const input = records(entries.map(({ path, mode, id }) => indexRecord(path, mode, id)));
@@ -3668,7 +3687,7 @@ export function createGit(
     await write(turns, off);
     const hidden = turns.map(({ path }) => pathBytes(path));
     for (const call of staging(cwd, env, hidden)) await run(call, call.args[0] === "update-index" ? off : env);
-    if (cleaning.size === 0) return false;
+    if (cleaning.size === 0) return { settled: false, own };
     const rest = [...cleaning.values()].includes(false)
       ? await stagedSince(before, run)
       : new Map<string, StagedFile>();
@@ -3685,16 +3704,142 @@ export function createGit(
       });
     }
     await write([...alone, ...turns]);
-    if (turns.length === 0) return false;
-    await settleIndex(cwd, run);
+    if (turns.length === 0) return { settled: false, own };
+    await settleIndex(cwd, env, run);
     // git also reads each file whose time is not before the index's whenever it writes the index, one the turn left alone
     // included, which would stop the run where its filter fails. settleIndex has just read those: none is later than this.
-    utimesSync(indexOf(cwd), NO_FILES_TIME, NO_FILES_TIME);
+    utimesSync(indexOf(cwd, env), NO_FILES_TIME, NO_FILES_TIME);
     const required = [...cleaning.keys()].map((name): [string, string] => [`filter.${name}.required`, "true"]);
     const paths = records(turns.map(({ path }) => pathBytes(path)));
     const strict = { args: ["update-index", "--force-write-index", "-z", "--stdin"], input: paths };
     await run(strict, withSettings(env, required));
-    return true;
+    return { settled: true, own };
+  };
+  /**
+   * What undoes, in the index and in the work tree at `cwd`, what a clean filter writes there while a turn is committed, such
+   * as a log beside the file it cleans: no turn wrote it. Left there, it would count as this turn's change, or the next
+   * turn's commit would hold it (CORE-1613). Called before any filter that the run did not record starts, and what it returns
+   * once every one has ended. `before` is the commit the turn started from.
+   *
+   * A file git tracks that the disk holds as the index does at the first call, and otherwise at the second, was written
+   * meanwhile: its record goes back into the index, which `git add` may have changed. Not one of `own`, the files that
+   * stageTurn had cleaned as the turn's (turnsFiles): the record can hold in plaintext what the turn asked to be encrypted.
+   * Those, and a file the turn changed too, stay as they were staged. No new file of a filter's is in the index: `git add`
+   * listed the files before the first filter started (stageTurn). Then the work tree gets the files of the index, and each
+   * file that git would add goes, a repository of the filter's own included: one the turn made is in the index. In this
+   * order, so that a `.gitignore` git tracks, which a filter wrote, hides nothing and removes nothing. What a submodule holds
+   * stays, and so does a directory git sees nothing in, such as an empty one that the setup command made for the tests.
+   *
+   * A directory that can be read and not written is opened for it. Throws when a file stays that git would record.
+   */
+  const undoesWrites = async (
+    cwd: string,
+    before: string,
+    env: NodeJS.ProcessEnv,
+    recorded: Conversions["filters"],
+    scratch: string,
+    run: RunStaging,
+  ): Promise<(own: ReadonlySet<string>) => Promise<void>> => {
+    const root = lstatSync(cwd);
+    const reads = filtersOff(cwd, env, scratch, recorded);
+    // `staging` would clear them after the copy is made, and the copy would hide what it stages.
+    for (const call of unmarking(cwd, reads)) await run(call, reads);
+    const then = { ...reads, GIT_INDEX_FILE: join(scratch, "then") };
+    copyIndex(indexOf(cwd), then.GIT_INDEX_FILE);
+    /** What `git`, run with `from`, lists: paths, as pathText gives them. */
+    const paths = async (from: NodeJS.ProcessEnv, ...args: string[]): Promise<Set<string>> => {
+      const found = new Set<string>();
+      await run({ args, read: (fd) => readRecords(fd, (path) => void found.add(pathText(path))) }, from);
+      return found;
+    };
+    /** The files the disk holds otherwise than that copy, which stays as it is: each call reads them with one of its own. */
+    const otherwise = async (): Promise<Set<string>> => {
+      const now = { ...reads, GIT_INDEX_FILE: join(scratch, "now") };
+      copyIndex(then.GIT_INDEX_FILE, now.GIT_INDEX_FILE);
+      // Its stat too, so that only another content, mode or type counts.
+      await run({ args: ["update-index", "-q", "--unmerged", "--refresh"] }, now);
+      return paths(now, "diff-files", "--ignore-submodules=dirty", "--name-only", "-z");
+    };
+    const turns = await otherwise();
+    return async (own) => {
+      const here = lstatIfPresent(cwd);
+      if (here?.ino !== root.ino || here?.dev !== root.dev) {
+        throw new Error(`${cwd} was replaced while the driver committed the turn`);
+      }
+      // As a round's checkout: with none of the hooks and filters set meanwhile, and a git-lfs that downloads nothing. The
+      // empty commit is the index: `:.lfsconfig` is what the commit will hold.
+      const off = filtersOff(cwd, hooksOff(cwd, env), scratch, recorded, { commit: "" });
+      const isTheirs = (path: string): boolean => !turns.has(path) && !own.has(path);
+      const isRule = (path: string): boolean => /(?:^|\/)\.git(?:ignore|attributes)$/i.test(path);
+      // Every `.gitignore` and `.gitattributes` that a filter wrote.
+      const rules = new Set<string>();
+      /**
+       * The files `git add` staged otherwise by a `.gitattributes` a filter wrote, such as with other line ends, though nobody
+       * wrote them. Not one git-crypt covers: it may be encrypted now, and in plaintext in the copy (cleanedAlone).
+       */
+      const readOtherwise = async (): Promise<Set<string>> => {
+        if (![...rules].some((path) => /attributes$/i.test(path))) return new Set();
+        const staged = await paths(off, "diff-index", "--cached", "--no-renames", "--name-only", "-z", before);
+        const input = records([...staged].map(pathBytes));
+        eachAttribute(
+          cwd,
+          ["check-attr", "--cached", "-z", "--stdin", "filter"],
+          { env: then, input },
+          (path, value) => {
+            if (isGitCrypt(value.toString("utf8"))) staged.delete(pathText(path));
+          },
+        );
+        return staged;
+      };
+      const clear = async (): Promise<void> => {
+        // Such a file says what git lists here, and how it reads and writes a file. So once one was put back, or has gone, all
+        // of it is done once more.
+        const seen = new Set<string>();
+        for (let again = true; again; ) {
+          const written = await otherwise();
+          const put = [...written].filter((path) => isTheirs(path) && isRule(path) && !seen.has(path));
+          for (const path of put) rules.add(path);
+          for (const path of put) seen.add(path);
+          for (const path of await readOtherwise()) written.add(path);
+          // The records of then go back without a stat, so that git reads each of these files again.
+          const back: Buffer[] = [];
+          eachRecord(cwd, ["ls-files", "--stage", "-v", "-z"], { env: then }, (entry) => {
+            // `<tag> <mode> <id> <stage>\t<path>`, which --index-info takes without the tag.
+            const bytes = entry.subarray(entry.indexOf(0x09) + 1);
+            // One marked skip-worktree was off the disk then, or its mark would be gone. The gits below pass over it.
+            const isMarked = /^[sS] (?!160000 )/.test(entry.subarray(0, 9).toString("latin1"));
+            const isWritten = isMarked
+              ? lstatIfPresent(within(cwd, bytes)) !== undefined
+              : written.has(pathText(bytes));
+            if (isWritten && isTheirs(pathText(bytes))) back.push(entry.subarray(2));
+          });
+          if (back.length > 0) await run({ args: ["update-index", "-z", "--index-info"], input: records(back) }, off);
+          // The refresh keeps a file that was put back in the index from being written again.
+          await run({ args: ["update-index", "-q", "--refresh"] }, off);
+          await run({ args: [...CLONE_LINE_ENDS, "checkout-index", "--all", "--force", "--index", "--quiet"] }, off);
+          const added = await paths(off, "ls-files", "--others", "--exclude-standard", "-z");
+          const first = [...added].filter(isRule);
+          for (const path of first) rules.add(path);
+          for (const path of first.length > 0 ? first : added) {
+            rmSync(within(cwd, pathBytes(path)), { recursive: true, force: true });
+          }
+          again = put.length > 0 || first.length > 0;
+        }
+      };
+      try {
+        await clear();
+      } catch {
+        try {
+          await withReadOnlyOpened(cwd, clear);
+        } catch (error) {
+          const stay = [
+            ...(await paths(off, "diff-files", "--ignore-submodules=dirty", "--name-only", "-z")),
+            ...(await paths(off, "ls-files", "--others", "--exclude-standard", "-z")),
+          ];
+          if (stay.length > 0) throw error;
+        }
+      }
+    };
   };
   /**
    * What goes back in the index of the work tree at `cwd`, where every change is staged: of `changed`, the files that the
@@ -4195,7 +4340,14 @@ export function createGit(
     ) => {
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
-      const quiet = withSettings(hooksOff(cwd, env), Object.entries(filters));
+      // Each git of the commit is told its git directory and its work tree: a filter runs meanwhile, and a `core.worktree` it
+      // wrote would have the next one read, or write, the files of another work tree, such as a person's checkout (CORE-1613).
+      const own = ["rev-parse", "--absolute-git-dir"];
+      const gitDir = outputOf(own, spawnGit(cwd, own, { env })).replace(/\n$/, "");
+      const quiet = withSettings(
+        { ...hooksOff(cwd, env), GIT_DIR: gitDir, GIT_WORK_TREE: resolve(cwd) },
+        Object.entries(filters),
+      );
       // Every filter git's configuration defines runs here, one an agent turn set or changed included, and any git that
       // reads a file or writes the index may start one. So each of them goes through runGit, all under one limit: what a
       // filter leaves running is killed before the round, as what the turn itself left is (CORE-1379, CORE-1546).
@@ -4224,9 +4376,17 @@ export function createGit(
       signals.cleanups.add(putBack);
       const run: RunStaging = (call, from = lenient) =>
         runGit(cwd, call, { env: from, deadline, limitMs, signals, mark });
+      // Git LFS and git-crypt write nothing there, so a run with no other filter does nothing more.
+      const scratch = others.length > 0 ? mkdtempSync(join(tmpdir(), "pharn-loop-commit-")) : null;
+      const remove = (): void => {
+        if (scratch !== null) rmSync(scratch, { recursive: true, force: true });
+      };
+      signals.cleanups.add(remove);
       try {
+        const undo = scratch === null ? null : await undoesWrites(cwd, before, quiet, filters, scratch, run);
         const ends = () => endLeftOf(mark, "a program git started for the turn's commit", say);
         let last: string;
+        let turns: ReadonlySet<string>;
         try {
           const theirs = [...cleanPrograms(listing)].filter(
             ([name, program]) => !recorded.has(name) && (programs === undefined || programs.get(name) === program),
@@ -4236,13 +4396,14 @@ export function createGit(
           const off = withSettings(lenient, filterSettings(listing));
           const leftAlone = (changed: ReadonlyMap<string, StagedFile>): Promise<IndexEntry[]> =>
             cleanedAlone(cwd, before, lenient, names, filters, changed, run, signals);
-          const settled = await besideOthers(
+          const staged = await besideOthers(
             stageTurn(cwd, before, lenient, { cleaning, setUp, off }, leftAlone, run, signals),
           );
           last = programListing(cwd, quiet);
           const leftOff = ({ key }: { key: string }): boolean =>
             filterKey(key) !== null && !Object.hasOwn(filters, key);
-          if (!settled && configRecords(last).some(leftOff)) await settleIndex(cwd, run);
+          turns = staged.own;
+          if (!staged.settled && configRecords(last).some(leftOff)) await settleIndex(cwd, lenient, run);
         } catch (error) {
           // Why git failed stays what the error says. What still runs goes with it, for the stop to name.
           const left = await ends();
@@ -4251,6 +4412,8 @@ export function createGit(
         const left = await ends();
         // Before the commit, so that HEAD stays where it was.
         if (left !== null) throw new LeftRunningError(left);
+        // Nor what a filter wrote: no turn did (CORE-1613).
+        await undo?.(turns);
         // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
         // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
         // that was put back once more, to compare it. A process that one leaves is not among those the last look saw, so the
@@ -4263,6 +4426,8 @@ export function createGit(
         if (signals.cleanups.has(putBack)) putBack();
         throw error;
       } finally {
+        signals.cleanups.delete(remove);
+        remove();
         await signals.release();
         closeMark(mark);
       }
