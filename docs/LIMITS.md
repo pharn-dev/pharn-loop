@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -474,7 +474,9 @@
   gate ([measured](../measurements/setup-turn-code.md)). So, on macOS, does a script the turn edits, a file it edits that
   a script loads or copies, and an install script it adds, when the setup command or its script names the file, or npm,
   in another letter case than the base does, and a script named in another Unicode form
-  ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)). A
+  ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)), and a program, a `pnpm-workspace.yaml` or a workspace
+  package it adds whose file name has a long s for an `s` or a Kelvin sign for a `k`, which macOS takes for one
+  ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)). A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
   command red. A gate file the turn edits to pass, a nested test script it edits in
   `package.json`, and a submodule it leaves at another commit than the run records, each hidden by a tree
@@ -693,10 +695,18 @@
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
     the repository stops the run (below). `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
-  - **A script of the root `package.json` that the setup command runs, when git holds that file in another letter
-    case**, on macOS. npm finds a `Package.json` there, but the run looks for `package.json` by its exact letters
-    and takes the base for one with no scripts, so it does not compare them. A turn that edits the `setup` script
-    that `npm run setup` runs can put a `node` that runs no test in `node_modules/.bin`. The base has to name the
+  - **A file the setup command reaches through a link to its directory.** The run looks a name up by its path and
+    follows no link on the way. When the base holds `scripts` as a link to `tools`, `sh scripts/prepare.sh` runs
+    `tools/prepare.sh`, and a turn that edits that file stops nothing. Nor does the base need a link: when a setup
+    script runs `tools/local.sh` only if it is there and the base has no `tools`, a turn can add `tools` as a link
+    to a directory that holds a `local.sh`. Until it is closed, name such a file by its own path, or list that
+    path and the name of the link in `gateFiles` ([CORE-1632](https://linear.app/pharn-dev/issue/CORE-1632)).
+  - **The scripts and settings of the root `package.json`, when git holds that file in another letter case**, on
+    macOS. npm finds a `Package.json` there, but the run looks for `package.json` by its exact letters and takes the
+    base for one with no scripts. So it compares neither the scripts that the gate and the setup command run nor the
+    keys of the gate's tools, only the scripts that an install runs. With `--gate "npm test"`, a turn that edits the
+    `test` script to run no test ends green, with no setup command too. So does one that edits the `setup` script
+    that `npm run setup` runs to put a `node` that runs no test in `node_modules/.bin`. The base has to name the
     file that way already. Until it is closed, rename it to `package.json`
     ([CORE-1628](https://linear.app/pharn-dev/issue/CORE-1628)).
   - **Untested lines in a file that the code loads by its name in another letter case**, on macOS. The turn adds
@@ -1474,8 +1484,10 @@
     hold the dependencies too, and listing them would stop honest runs. Nor is pytest's
     `conftest.py`: a task that adds tests often adds or edits one. A project whose runner reads its
     settings from one of them lists it in `gateFiles`. A pattern with no `/` matches the file name
-    at any depth; one with `/` is relative to the repository root; `*` matches within a name, and
-    case is ignored. A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
+    at any depth; one with `/` is relative to the repository root, and with no `*` it covers a
+    directory of that name too; `*` matches within a name. Names compare on every system as macOS
+    compares them by default: letter case is ignored, a letter in two Unicode forms is one, and a
+    long s is an `s` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)). A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
     `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused.
   - **The files the setup command reaches**: the setup command runs again before each round, on the
     turn's commit, so every file of the base commit that a word names in its text is a gate file, such
@@ -1499,13 +1511,15 @@
     `if [ -f tools/local.sh ]; then sh tools/local.sh; fi`; it is read from the directory the text runs
     in, the root but for a `package.json`'s install scripts, which run in its directory. A word is split as a script's name is, with each
     leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
-    below it, from that file's directory too; one that a pattern above would refuse is skipped. A name finds the
-    file that the shell would find by it ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)): in any Unicode form,
-    and in any letter case where the file system of the run's worktree does not tell letter case apart, as macOS's
-    does not by default. `run` asks that file system, by a name that is there, and writes nothing; where no name
-    tells, as on a new volume, it takes letter case for not told apart. The name of a package manager, a shell or a
-    runtime (`NPM ci`) counts in any letter case where the file system that holds node does not tell it apart. The
-    base's own name of the file is the one compared and printed. A
+    below it, from that file's directory too; one that a pattern above would refuse is skipped. A name finds a
+    file of the base in any Unicode form, and in any letter case where the file system of the run's worktree does not
+    tell letter case apart, as macOS's does not by default ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
+    `run` asks that file system by a name in the worktree, and writes nothing. So on macOS a word that is no path
+    names a file too: `version=1`, or a comment with "license" or "todo", in a setup script names `VERSION`, `LICENSE` or
+    `TODO`, and a turn that edits that file stops for a person. A name does not find a file through a link to its directory
+    (known gap above). The name of a package manager, a shell or a runtime (`NPM ci`) counts in any letter case where
+    the file system that holds `/bin`, or node, does not tell it apart. The base's own name of the file is the one
+    compared and printed. A
     bare name matches the file name at any depth, as a `--gate-file` pattern does. A path inside a
     submodule the base records is one too when the commit the base records for it holds a file there,
     read from the submodule as your checkout has it, and is followed; one `run` cannot read there, the
