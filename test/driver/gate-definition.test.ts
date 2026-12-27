@@ -427,26 +427,33 @@ describe("a gate file", () => {
   });
 
   // A program there stands in for any other of the gate's (CORE-1599). git takes the link though `node_modules/` is ignored.
-  test.each([
-    ["a program", "mkdir -p node_modules/.bin && echo a > node_modules/.bin/tool", "", "node_modules/.bin/tool"],
-    ["a link in place of node_modules", "ln -s ../modules node_modules", "node_modules/", "node_modules"],
-  ])(
-    "a setup command that writes %s, which git does not ignore, stops the run blocked at entry",
-    async (_name, setup, ignored, file) => {
+  describe("in node_modules, written by the setup command", () => {
+    const WRITES: [string, string, string, string][] = [
+      ["a program", "mkdir -p node_modules/.bin && echo a > node_modules/.bin/tool", "", "node_modules/.bin/tool"],
+      ["a link in its place", "ln -s ../modules node_modules", "node_modules/", "node_modules"],
+    ];
+    const setUpBy = async (setup: string, ignored: string): Promise<StopReason | null> => {
+      const repo = newRepo({ ".gitignore": `${TEST_COVERAGE}\n${ignored}\n` });
       const steps = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
-      const ignores = (line: string): FixtureRepo => newRepo({ ".gitignore": `${TEST_COVERAGE}\n${line}\n` });
-      const ran = await run(ignores(ignored), steps, ["--setup", setup]);
-      expect(ran.state.stop).toEqual({
-        stop: "blocked-at-entry",
-        cause: "gate-changed-at-entry",
-        step: `setup ${JSON.stringify(setup)}: file ${JSON.stringify(file)} changed from the base`,
-      });
-      // The way out that docs/LIMITS.md names.
-      expect((await run(ignores("node_modules"), steps, ["--setup", setup])).state.stop).toMatchObject({
-        stop: "green",
-      });
-    },
-  );
+      return (await run(repo, steps, ["--setup", setup])).state.stop;
+    };
+
+    test.each(WRITES)(
+      "stops the run blocked at entry when git does not ignore it: %s",
+      async (_, setup, ignored, file) => {
+        expect(await setUpBy(setup, ignored)).toEqual({
+          stop: "blocked-at-entry",
+          cause: "gate-changed-at-entry",
+          step: `setup ${JSON.stringify(setup)}: file ${JSON.stringify(file)} changed from the base`,
+        });
+      },
+    );
+
+    // The way out that docs/LIMITS.md names.
+    test.each(WRITES)("stops nothing when .gitignore names node_modules: %s", async (_, setup) => {
+      expect(await setUpBy(setup, "node_modules")).toMatchObject({ stop: "green" });
+    });
+  });
 
   test("rewritten by an entry command stops the run blocked at entry", async () => {
     const ran = await run(newRepo({ "tsconfig.json": "{}\n" }), agent({ steps: [] }), [
