@@ -133,8 +133,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    pharn-guard starts, the driver holds the round's coverage report against the one the base round
    wrote at entry, which it keeps: a report that still holds the base's records for a source file
    the run changed, where the change added or moved a line a coverage tool records, was copied, not
-   written for the change. The round is then red without pharn-guard, and the fix turn gets each
-   such file and its added lines. A pass from pharn-guard counts only when git showed it the text of
+   written for the change. A report that names a file of the commit in another letter case or Unicode form, as it does on
+   macOS when the code loads the file so, leaves that file's lines uncounted. In both cases the round is red without
+   pharn-guard, and the fix turn gets each such file, with its added lines or the name the report gives it. A pass from pharn-guard counts only when git showed it the text of
    each changed source and test file, but for those the base commit's own attributes mark: otherwise
    the run stops. pharn-guard, and the driver where it asks git about the change for these two
    checks, read the run through a git directory made for that one check: it shares the objects of

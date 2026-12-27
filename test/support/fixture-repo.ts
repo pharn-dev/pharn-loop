@@ -75,6 +75,19 @@ export function hostEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
+ * True when a fixture's files are found by their paths in another letter case, as macOS's file system does by default: a
+ * temporary directory on a volume that tells letter case apart finds none so, on macOS too.
+ */
+export function findsAnyLetterCase(): boolean {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-letters-"));
+  try {
+    return existsSync(dir.toUpperCase());
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+/**
  * Creates a repository on branch `main` with one commit holding `files` (relative path to content), in `repo/` of a new
  * temporary directory, with the state home in `state/` and the account's home in `home/` next to it.
  */

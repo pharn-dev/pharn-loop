@@ -1422,7 +1422,7 @@ describe("the check", () => {
     expect(next(checking(3), STALE_REPORT).stop).toEqual({
       stop: "cap",
       cause: "iteration-cap",
-      step: 'check (iteration 3): the coverage report "coverage/lcov.info" has no record of lines the run added',
+      step: 'check (iteration 3): the coverage report "coverage/lcov.info" has no record of lines the run added, or names a file otherwise than the commit does',
     });
   });
 });
