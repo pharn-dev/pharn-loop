@@ -809,6 +809,9 @@ async function runFrom(
   const read = await readTask(source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
   if ("error" in read) return usageError(io, read.error);
   if (waits) {
+    // Asked again: another run can have ended meanwhile, and left what it kept.
+    const changed = await changedByRuns({ root, commonDir }, context);
+    if (changed !== null) return refuse(io, changed);
     try {
       forget(from.mark);
     } catch (error) {
@@ -1154,10 +1157,14 @@ const ACCEPT = "a person, not an agent, may say so: pharn-loop git-settings acce
 
 /**
  * Why no run starts in `repository`, or null: the hooks or git settings that every worktree shares are not as an earlier
- * run found them before its turns, or something of that run may still change them, or nothing can say
+ * run, other than `own`, found them before its turns, or something of that run may still change them, or nothing can say
  * (CORE-1608). What a run kept goes only when nothing of it runs and nothing differs.
  */
-async function changedByRuns(repository: Repository, context: Context): Promise<string | null> {
+async function changedByRuns(
+  repository: Repository,
+  context: Context,
+  own: string | null = null,
+): Promise<string | null> {
   const { root, commonDir } = repository;
   const misled = misledProblem(context.cwd, context.env);
   if (misled !== null) return escapeControlCharacters(misled);
@@ -1168,7 +1175,7 @@ async function changedByRuns(repository: Repository, context: Context): Promise<
   const changed: string[] = [];
   const running: string[] = [];
   for (const id of kept.runs()) {
-    if (isWorkedOn(id, commonDir, store)) continue;
+    if (id === own || isWorkedOn(id, commonDir, store)) continue;
     let found: ReturnType<LeftSettings["found"]>;
     try {
       found = kept.found(id);
@@ -1714,6 +1721,9 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       return refuse(io, `cannot resume run ${id}: ${unsandboxed}`);
     }
     try {
+      // Before its first turn it has no record of its own to hold them against, as `run` has none (CORE-1608).
+      const changed = beforeTurns(store, id) ? await changedByRuns({ root, commonDir }, context, id) : null;
+      if (changed !== null) return refuse(io, `cannot resume run ${id}: ${changed}`);
       const result = await resumeRun(id, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
         return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
@@ -1725,6 +1735,17 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     }
   } finally {
     lock.release();
+  }
+}
+
+/** True for a run that has not stopped and has not recorded the repository's hooks and git settings yet. */
+function beforeTurns(store: Store, id: string): boolean {
+  try {
+    const { stop, gitSettings } = store.read(id);
+    return stop === null && gitSettings === null;
+  } catch {
+    // resumeRun says why.
+    return false;
   }
 }
 

@@ -412,6 +412,38 @@ test("a configuration that git cannot read stops run and accept, and takes nothi
   expectRefused(repo, await run(repo), 1, ALIAS);
 });
 
+describe("a run that starts to wait, or was killed, before it has a record of its own", () => {
+  test("asks again once its task came from standard input", async () => {
+    const repo = newRepo();
+    async function* late(): AsyncGenerator<Uint8Array> {
+      await stopped(repo);
+      yield Buffer.from(TASK);
+    }
+    const argv = ["run", "-", "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE];
+    expectRefused(repo, await runCli(argv, repo, repo.env, undefined, late()), 1, REFUSED, ALIAS);
+  });
+
+  test("is not resumed while what another run left is there", async () => {
+    const repo = newRepo();
+    const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
+    const gate: Ports["gate"] = {
+      run: async (request) => {
+        request.onStart(NOBODY);
+        throw new Error("the driver dies here");
+      },
+    };
+    const gone = { selfPid: NOBODY, processStart: () => null };
+    await expect(startRun(options, { ...fixturePorts(repo), ...gone, gate })).rejects.toThrow("dies here");
+    await stopped(repo);
+    const refused = await runCli(["resume", options.id], repo);
+    expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(refused.stderr).toContain(`cannot resume run ${options.id}: the repository's hooks or git settings are not`);
+    expect(refused.stderr).toContain(ALIAS);
+    repo.git("config", "--unset", "alias.x");
+    expectGreen(await runCli(["resume", options.id], repo));
+  });
+});
+
 describe("a file commondir that a turn wrote", () => {
   const COMMON = 'c="$(git rev-parse --path-format=absolute --git-common-dir)"';
   const EVIL =
