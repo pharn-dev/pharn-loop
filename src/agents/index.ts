@@ -1,5 +1,6 @@
 import { closeSync, openSync } from "node:fs";
 import type { AgentPort, AgentResult } from "../driver/ports.js";
+import { stepEnv } from "../git.js";
 import { runStep } from "../process.js";
 import {
   type Adapter,
@@ -92,7 +93,7 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
             model: request.model,
           }),
           cwd: request.cwd,
-          env,
+          env: stepEnv(env, request.cwd),
           stdin,
           output: request.output,
           onStart: request.onStart,
@@ -160,7 +161,7 @@ async function readVersion(
     say: output,
     argv: requirement.argv,
     cwd,
-    env,
+    env: stepEnv(env, cwd),
     stdin: "ignore",
     output,
     echoStdout: false,

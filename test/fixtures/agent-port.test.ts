@@ -22,10 +22,13 @@ import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
 import { COMMAND_ADAPTER, createAgentPort } from "../../src/agents/index.js";
 import { isAlive } from "../../src/command-ports.js";
 import type { AgentRequest } from "../../src/driver/ports.js";
+import { passOverRepository } from "../../src/git.js";
 import { runProcess } from "../../src/process.js";
+import { findRepository, placesOf } from "../../src/repository.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { isolatedGitEnv } from "../support/fixture-repo.js";
+import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { plantPs } from "../support/planted-ps.js";
+import { startedByNpx } from "../support/started-by-npx.js";
 import { waitFor } from "../support/wait.js";
 
 function scratch(name = "pharn-loop-agent-port-"): string {
@@ -541,6 +544,42 @@ describe("the agent port", () => {
       usage: "unknown",
     });
   });
+});
+
+// npx puts the checkout's node_modules/.bin first, where an agent turn can write (CORE-1599).
+test("an agent, and the read of its version, find the worktree's own programs, then the checkout's last", async () => {
+  const repo = createFixtureRepo({ "a.txt": "a\n" });
+  onTestFinished(repo.cleanup);
+  const worktree = scratch();
+  writeFileSync(join(worktree, "prompt.txt"), "");
+  const { env, writeTool } = startedByNpx(repo);
+  const turn = async (command: string): Promise<unknown> =>
+    await createAgentPort(env).run({
+      adapter: COMMAND_ADAPTER,
+      model: null,
+      command,
+      cwd: worktree,
+      promptPath: join(worktree, "prompt.txt"),
+      transcriptPath: join(worktree, "transcript.txt"),
+      timeoutMs: 60_000,
+      output: () => {},
+      onStart: () => {},
+    });
+  writeTool(repo.dir, "sh", 9);
+  writeTool(repo.dir, "pharn-loop-test-tool", 5);
+  expect(await turn("pharn-loop-test-tool")).toMatchObject({ exitCode: 5 });
+  writeTool(worktree, "pharn-loop-test-tool", 4);
+  expect(await turn("pharn-loop-test-tool")).toMatchObject({ exitCode: 4 });
+
+  // One that exits 9 stands in for the fake `claude`, whose own version is taken.
+  const agents = fakeAgents(env, "", { version: `${CLAUDE_CODE_MIN_VERSION} (Claude Code)` });
+  onTestFinished(agents.cleanup);
+  writeTool(repo.dir, "claude", 9);
+  const PATH = `${join(repo.dir, "node_modules/.bin")}:${agents.env.PATH}`;
+  const started = { ...agents.env, PATH };
+  passOverRepository(started, placesOf(findRepository(repo.dir, started)));
+  const version = { adapter: "claude-code", cwd: worktree, output: () => {} };
+  expect(await createAgentPort(started).unsupported(version)).toBeNull();
 });
 
 describe("the agent's version", () => {

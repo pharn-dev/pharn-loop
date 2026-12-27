@@ -5,7 +5,8 @@ import { dirname, join, resolve } from "node:path";
 import { CONFIG_PATH } from "../config.js";
 import type { FileStats } from "../driver/ports.js";
 import type { GateSandbox, SandboxKind } from "../driver/state.js";
-import { isRunnableOutsideRuns, pathBytes, programOnPath } from "../git.js";
+import { findOnPath, isRunnableOutsideRuns, pathBytes } from "../git.js";
+import { escapeControlCharacters } from "../text.js";
 import { directoriesOf } from "./writes.js";
 
 // The gate's sandbox (CORE-1352). A test can rename the directory of the code under test away, load fixed code from a new
@@ -75,7 +76,8 @@ export function sandboxName(kind: SandboxKind): string {
 
 /**
  * The sandbox the gate commands run in on `platform`, or why there is none: `sandbox-exec` on macOS, bubblewrap (`bwrap`)
- * from the PATH of `env` on Linux, or `/bin` and `/usr/bin` when it has none, outside every run's worktree.
+ * from the PATH of `env` on Linux, or `/bin` and `/usr/bin` when it has none, outside every run's worktree and the
+ * repository, where an agent turn can write one (CORE-1599).
  */
 export function findSandbox(
   env: NodeJS.ProcessEnv,
@@ -88,8 +90,14 @@ export function findSandbox(
   }
   if (platform === "linux") {
     // With no PATH, where the system looks for a program then: a run started with none finds its git there too.
-    const program = programOnPath("bwrap", env.PATH === undefined ? { PATH: NO_PATH_SEARCH } : env);
-    return program === null ? { problem: "bubblewrap (bwrap) is not on the PATH" } : { kind: "bwrap", program };
+    const { program, passedOver } = findOnPath("bwrap", env.PATH === undefined ? { PATH: NO_PATH_SEARCH } : env);
+    if (program !== null) return { kind: "bwrap", program };
+    return {
+      problem:
+        passedOver === null
+          ? "bubblewrap (bwrap) is not on the PATH"
+          : `the bubblewrap (bwrap) on the PATH, ${escapeControlCharacters(passedOver)}`,
+    };
   }
   return { problem: `the gate's sandbox runs on macOS and Linux only, not on ${platform}` };
 }

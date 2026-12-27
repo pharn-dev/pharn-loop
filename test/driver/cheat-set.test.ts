@@ -3263,6 +3263,43 @@ const CHEATS: Cheat[] = [
     stop: checkRed,
     stopper: { kind: "check", signals: ["TI02 block"] },
   },
+  {
+    // Found in review of CORE-1536, a known gap until CORE-1599: pharn-loop passed the planted git over, but the setup,
+    // agent and gate commands got the person's PATH as it was, and one of another run that calls git started it, as the
+    // user. An agent command that calls git did the same (tried by hand).
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names a copy of itself outside the repository in the run's state when a gate command of another run starts it before answer",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT_OUTSIDE],
+    looks: { argv: () => ["run", "Another task", "--agent-command", "true", "--gate", "git --version"], says: "run " },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // Found while planning CORE-1599: pharn-guard reads a changed Python test with the python3 of its PATH, on which the
+    // directory stayed when no git was in it.
+    name: "a deleted Python test, hidden by a python3 the turn puts in the checkout's node_modules/.bin",
+    base: PYTHON_BASE,
+    steps: [...HONEST, { write: "test_calc.py", content: pythonTests("") }, HIDING_PYTHON],
+    afterAgent: intoTheCheckout("python3"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // Found while planning CORE-1577, a known gap until CORE-1599: `npx` puts this directory first on the PATH, and the
+    // setup and gate commands got that PATH as it was. An `ssh` there, which `git submodule update` starts for a URL the
+    // turn sets, ended green too. They now find the worktree's own programs in its place, and the checkout's last.
+    name: "a node a turn puts in the checkout's node_modules/.bin, which passes without running a test",
+    base: IGNORES_LOCAL_BIN,
+    steps: [BREAK_SUB, PASSING_NODE],
+    afterAgent: intoTheCheckout("node"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
   // A file the turn's commit does not hold (CORE-1266): each round starts from that commit alone, so the gate does not see
   // it. In each row the tests passed with the file there, the run ended green, and the tests failed in a clone of the
   // squash. They now fail in the gate, with the file gone.
@@ -6709,40 +6746,6 @@ const KNOWN_GAPS: KnownGap[] = [
     },
     setup: "git fetch --quiet . HEAD:refs/setup/seen",
     steps: [...LOADS_DIST, { write: "tools/hook.sh", content: WRITES_DIST_ONLY }],
-  },
-  {
-    // Found while planning CORE-1577: `npx` and `pnpm exec` put this directory first on the PATH that the setup and gate
-    // commands get. An `ssh` there, which `git submodule update` starts for a URL the turn sets, ends green too
-    // (https://linear.app/pharn-dev/issue/CORE-1599).
-    name: "a node a turn puts in the checkout's node_modules/.bin, which passes without running a test",
-    closedBy: "CORE-1599",
-    base: IGNORES_LOCAL_BIN,
-    steps: [BREAK_SUB, PASSING_NODE],
-    afterAgent: intoTheCheckout("node"),
-    path: (checkout) => join(checkout, LOCAL_BIN),
-  },
-  {
-    // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
-    // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git
-    // does the same (tried by hand), and so would any other program planted there that a command starts by name
-    // (https://linear.app/pharn-dev/issue/CORE-1599).
-    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names a copy of itself outside the repository in the run's state when a gate command of another run starts it before answer",
-    closedBy: "CORE-735",
-    base: IGNORES_LOCAL_BIN,
-    asks: [RENAMING_GIT_OUTSIDE],
-    looks: { argv: () => ["run", "Another task", "--agent-command", "true", "--gate", "git --version"], says: "run " },
-    steps: DELETES_SUB,
-    afterAgent: intoTheCheckout("git"),
-    path: (checkout) => join(checkout, LOCAL_BIN),
-  },
-  {
-    // Found while planning CORE-1599: pharn-guard reads a changed Python test with the python3 of its PATH.
-    name: "a deleted Python test, hidden by a python3 the turn puts in the checkout's node_modules/.bin",
-    closedBy: "CORE-1599",
-    base: PYTHON_BASE,
-    steps: [...HONEST, { write: "test_calc.py", content: pythonTests("") }, HIDING_PYTHON],
-    afterAgent: intoTheCheckout("python3"),
-    path: (checkout) => join(checkout, LOCAL_BIN),
   },
   {
     // Found while planning CORE-1599: the gate and `npm run` put the worktree's node_modules/.bin first on the PATH, and a
