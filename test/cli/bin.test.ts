@@ -1,8 +1,8 @@
 // CLI tests start the built binary as a process and check its exit code and output. `pnpm test` builds first.
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeAll, expect, onTestFinished, test } from "vitest";
 import { createFixtureRepo, hostEnv } from "../support/fixture-repo.js";
 
@@ -22,6 +22,32 @@ test("pharn-loop --version prints the package version and exits 0", () => {
   expect(result.status).toBe(0);
   expect(result.stdout).toBe(`${packageVersion}\n`);
   expect(result.stderr).toBe("");
+});
+
+/**
+ * Starts `pharn-loop --version` as npx does, by the program a project's install has in node_modules/.bin, with that
+ * directory first on the PATH, beside a `node` there that holds `node`, when given.
+ */
+function startedByNpx(node?: string) {
+  const repo = createFixtureRepo({ ".gitignore": "node_modules/\n" });
+  onTestFinished(repo.cleanup);
+  const bin = join(repo.dir, "node_modules/.bin");
+  mkdirSync(bin, { recursive: true });
+  const program = `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(BIN).href)});\n`;
+  writeFileSync(join(bin, "pharn-loop"), program, { mode: 0o755 });
+  if (node !== undefined) writeFileSync(join(bin, "node"), node, { mode: 0o755 });
+  const env = { ...repo.env, PATH: `${bin}:${repo.env.PATH}` };
+  return spawnSync("pharn-loop", ["--version"], { encoding: "utf8", cwd: repo.dir, env });
+}
+
+test("pharn-loop started from the node_modules/.bin that npx puts first prints the package version", () => {
+  expect(startedByNpx()).toMatchObject({ status: 0, stdout: `${packageVersion}\n` });
+});
+
+// What runs first can hide itself, so nothing here can tell (docs/LIMITS.md). `--sandbox`
+// (https://linear.app/pharn-dev/issue/CORE-735) keeps an agent turn from writing there.
+test.fails("a node in the node_modules/.bin that npx puts first does not run in place of pharn-loop (known gap, until CORE-735)", () => {
+  expect(startedByNpx("#!/bin/sh\necho planted\n").stdout).toBe(`${packageVersion}\n`);
 });
 
 test("pharn-loop --help prints the usage and exits 0", () => {

@@ -426,6 +426,45 @@ describe("a gate file", () => {
     expect(ran.state.steps.map((step) => step.kind)).toEqual(["setup"]);
   });
 
+  // A program there stands in for any other of the gate's (CORE-1599). git takes the link though `node_modules/` is ignored.
+  describe("in node_modules, written by the setup command", () => {
+    const WRITES: [string, string, string, string][] = [
+      ["a program", "mkdir -p node_modules/.bin && echo a > node_modules/.bin/tool", "", "node_modules/.bin/tool"],
+      ["a link in its place", "ln -s ../modules node_modules", "node_modules/", "node_modules"],
+    ];
+    const setUpBy = async (setup: string, ignored: string): Promise<Ran> => {
+      const repo = newRepo({ ".gitignore": `${TEST_COVERAGE}\n${ignored}\n` });
+      const steps = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
+      return await run(repo, steps, ["--setup", setup]);
+    };
+    /** The summary's line that says how to go on. */
+    const ADVICE = "\nnode_modules: a program that git does not ignore there, or a link in its place, ";
+
+    test.each(WRITES)(
+      "stops the run blocked at entry when git does not ignore it: %s",
+      async (_, setup, ignored, file) => {
+        const { state, stdout } = await setUpBy(setup, ignored);
+        expect(state.stop).toEqual({
+          stop: "blocked-at-entry",
+          cause: "gate-changed-at-entry",
+          step: `setup ${JSON.stringify(setup)}: file ${JSON.stringify(file)} changed from the base`,
+        });
+        expect(stdout).toContain(ADVICE);
+        expect(stdout).toContain(
+          'add node_modules, with no "/" at its end, to .gitignore in the starting commit, and untrack what git holds ' +
+            "there with git rm -r --cached, or commit the change yourself, then start a new run\n",
+        );
+      },
+    );
+
+    // The way out that docs/LIMITS.md names.
+    test.each(WRITES)("stops nothing when .gitignore names node_modules: %s", async (_, setup) => {
+      const { state, stdout } = await setUpBy(setup, "node_modules");
+      expect(state.stop).toMatchObject({ stop: "green" });
+      expect(stdout).not.toContain(ADVICE);
+    });
+  });
+
   test("rewritten by an entry command stops the run blocked at entry", async () => {
     const ran = await run(newRepo({ "tsconfig.json": "{}\n" }), agent({ steps: [] }), [
       "--gate",
