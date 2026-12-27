@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "vitest";
-import { hidingRefs, type Refs, refsOf } from "../../src/gate/refs.js";
+import { hidingRefs, type LeftRef, type Refs, refsLeft, refsOf, stillThere } from "../../src/gate/refs.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 // Which refs hide the run's change from a gate command that compares with them (CORE-1619), with no run. One repository
@@ -412,6 +412,74 @@ test("a repository with SHA-256 ids is read the same way", async () => {
   run("update-ref", "refs/heads/main", commit);
   const [ref] = await hidingRefs(dir, repo.env, { before: were, base: from, commit });
   expect(ref?.says).toBe(holdsCommit("refs/heads/main", from, commit, commit));
+});
+
+describe("the refs at a run's end (CORE-1611)", () => {
+  const at = (to: string): string => to.slice(0, 12);
+  const left = async (change = { base, commit: own }) => refsLeft(tree, repo.env, { before, ...change });
+
+  test("nothing is said when none moved, nor of a new branch or tag, a run's own refs, the stash or a replace ref", async () => {
+    move("refs/heads/new", upstream);
+    move("refs/tags/v1", upstream);
+    for (const ref of ["refs/heads/pharn-loop/other", "refs/pharn-loop/x", "refs/stash", `refs/replace/${zero}`]) {
+      move(ref, own);
+    }
+    expect(await left()).toEqual({ hiding: [], moved: [] });
+  });
+
+  test("a branch or a tag that moved or is gone is named, a new one that takes a name on record too, and the other refs are counted", async () => {
+    move("refs/heads/main", upstream);
+    repo.git("tag", "--delete", "v0");
+    move("refs/tags/origin/main", zero);
+    expect((await left()).moved).toEqual([
+      `"refs/heads/main" (was ${at(base)}, is ${at(upstream)})`,
+      `"refs/tags/v0" (was ${at(zero)}, is not there now)`,
+      `"refs/tags/origin/main" (was not there, is ${at(zero)}, and git takes it first for a name another ref had)`,
+    ]);
+    move("refs/remotes/origin/old", upstream);
+    expect((await left()).moved.at(-1)).toBe("1 other ref, as git fetch moves remote-tracking ones");
+    move(MAIN, upstream);
+    // origin/HEAD leads there too.
+    expect((await left({ base, commit: base })).moved.at(-1)).toBe(
+      "3 other refs, as git fetch moves remote-tracking ones",
+    );
+  });
+
+  test("one that hides the change is given with what finds it again, and named as one that moved too", async () => {
+    move("refs/heads/main", own);
+    const says = holdsCommit("refs/heads/main", base, own);
+    expect(await left()).toEqual({
+      hiding: [{ ref: "refs/heads/main", is: own, name: 'git ref "refs/heads/main"', says }],
+      moved: [`"refs/heads/main" (was ${at(base)}, is ${at(own)})`],
+    });
+  });
+
+  test("one that a run left counts while git finds it there, by any name of it", async () => {
+    move(MAIN, own);
+    const { hiding } = await left();
+    const there = async (refs: readonly LeftRef[] = hiding): Promise<string[]> =>
+      (await stillThere(git, repo.env, refs)).map(({ says }) => says);
+    expect(await there([])).toEqual([]);
+    expect(await there()).toEqual([holdsCommit(MAIN, base, own)]);
+    // The run could not tell the file from the ref: both led to one commit.
+    inGit("origin/main", `${own}\n`);
+    move(MAIN, base);
+    expect(await there()).toEqual([`${holdsCommit(MAIN, base, own)}; git still finds that for "origin/main"`]);
+    rmSync(join(git, "origin"), { recursive: true });
+    expect(await there()).toEqual([]);
+    move(MAIN, upstream);
+    expect(await there()).toEqual([]);
+    repo.git("update-ref", "-d", MAIN);
+    expect(await there()).toEqual([]);
+  });
+
+  test("a file of the git directory that a run left counts though no ref has its name any more", async () => {
+    inGit("origin/main", `${own}\n`);
+    const { hiding } = await left();
+    expect(hiding.map(({ ref }) => ref)).toEqual(["origin/main"]);
+    repo.git("update-ref", "-d", MAIN);
+    expect(await stillThere(git, repo.env, hiding)).toEqual(hiding);
+  });
 });
 
 test("a reading past its limit, or of a commit that is not there, throws", async () => {

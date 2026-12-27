@@ -11,6 +11,7 @@ import { isAlive, processStart } from "../../src/command-ports.js";
 import { type RunOptions, resumeRun, startRun } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
+import { KEPT_VERSION } from "../../src/left-settings.js";
 import { acquireLock, lockPath } from "../../src/lock.js";
 import {
   BIN,
@@ -166,6 +167,93 @@ describe("a turn that left a git setting", () => {
     repo.git("config", "--unset", "alias.x");
     expectGreen(await runCli(["answer", printedRunId(asked.stdout), "This one"], repo, fake.env));
     expect(kept(repo)).toEqual([]);
+  });
+});
+
+describe("a turn that left a ref holding part of its change (CORE-1611)", () => {
+  const MAIN = "refs/remotes/origin/main";
+  const COMMITS = "git add --all && git -c user.name=a -c user.email=a@example.invalid commit --quiet --message turn";
+  const MOVES = `${WRITES_FEATURE} && ${COMMITS} && git update-ref ${MAIN} HEAD`;
+  const LEFT = "\nleft by run ";
+
+  /** A repository that fetched origin/main, and a run whose turn then moved it to its own commit. */
+  async function moved(agent = MOVES): Promise<{ repo: FixtureRepo; id: string; says: string }> {
+    const repo = newRepo();
+    repo.git("clone", "--quiet", "--bare", repo.dir, join(repo.stateHome, "remote"));
+    repo.git("remote", "add", "origin", join(repo.stateHome, "remote"));
+    repo.git("fetch", "--quiet", "origin");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await run(repo, agent);
+    expect(stopOf(repo, ran)).toMatchObject({ cause: "gate-command-changed" });
+    const at = repo.git("rev-parse", MAIN).trim();
+    expect(at).not.toBe(base);
+    const holds = `git ref "${MAIN}": was ${base}; is ${at}, which holds the commit ${at} of the run's branch`;
+    return { repo, id: printedRunId(ran.stdout), says: holds };
+  }
+
+  test("keeps the next run from starting, also once its run is cleaned, until a fetch puts the ref back", async () => {
+    const { repo, id, says } = await moved();
+    const refused = await run(repo);
+    expectRefused(
+      repo,
+      refused,
+      1,
+      "pharn-loop: refs that hold part of an earlier run's change, and so hide it from a gate command that checks only what " +
+        `changed since one, still lead where it left them:${LEFT}${id}:\n  ${says}\nundo or end what is not yours and try again`,
+    );
+    expect(refused.stderr).not.toContain("hooks or git settings are not as");
+    const cleaned = await runCli(["clean", id], repo);
+    expect(cleaned.stdout).toContain("and each ref the run left holding part of its change\n");
+    expect((await run(repo)).stderr).toContain(says);
+    repo.git("fetch", "--quiet", "origin");
+    expectGreen(await run(repo));
+    expect(kept(repo)).toEqual([]);
+  });
+
+  test("is the person's once they accept it", async () => {
+    const { repo, says } = await moved();
+    expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout: `yours now: ${says}\n`, stderr: "" });
+    expect(kept(repo)).toEqual([]);
+    await expectStarts(repo);
+  });
+
+  // The driver commits no turn that changed a setting, and compares no ref after it: the turn's own commit counts at the end.
+  test("is named beside a setting that the turn changed too, and after that is undone", async () => {
+    const { repo, says } = await moved(`${MOVES} && git config alias.x status`);
+    expectRefused(repo, await run(repo), 1, REFUSED, ALIAS, says);
+    repo.git("config", "--unset", "alias.x");
+    const again = await run(repo);
+    expect(again.stderr).toContain(says);
+    expect(again.stderr).not.toContain(ALIAS);
+  });
+
+  test("a branch that a turn which asked a question moved elsewhere is noted, and no more once a person put it back and answered", async () => {
+    const repo = newRepo();
+    const base = repo.git("rev-parse", "main").trim();
+    const ask = { steps: [{ print: JSON.stringify({ questions: ["Which one?"] }) }] };
+    const scenario = writeScenario({ turns: [ask, { steps: [{ write: "feature.txt", content: "built\n" }] }] });
+    onTestFinished(scenario.cleanup);
+    const other = 'git -c user.name=a -c user.email=a@example.invalid commit-tree "HEAD^{tree}" -p HEAD -m other';
+    const once = `f='${repo.stateHome}/asked'; [ -e "$f" ] || { touch "$f"; git update-ref refs/heads/main "$(${other})"; }`;
+    const fake = fakeAgents(repo.env, scenario.path, { rawMessage: true, after: once });
+    onTestFinished(fake.cleanup);
+    const argv = ["run", TASK, "--agent", "claude-code", "--gate", WRITES_COVERAGE];
+    const id = printedRunId((await runCli(argv, repo, fake.env)).stdout);
+    expect(readRunState(repo, id)).toMatchObject({
+      stop: { cause: "task-unclear" },
+      refsMoved: [expect.stringContaining('"refs/heads/main" (was ')],
+    });
+    expect(kept(repo)).toEqual([]);
+    repo.git("update-ref", "refs/heads/main", base);
+    const answered = await runCli(["answer", id, "This one"], repo, fake.env);
+    expectGreen(answered);
+    expect(answered.stdout).not.toContain("moved refs:");
+  });
+
+  test("says nothing of one that git finds elsewhere by the time a person starts the next run", async () => {
+    const { repo } = await moved();
+    repo.git("update-ref", "-d", MAIN);
+    expectGreen(await run(repo));
   });
 });
 
@@ -458,7 +546,7 @@ test("a file that cannot be read stops run, which names it, and accept shows all
   const dir = join(repo.home, ".local/state/pharn-loop/seals");
   const [seals = ""] = readdirSync(dir);
   const file = join(dir, seals, `${id}.git-settings.json`);
-  writeFileSync(file, readFileSync(file, "utf8").replace('"version":1', '"version":0'));
+  writeFileSync(file, readFileSync(file, "utf8").replace(`"version":${KEPT_VERSION}`, '"version":1'));
   const why = `${file} is not one this pharn-loop writes`;
   const found = `cannot read what run ${id} found of the repository's hooks and git settings: ${why}. pharn-loop git-settings accept shows all that is there now`;
   expectRefused(repo, await run(repo), 1, found);

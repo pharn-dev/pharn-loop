@@ -25,11 +25,20 @@ export interface RefChange {
   says: string;
 }
 
+/** The same with what finds it again: the ref, or the name git finds it by, as latin1, and the id it leads to. */
+export interface LeftRef extends RefChange {
+  ref: string;
+  is: string;
+}
+
 /** The places git looks a name up in, in its order (gitrevisions): the first that has it counts. */
 const PLACES = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
 
-/** The refs no gate command compares with, and that a run or git moves by itself: those of every run, and the stash. */
-const NOT_COMPARED = /^refs\/(?:heads\/pharn-loop\/|pharn-loop\/|stash$)/;
+/**
+ * The refs no gate command compares with: those of every run and the stash, which a run or git moves by itself, and the
+ * replace refs, which are held against the record of the git settings (git-settings.ts).
+ */
+const NOT_COMPARED = /^refs\/(?:heads\/pharn-loop\/|pharn-loop\/|replace\/|stash$)/;
 
 /**
  * The names a tool asks for though no ref had them: `turbo --affected` compares with `main`, or with `master` when there is no
@@ -160,12 +169,89 @@ export async function hidingRefs(
   env: NodeJS.ProcessEnv,
   { before, base, commit }: { before: Readonly<Refs>; base: string; commit: string },
   limitMs = READING_LIMIT_MS,
-): Promise<RefChange[]> {
+): Promise<LeftRef[]> {
   // A run that changed nothing yet has nothing to hide.
   if (base === commit) return [];
   return await readAsJudge(root, env, about(limitMs), async (git) => {
     const moved = movedIn(before, await readRefs(git, before));
-    return moved.length === 0 ? [] : await hiding(git, moved, base, commit);
+    return moved.length === 0 ? [] : await hidingOf(git, moved, base, commit);
+  });
+}
+
+/**
+ * What the refs of the repository of the work tree at `root` are at a run's end, against `before`, what `refsOf` gave: those
+ * that hide part of its change `base..commit`, as `hidingRefs` gives them, and `moved`, each one that leads elsewhere, in
+ * words for people (CORE-1611). A person moves them too, so no run stops for those. A new branch or tag is named only where
+ * git takes it for a name on record. The refs that are neither, remote-tracking ones most often, are counted: a fetch moves
+ * them all at once.
+ */
+export async function refsLeft(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  { before, base, commit }: { before: Readonly<Refs>; base: string; commit: string },
+  limitMs = READING_LIMIT_MS,
+): Promise<{ hiding: LeftRef[]; moved: string[] }> {
+  return await readAsJudge(root, env, about(limitMs), async (git) => {
+    const after = await readRefs(git, before);
+    const elsewhere = movedIn(before, after);
+    const hiding = elsewhere.length === 0 || base === commit ? [] : await hidingOf(git, elsewhere, base, commit);
+    const now = leads(after);
+    const moved: string[] = [];
+    let others = 0;
+    for (const [name, was] of Object.entries(before)) {
+      const to = now.get(name);
+      const is = to === undefined ? undefined : after[to];
+      if (is === was) continue;
+      if (/^refs\/(?!heads\/|tags\/)/.test(name)) others++;
+      else
+        moved.push(
+          `${shownBytes(name)} (was ${short(was)}, ${is === undefined ? "is not there now" : `is ${short(is)}`})`,
+        );
+    }
+    for (const { ref, was, is } of elsewhere) {
+      if (was === null || before[ref] !== undefined) continue;
+      moved.push(
+        `${shownBytes(ref)} (was not there, is ${short(is)}, and git takes it first for a name another ref had)`,
+      );
+    }
+    if (others > 0)
+      moved.push(`${others} other ref${others === 1 ? "" : "s"}, as git fetch moves remote-tracking ones`);
+    return { hiding, moved };
+  });
+}
+
+/** An id as a summary shows it, beside others. */
+const short = (id: string): string => id.slice(0, 12);
+
+/**
+ * Those of `left`, refs that an earlier run stopped for, by which git in `cwd` still finds the commit that run left there:
+ * by the ref itself, or by a shorter name of it. A turn can have left a file `.git/origin/main` at the same commit, which
+ * only shows once the ref is put back.
+ */
+export async function stillThere(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  left: readonly LeftRef[],
+  limitMs = READING_LIMIT_MS,
+): Promise<LeftRef[]> {
+  if (left.length === 0) return [];
+  return await readAsJudge(cwd, env, about(limitMs), async (git) => {
+    const asked = left.flatMap((one) =>
+      [...namesOf(one.ref)].map(([name]) => ({ one, name })).filter(({ name }) => !MOVED_BY_GIT.includes(name)),
+    );
+    const given = lines(
+      await objects(
+        git,
+        asked.map(({ name }) => name),
+      ),
+    );
+    const found = new Map<LeftRef, string>();
+    for (const [at, { one, name }] of asked.entries()) {
+      if (given[at] === one.is && !found.has(one)) found.set(one, name);
+    }
+    return [...found].map(([one, name]) =>
+      name === one.ref ? one : { ...one, says: `${one.says}; git still finds that for ${shownBytes(name)}` },
+    );
   });
 }
 
@@ -195,7 +281,7 @@ function movedIn(before: Readonly<Refs>, after: Readonly<Refs>): Moved[] {
   return [...found.values()];
 }
 
-async function hiding(git: ReadGit, moved: readonly Moved[], base: string, commit: string): Promise<RefChange[]> {
+async function hidingOf(git: ReadGit, moved: readonly Moved[], base: string, commit: string): Promise<LeftRef[]> {
   const ids = [...new Set([commit, base, ...moved.flatMap(({ was, is }) => (was === null ? [is] : [was, is]))])];
   // A tag leads to its commit, and one to a tree or a file has none.
   const peel = async (type: string): Promise<Map<string, string>> => {
@@ -237,7 +323,7 @@ async function hiding(git: ReadGit, moved: readonly Moved[], base: string, commi
   const shows = (from: Differing | undefined, path: string): number =>
     from === undefined ? 2 : ["other type", "otherwise"].indexOf(from.get(path) ?? "") + 1;
 
-  const found = new Map<string, RefChange & { is: string }>();
+  const found = new Map<string, LeftRef>();
   for (const { ref, was, is, inHistory: byHistory } of moved) {
     let holds: string | null = null;
     const left = inHistory ? new Set(await notIn([is])) : null;
@@ -257,15 +343,13 @@ async function hiding(git: ReadGit, moved: readonly Moved[], base: string, commi
     }
     if (holds === null) continue;
     const name = `git ref ${shownBytes(ref)}`;
-    found.set(ref, { name, is, says: `${name}: was ${was ?? "not there"}; is ${is}, which holds ${holds}` });
+    found.set(ref, { ref, name, is, says: `${name}: was ${was ?? "not there"}; is ${is}, which holds ${holds}` });
   }
   // A remote's HEAD leads to one of its branches: that one says it.
-  return [...found]
-    .filter(
-      ([ref, { is }]) =>
-        !ref.endsWith("/HEAD") || ![...found].some(([by, other]) => !by.endsWith("/HEAD") && other.is === is),
-    )
-    .map(([, { name, says }]) => ({ name, says }));
+  const hiding = [...found.values()];
+  return hiding.filter(
+    ({ ref, is }) => !ref.endsWith("/HEAD") || !hiding.some((other) => !other.ref.endsWith("/HEAD") && other.is === is),
+  );
 }
 
 /** A name kept as latin1, shown as the text its bytes are. */

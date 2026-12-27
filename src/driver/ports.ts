@@ -91,6 +91,17 @@ export interface ShownRequest {
   replaced: Record<string, string>;
 }
 
+/**
+ * A ref that a run left hiding part of its change: its name for people and what it was and is, and, for a later run to
+ * find it again, the ref, as latin1, and the id it leads to.
+ */
+export interface LeftRef {
+  ref: string;
+  is: string;
+  name: string;
+  says: string;
+}
+
 /** An object that a replace ref stands in for: its path in the base or the commit, "" for the root, null for a commit. */
 export interface ReplacedObject {
   id: string;
@@ -523,15 +534,27 @@ export interface Ports {
     commit: string;
   }) => Promise<readonly { name: string; says: string }[]>;
   /**
+   * What the refs are once the run has ended, against `before` (CORE-1611): `hiding`, those that hide part of the change
+   * `base..commit`, and `moved`, each that leads elsewhere, in words for people. The driver hands both on and reads neither.
+   * Rejects when git cannot say.
+   */
+  refsLeft: (request: {
+    root: string;
+    before: Record<string, string>;
+    base: string;
+    commit: string;
+  }) => Promise<{ hiding: readonly LeftRef[]; moved: readonly string[] }>;
+  /**
    * Keeps for the next `run`, outside the repository, what every worktree shares of the same hooks and settings, so that
    * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent
    * turn, writes the same again before each later step, and rejects when it cannot. `close` is called once the run has
-   * stopped, compares them, and removes what was kept when nothing differs and, as `mayStillRun` says, nothing of the run
-   * can change them later. It never rejects.
+   * stopped, compares them, and removes what was kept when nothing differs, there is none of `refs`, those the run left
+   * hiding part of its change, which it keeps too, and, as `mayStillRun` says, nothing of the run can change them later. It
+   * never rejects.
    */
   settingsLeft: {
     open: (id: string) => Promise<void>;
-    close: (id: string, mayStillRun: boolean) => Promise<void>;
+    close: (id: string, mayStillRun: boolean, refs: readonly LeftRef[]) => Promise<void>;
   };
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds

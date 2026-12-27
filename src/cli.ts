@@ -19,7 +19,7 @@ import {
 } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
-import { candidateRef, iterationsRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
+import { candidateRef, iterationsRef, type LeftRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
@@ -36,7 +36,7 @@ import {
   type TestFirstOff,
 } from "./driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
-import { gitSettings, type SettingChange, settingChanges } from "./gate/git-settings.js";
+import { gitSettings, type SettingChange, settingChanges, worktreesIn } from "./gate/git-settings.js";
 import { clearJunit, readJunit } from "./gate/junit.js";
 import {
   checkCommand,
@@ -51,7 +51,7 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
-import { hidingRefs, refsOf } from "./gate/refs.js";
+import { hidingRefs, refsLeft, refsOf } from "./gate/refs.js";
 import {
   directoriesAbove,
   directoryCountProblem,
@@ -63,7 +63,15 @@ import {
   sandboxRefusal,
 } from "./gate/sandbox.js";
 import { shellWord } from "./gate/shell.js";
-import { otherGitDir, readAsShown, replacedObjects, writtenSince } from "./gate/shown.js";
+import {
+  type FalseInBase,
+  falseInBase,
+  ledAway,
+  otherGitDir,
+  readAsShown,
+  replacedObjects,
+  writtenSince,
+} from "./gate/shown.js";
 import {
   createGateChangesPort,
   gateWatch,
@@ -240,7 +248,8 @@ Usage:
       Accept that runs of this repository execute on this host, take that back, or show it.
   pharn-loop git-settings accept
       Take as yours each of the repository's hooks and git settings that is not as an earlier run
-      found it: run names them, and refuses until you undo them or accept them.
+      found it, and each ref that run left holding part of its change: run names them, and refuses
+      until you undo them or accept them.
   pharn-loop status [<id>]
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
@@ -316,17 +325,18 @@ later command reads it: after each step but the check, the work tree is compared
 commit. An agent turn or a gate command stops it needs-person (gate-command-changed); the setup
 command or an entry command, which run on the starting commit, stop it blocked-at-entry
 (gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too, and so do
-the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). After a
-run that stopped for one, or was killed, the next run does not start while one is not as that run
-found it, until you undo it or git-settings accept takes it as yours. A branch, tag or
-remote-tracking ref that a step leaves holding part of the run's change stops the run too, since it
-hides that part from a gate command that checks only what changed; a git fetch stops nothing but
-when a file it brings is as the run changed it. The gate files are a default
-list of test runners', coverage tools', build tools', package managers', linters', formatters' and
-type checkers' settings and ignore files (docs/LIMITS.md), every program git holds in a
-node_modules/.bin, and each --gate-file pattern: one without / matches the file name at any depth,
-one with / is relative to the repository root, and * matches within a name. A file the gate reads
-that is none of these is not compared. pharn-guard reads .pharn/ci.yml from the starting commit; a
+the repository's hooks, git settings and replace refs, which the setup command may write
+(docs/LIMITS.md). After a run that stopped for one, or was killed, the next run does not start while
+one is not as that run found it, until you undo it or git-settings accept takes it as yours. A
+branch, tag or remote-tracking ref that a step leaves holding part of the run's change stops the run
+too, since it hides that part from a gate command that checks only what changed, and the next run
+does not start while the ref still leads there; a git fetch stops nothing but when a file it brings
+is as the run changed it. A green run's summary names the other branches and tags that moved. The
+gate files are a default list of test runners', coverage tools', build tools', package managers',
+linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
+git holds in a node_modules/.bin, and each --gate-file pattern: one without / matches the file name
+at any depth, one with / is relative to the repository root, and * matches within a name. A file the
+gate reads that is none of these is not compared. pharn-guard reads .pharn/ci.yml from the starting commit; a
 run that changes it, or ${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of
 those written twice in package.json counts as changed, and a starting commit that has one is
 refused: node --run reads the first value, npm and pnpm the last.
@@ -683,6 +693,32 @@ async function baseTrees(
 }
 
 /**
+ * Why no run can end green on `base`, whose commit and trees are in the copy `objects`: the repository stores another
+ * content under the id of one of its objects, in any copy, or a commit-graph gives it another tree. Null when neither is so.
+ */
+async function poisonedBase(
+  env: NodeJS.ProcessEnv,
+  commonDir: string,
+  base: string,
+  objects: string,
+): Promise<string | null> {
+  let found: FalseInBase;
+  try {
+    found = await falseInBase(env, commonDir, { base, objects });
+  } catch (error) {
+    return messageOf(error);
+  }
+  const lacks = lackedBy({ mismatched: found.mismatched, missing: [] }, "");
+  if (lacks !== null) return `${lacks}; ${FORGED}`;
+  if (found.files.length === 0) return null;
+  return (
+    `git in this repository does not show what it holds, in ${fewOf(found.files.map((path) => JSON.stringify(path)))}: a ` +
+    `commit-graph gives it another tree. Remove objects/info/commit-graph and objects/info/commit-graphs/ in ${commonDir}, ` +
+    "and in each directory that objects/info/alternates there names: git makes them anew"
+  );
+}
+
+/**
  * What `run` settled before it reads the base: the checkout at `root`, its git directory, the base and its copy, and what
  * tells the processes its first gits leave running.
  */
@@ -865,6 +901,10 @@ async function runFrom(
   // Read before the lock and the worktree, the first things made for the run: a status git cannot give stops it here,
   // with nothing to undo.
   const clean = git.isClean(root);
+  // git reads one copy of an object, and which one can change: another one of the base's stops a run at the look before it is
+  // squashed, once its turns are paid (CORE-1611).
+  const poisoned = await poisonedBase(context.env, commonDir, base, from.trees.objects);
+  if (poisoned !== null) return refuse(io, `cannot start from the base ${base}: ${escapeControlCharacters(poisoned)}`);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
   // A run that did not start and has no state leaves no lock either: no later command could act on it.
@@ -1175,10 +1215,17 @@ const unreadable = (commonDir: string, error: unknown): string =>
 
 const ACCEPT = "a person, not an agent, may say so: pharn-loop git-settings accept";
 
+/** Each of `lines` as a line of a list, up to MAX_NAMED_FILES of them, and how many more. */
+function fewLines(lines: readonly string[]): string[] {
+  const few = lines.slice(0, MAX_NAMED_FILES).map((line) => `  ${line}`);
+  return lines.length > few.length ? [...few, `  and ${lines.length - few.length} more`] : few;
+}
+
 /**
  * Why no run starts in `repository`, or null: the hooks or git settings that every worktree shares are not as an earlier
- * run, other than `own`, found them before its turns, or something of that run may still change them, or nothing can say
- * (CORE-1608). What a run kept goes only when nothing of it runs and nothing differs.
+ * run, other than `own`, found them before its turns, a ref still hides the change where that run left it (CORE-1611),
+ * something of that run may still change them, or nothing can say (CORE-1608). What a run kept goes only when nothing of it
+ * runs and nothing differs.
  */
 async function changedByRuns(
   repository: Repository,
@@ -1194,6 +1241,7 @@ async function changedByRuns(
   // `run` says it later, before it makes anything.
   if ("why" in kept || typeof store === "string") return null;
   const changed: string[] = [];
+  const hidden: string[] = [];
   const running: string[] = [];
   let sure = false;
   for (const id of kept.runs()) {
@@ -1211,22 +1259,23 @@ async function changedByRuns(
     // Asked first: it waits for what ends by itself, and what that changed until then is read after it.
     const still = found.ended ? null : await stillRunningOf(id, store, io);
     let changes: SettingChange[];
+    let refs: LeftRef[];
     try {
       changes = await kept.changes(found.before);
+      refs = await kept.refsThere(found.refs);
     } catch (error) {
       return unreadable(commonDir, error);
     }
+    if (refs.length > 0) hidden.push(`left by run ${id}:`, ...fewLines(refs.map(({ says }) => says)));
     if (still !== null) running.push(`  run ${id}: ${still.why}`);
     sure ||= still?.sure === true;
     if (changes.length === 0) {
-      if (still === null) kept.drop(id);
+      if (still === null && refs.length === 0) kept.drop(id);
       continue;
     }
-    const says = changes.slice(0, MAX_NAMED_FILES).map((change) => `  ${change.says}`);
-    if (changes.length > says.length) says.push(`  and ${changes.length - says.length} more`);
-    changed.push(`since run ${id} found them (some may be yours):`, ...says);
+    changed.push(`since run ${id} found them (some may be yours):`, ...fewLines(changes.map(({ says }) => says)));
   }
-  if (changed.length === 0 && running.length === 0) return null;
+  if (changed.length === 0 && hidden.length === 0 && running.length === 0) return null;
   const parts = [
     ...(changed.length === 0
       ? []
@@ -1234,6 +1283,13 @@ async function changedByRuns(
           "the repository's hooks or git settings are not as an earlier run found them, and git reads them in the setup " +
             "and gate commands:",
           ...changed,
+        ]),
+    ...(hidden.length === 0
+      ? []
+      : [
+          "refs that hold part of an earlier run's change, and so hide it from a gate command that checks only what changed " +
+            "since one, still lead where it left them:",
+          ...hidden,
         ]),
     ...(running.length === 0
       ? []
@@ -1246,8 +1302,8 @@ async function changedByRuns(
 
 /**
  * `git-settings accept`: takes as the person's what is not as earlier runs found it of the repository's hooks and git
- * settings, by removing what those runs kept, once it has named each change. It asks nothing: typing the command is the
- * yes, to what it names. What it cannot name it does not take.
+ * settings, and the refs they left holding part of their change, by removing what those runs kept, once it has named each.
+ * It asks nothing: typing the command is the yes, to what it names. What it cannot name it does not take.
  */
 async function settingsCommand(rest: readonly string[], io: Io, context: Context): Promise<number> {
   if (rest.length !== 1 || rest[0] !== "accept") return usageError(io, "git-settings takes accept");
@@ -1290,7 +1346,9 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
     try {
       lines =
         lost === null
-          ? (await kept.changes(found?.before ?? {}, true)).map(({ says }) => `yours now: ${says}`)
+          ? [...(await kept.changes(found?.before ?? {}, true)), ...(await kept.refsThere(found?.refs ?? []))].map(
+              ({ says }) => `yours now: ${says}`,
+            )
           : [
               `cannot read what run ${id} found: ${lost}. All that is there is yours now, and what is gone is not known:`,
               ...(await kept.all()).map((says) => `yours now: ${says}`),
@@ -2206,7 +2264,7 @@ async function cleanOne(
     if (holds) {
       io.stdout(
         `kept what run ${id} found of the repository's hooks and git settings before its turns: the next run names what ` +
-          "is not so any more\n",
+          "is not so any more, and each ref the run left holding part of its change\n",
       );
     }
     if (uncommitted !== null) {
@@ -2450,6 +2508,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     gitSettingChanges: gitSettingChangesPort(env),
     refs: ({ root }) => refsOf(root, env),
     hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
+    refsLeft: ({ root, ...change }) => refsLeft(root, env, change),
     // The store's seals have a place, so the account has a home.
     settingsLeft: leftSettings(keptDir(context.home ?? accountHome() ?? "", commonDir), commonDir, env, io.stderr),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
@@ -2503,12 +2562,12 @@ function whereLines(state: RunState, git: Git, root: string): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${uncommittedLine(state, git, root)}${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
-    lines += replacedLine(state) + gitDirLine(state, git, root);
+    lines += replacedLine(state) + refsLine(state) + gitDirLine(state, git, root);
   } else if (state.stop !== null) {
     if (stoppedByLook(state)) {
       lines += `not squashed: put right what the stop names, then pharn-loop resume ${state.id} looks again\n`;
       lines += notDeliveredLine(state, git, root);
-      lines += replacedLine(state) + gitDirLine(state, git, root);
+      lines += replacedLine(state) + refsLine(state) + gitDirLine(state, git, root);
     }
     const last = state.steps.at(-1);
     if ((last?.kind === "check" || last?.kind === "check-tests") && last.report !== null) {
@@ -2554,8 +2613,8 @@ function fewNamed(names: readonly string[]): string {
 
 /**
  * The line that names the objects of the base that a replace ref stood in for before the run's first agent turn. They count
- * as the person's and stop no run, but a turn of an earlier run can have left one, and nothing tells the two apart
- * (CORE-1611). None when there are none.
+ * as the person's and stop no run. `run` asks about one that a turn of an earlier run left, but nothing tells one apart that
+ * no run recorded, as from an older pharn-loop (CORE-1611). None when there are none.
  */
 function replacedLine(state: RunState): string {
   const ids = Object.keys(state.replacedBeforeTurns ?? {});
@@ -2567,18 +2626,38 @@ function replacedLine(state: RunState): string {
 }
 
 /**
+ * The line of a run's summary that names the branches and tags that moved between the run's first agent turn and its end, and
+ * counts the other refs. None of them hid the change from a gate command, or the run had stopped; and a person moves them too
+ * (CORE-1611). None when none did.
+ */
+function refsLine(state: RunState): string {
+  if (state.refsMoved.length === 0) return "";
+  return (
+    `moved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: ${fewNamed(state.refsMoved)}: ` +
+    "look at what one you did not move leads to before you use it\n"
+  );
+}
+
+/**
  * The line of a run's summary that names the settings, attributes and hooks of the repository's git directory written since
  * the run's first agent turn started. One that a turn or a command changed has stopped the run (CORE-1577), so for a green one
  * they are what a person wrote since, what was written again as it was, and what no comparison holds; git a person runs
- * there reads them, a push included, and the gate judged none (CORE-1534). None when there are none. Never throws: the
- * lines after it say what the run delivers.
+ * there reads them, a push included, and the gate judged none (CORE-1534). It also names the `.git` of a linked worktree
+ * that the run found and that now leads to another repository, whose configuration names what the next git there starts
+ * (CORE-1611). None when there are none. Never throws: the lines after it say what the run delivers.
  */
 function gitDirLine(state: RunState, git: Git, root: string): string {
   const first = state.steps.find((step) => isAgentTurn(step.kind));
   if (first === undefined) return "";
   let written: string[];
   try {
-    written = writtenSince(git.commonDir(root), Date.parse(first.startedAt), state.id);
+    const commonDir = git.commonDir(root);
+    // By the record, and not by git's list, from which a turn can take one.
+    const away = ledAway(commonDir, worktreesIn(state.gitSettings ?? {}));
+    written = [
+      ...writtenSince(commonDir, Date.parse(first.startedAt), state.id),
+      ...away.map((path) => `${path} (leads to another repository)`),
+    ];
   } catch (error) {
     written = [`(cannot be read: ${messageOf(error)})`];
   }
@@ -2706,10 +2785,10 @@ function settingLines(state: RunState): string {
   const asked = state.stop.cause === "task-unclear";
   return (
     "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
-    `commands, changed since the run recorded them:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
+    `commands, changed since the run recorded them:\n${fewLines(state.gitSettingChanges).join("\n")}\n` +
     (asked
       ? "to go on: undo that before you answer, which is refused otherwise\n"
-      : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is " +
+      : "to go on: undo what you do not want, with git config, git replace -d or by removing the hook, and start a new run. It is " +
         "refused while any of that is still there outside this run's worktree, until pharn-loop git-settings accept takes " +
         `it as yours. ${work}\n`)
   );
@@ -2736,7 +2815,8 @@ function refLines(state: RunState): string {
     "a remote-tracking ref up to date, and git update-ref --no-deref -d <ref> removes a new one. One whose name does not start " +
     "with refs/ is a file of that name in the git directory, or a ref in another letter case: remove that instead, or git " +
     "goes on taking it for the name. Then start a new run. When a setup or gate command of yours moved it, change that " +
-    "command first, or the next run stops too. The branch above holds the turn's work\n"
+    "command first, or the next run stops too. The branch above holds the turn's work\n" +
+    "the next run is refused while git still finds one of these there, until pharn-loop git-settings accept takes it as yours\n"
   );
 }
 

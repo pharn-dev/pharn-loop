@@ -26,7 +26,7 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "../../src/gate/pharn-guard.js";
-import { hidingRefs, refsOf } from "../../src/gate/refs.js";
+import { hidingRefs, refsLeft, refsOf } from "../../src/gate/refs.js";
 import { findSandbox } from "../../src/gate/sandbox.js";
 import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
@@ -266,6 +266,7 @@ export function fixturePorts(
       settingChanges(before, await gitSettings(root, env, { of, keep, before }), leaves),
     refs: ({ root }) => refsOf(root, env),
     hidingRefs: ({ root, ...request }) => hidingRefs(root, env, request),
+    refsLeft: ({ root, ...request }) => refsLeft(root, env, request),
     settingsLeft: fixtureLeft(repo, (text) => {
       collected += text;
     }),

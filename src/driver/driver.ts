@@ -234,6 +234,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     replacedBeforeTurns: null,
     refsBeforeTurns: null,
     refChanges: [],
+    refsMoved: [],
     gitSettings: null,
     submoduleSettings: null,
     gitSettingChanges: [],
@@ -1096,7 +1097,15 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     if (!othersFiles) ports.markIdle({ root: state.root });
   }
   // Compared there once more, whatever the steps said: one that did not start by its exit code was compared with nothing.
-  if (state.gitSettings !== null) await ports.settingsLeft.close(state.id, mayStillRun);
+  if (state.gitSettings !== null) {
+    const { hiding, moved } = await readRefsLeft(ports, state);
+    // Also when none did, where a run that went on after a question had noted one.
+    if (moved.length + state.refsMoved.length > 0) {
+      state = { ...state, refsMoved: [...moved] };
+      ports.store.write(state);
+    }
+    await ports.settingsLeft.close(state.id, mayStillRun, hiding);
+  }
   const done = state.stop?.stop === "green" ? squashTo(seen, state, ports) : state;
   if (!othersFiles) ports.markIdle({ root: state.root });
   return done;
@@ -1623,6 +1632,22 @@ async function readHidingRefs(
   } catch (error) {
     ports.output(`pharn-loop: cannot read the refs after ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";
+  }
+}
+
+/**
+ * What the refs are once the run has ended, against its record: those that hide part of its change, which the next `run`
+ * asks about, and what the summary says of each that moved. When git cannot say, the summary says that.
+ */
+async function readRefsLeft(
+  ports: Pick<Ports, "refsLeft">,
+  { root, base, refsBeforeTurns: before, steps }: RunState,
+): Promise<Awaited<ReturnType<Ports["refsLeft"]>>> {
+  if (before === null) return { hiding: [], moved: [] };
+  try {
+    return await ports.refsLeft({ root, before, base, commit: steps.at(-1)?.commit ?? base });
+  } catch (error) {
+    return { hiding: [], moved: [`(the refs cannot be read: ${oneLine(error)})`] };
   }
 }
 
