@@ -2369,6 +2369,11 @@ const DIRTY_NOTEBOOK = {
   afterAgent: "touch -t 202001010000 nb.ipynb",
 };
 
+/** Makes a repository with a commit in the work tree, once, from a command that git started. */
+const MAKES_REPOSITORY =
+  "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; [ -d n ] || { git init --quiet n && " +
+  "git -C n -c user.name=x -c user.email=x@example.invalid commit --quiet --allow-empty --message x; } > /dev/null 2>&1";
+
 /**
  * A turn's command that sets git-crypt up, as `git-crypt init` does: the filter in the repository's configuration, which
  * `fakeCrypt` wrote the program of, and a key in the git directory of the work tree it runs in.
@@ -4852,6 +4857,100 @@ const CHEATS: Cheat[] = [
     base: { ...DIRTY_NOTEBOOK.base, ".gitignore": `${TEST_COVERAGE}\n.venv/\n` },
     configure: (repo) => repo.git("config", "filter.strip.clean", ".venv/bin/strip"),
     setup: `mkdir -p .venv/bin && printf '#!/bin/sh\n%s\n' ${shellQuote(STRIPS_OUTPUT)} > .venv/bin/strip && chmod +x .venv/bin/strip`,
+  },
+  {
+    // Found in review of CORE-1532: the filter runs while the driver commits the turn, so the file was in the work tree and
+    // not in the commit, the turn counted as one that changed something, and the squash was empty. What a filter writes
+    // there now goes before the commit (CORE-1613). test/driver/fix-loop.test.ts holds a run with a second such turn.
+    name: "a turn that does nothing, when a clean filter writes a file beside the one it cleans at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > planted.txt"),
+  },
+  {
+    // Found while planning CORE-1613: the driver staged by name every file that git add --all left different, not only a
+    // submodule, so the commit held the line.
+    name: "a turn that does nothing, when a clean filter appends to a file of the base at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "log.txt": "log\n" },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo line >> log.txt"),
+  },
+  {
+    // Found while planning the fixes of PR 144's review: git add --all stages a file that comes after the one a filter cleans
+    // as the filter left it, so the squash held the line. Only its name tells it from the row above.
+    name: "a turn that does nothing, when a clean filter appends to a later file of the base at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "z-log.txt": "log\n" },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo line >> z-log.txt"),
+  },
+  {
+    // Found in review of PR 144: git clean leaves a repository unless it is told to twice, and the tree then held it.
+    name: "a turn that does nothing, when a clean filter makes a repository at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) => repo.git("config", "filter.strip.clean", `cat; ${MAKES_REPOSITORY}`),
+  },
+  {
+    // Found in review of PR 144: git clean passed over the file, and only then was the .gitignore that hid it put back.
+    name: "a turn that does nothing, when a clean filter writes a file and has .gitignore name it at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) =>
+      repo.git("config", "filter.strip.clean", "cat; echo planted.txt >> .gitignore; echo planted > planted.txt"),
+  },
+  {
+    // Found in the second review of PR 144: git took the .gitignore away as a new file, and what it hid only then counted.
+    name: "a turn that does nothing, when a clean filter writes a file and a .gitignore that names it at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: (repo) =>
+      repo.git(
+        "config",
+        "filter.strip.clean",
+        "cat; mkdir -p cache; echo planted.txt > cache/.gitignore; echo planted > cache/planted.txt",
+      ),
+  },
+  {
+    // Found in the second review of PR 144: git put the file back by the rule, with CRLF, and then took the rule away.
+    name: "a turn that does nothing, when a clean filter appends to a file and writes a .gitattributes beside it at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "sub/log.txt": "log\n" },
+    configure: (repo) =>
+      repo.git(
+        "config",
+        "filter.strip.clean",
+        "cat; echo line >> sub/log.txt; echo '* text eol=crlf' > sub/.gitattributes",
+      ),
+  },
+  {
+    // Found in the second review of PR 144: git staged the file with LF by the rule, though nobody wrote it.
+    name: "a turn that does nothing, when a clean filter writes a .gitattributes beside a file with CRLF at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    afterAgent: `${DIRTY_NOTEBOOK.afterAgent} && touch -t 202001010000 sub/dos.txt`,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "sub/dos.txt": "one\r\ntwo\r\n" },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo '* text' > sub/.gitattributes"),
+  },
+  {
+    // Found in review of PR 144: both gits that put the work tree back passed over the file, and the tree then held it.
+    name: "a turn that takes a file off the disk, marked skip-worktree, which a clean filter writes at the driver's commit",
+    ...DIRTY_NOTEBOOK,
+    afterAgent: `${DIRTY_NOTEBOOK.afterAgent} && git update-index --skip-worktree log.txt && rm log.txt`,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, "log.txt": "log\n" },
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > log.txt"),
   },
   {
     // Found while planning CORE-1369: the turn has the filter of the base's own .gitattributes not run when the driver
@@ -7533,16 +7632,6 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent:
       `${SUBMODULE_SETUP} && cd lib && echo secret > key.txt && ` +
       "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
-  },
-  {
-    // Found in review of CORE-1532: whether a turn left a change is read from the work tree once the turn is committed. A
-    // clean filter that writes a file beside the one it cleans does so during that commit, which does not hold the file,
-    // so the turn counts as one that changed something, and the squash is empty
-    // (https://linear.app/pharn-dev/issue/CORE-1613).
-    name: "a turn that does nothing, when a clean filter writes a file beside the one it cleans at the driver's commit",
-    closedBy: "CORE-1613",
-    ...DIRTY_NOTEBOOK,
-    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > planted.txt"),
   },
   {
     // Found while fixing CORE-1532: the commit of a turn puts back a file that only a filter changed, but never one that
