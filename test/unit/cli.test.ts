@@ -45,7 +45,7 @@ describe("main", () => {
   test("the help lists only the options that exist", () => {
     expect(HELP).toContain("--help");
     expect(HELP).toContain("--version");
-    for (const command of ["run", "init", "host", "status", "resume", "answer", "clean"]) {
+    for (const command of ["run", "init", "host", "git-settings", "status", "resume", "answer", "clean"]) {
       expect(HELP).toMatch(new RegExp(`pharn-loop ${command}\\b`));
     }
     expect(HELP).toContain("--setup");
@@ -59,6 +59,7 @@ describe("main", () => {
     expect(HELP).toContain('pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)');
     expect(HELP).toContain("pharn-loop clean [<id>] [--dry-run]");
     expect(HELP).toContain("pharn-loop host (accept | revoke | status)");
+    expect(HELP).toContain("pharn-loop git-settings accept");
     // Where the acceptance is kept, and that no file of the repository holds it.
     expect(HELP.replaceAll("\n", " ")).toContain(
       "for this repository with host accept, kept in your home directory and never in the repository, or for one run " +
@@ -350,6 +351,9 @@ describe("usage errors of the commands", () => {
       ["run", "task", "--agent", "codex", `--max-iter=${value}`, "--coverage", "c"],
       `--max-iter takes a whole number of agent turns, 1 to 100: ${JSON.stringify(value)}`,
     ]),
+    [["git-settings"], "git-settings takes accept"],
+    [["git-settings", "revoke"], "git-settings takes accept"],
+    [["git-settings", "accept", "x"], "git-settings takes accept"],
     [["clean", "a", "b"], "clean takes at most one run id"],
     [["clean", "../x"], 'not a run id: "../x"'],
     [["clean", "../x", "--dry-run"], 'not a run id: "../x"'],

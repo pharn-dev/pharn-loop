@@ -7,7 +7,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createGit, gitProgram, passOverRepository } from "../../src/git.js";
-import { checkoutsAbove, findRepository, placesOf, writableRoot } from "../../src/repository.js";
+import { checkoutsAbove, findRepository, misledProblem, placesOf, writableRoot } from "../../src/repository.js";
 import { runCli, writeRunState } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
@@ -390,6 +390,147 @@ describe("where it differs from git", () => {
     const { repo } = newRepo();
     execFileSync("mkfifo", [join(repo.dir, ".git/commondir")]);
     expect(findRepository(repo.dir, envOf(repo)).commonDir).toBe(join(repo.dir, ".git"));
+  });
+});
+
+describe("whether its files say which repository it is (CORE-1608)", () => {
+  /** A repository with a linked worktree, whose own git directory is `own`. */
+  const linked = () => {
+    const { repo, top } = newRepo();
+    const tree = join(top, "linked");
+    repo.git("worktree", "add", "--quiet", "--detach", tree);
+    return { repo, top, tree, git: join(repo.dir, ".git"), own: join(repo.dir, ".git/worktrees/linked") };
+  };
+  type Place = ReturnType<typeof linked>;
+  /** Makes an empty git directory at `dir`. */
+  const emptyGitDirectory = (dir: string): void => {
+    for (const name of ["objects", "refs"]) mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+  };
+  const AS_GIT_MAKES_IT: [string, (place: Place) => { cwd: string; set?: NodeJS.ProcessEnv }][] = [
+    ["the main work tree", ({ repo }) => ({ cwd: repo.dir })],
+    ["a linked worktree", ({ tree }) => ({ cwd: tree })],
+    ["a linked worktree named by GIT_DIR", ({ repo, own }) => ({ cwd: repo.dir, set: { GIT_DIR: own } })],
+    [
+      "GIT_COMMON_DIR, beside which git opens no commondir",
+      ({ repo, git }) => {
+        writeFileSync(join(git, "commondir"), "evil\n");
+        return { cwd: repo.dir, set: { GIT_DIR: git, GIT_COMMON_DIR: git } };
+      },
+    ],
+    [
+      "a commondir that leads to the same path through a link",
+      ({ top, tree, git, own }) => {
+        symlinkSync(git, join(top, "link"));
+        writeFileSync(join(own, "commondir"), `${top}/link\n`);
+        return { cwd: tree };
+      },
+    ],
+    [
+      "a linked worktree with a relative path, of a git directory kept elsewhere",
+      ({ repo, top }) => {
+        repo.git("init", "--quiet", `--separate-git-dir=${join(top, "apart")}`);
+        repo.git("worktree", "add", "--quiet", "--detach", join(top, "second"));
+        writeFileSync(join(top, "second/.git"), "gitdir: ../apart/worktrees/second\n");
+        return { cwd: join(top, "second") };
+      },
+    ],
+    [
+      "a repository in a directory named worktrees",
+      ({ repo, top }) => {
+        repo.git("clone", "--quiet", repo.dir, join(top, "worktrees/x"));
+        renameSync(join(top, "worktrees/x/.git"), join(top, "worktrees/.git"));
+        return { cwd: join(top, "worktrees") };
+      },
+    ],
+    [
+      "one there beside a directory that git has too",
+      ({ repo, top }) => {
+        repo.git("clone", "--quiet", repo.dir, join(top, "worktrees"));
+        mkdirSync(join(top, "objects"));
+        return { cwd: join(top, "worktrees") };
+      },
+    ],
+    [
+      "a linked worktree whose .git is a link to its git directory, as git-annex makes it",
+      ({ tree }) => {
+        rmSync(join(tree, ".git"));
+        symlinkSync("../repo/.git/worktrees/linked", join(tree, ".git"));
+        return { cwd: tree };
+      },
+    ],
+  ];
+  test.each(AS_GIT_MAKES_IT)("%s does", (_, make) => {
+    const place = linked();
+    const { cwd, set } = make(place);
+    expect(misledProblem(cwd, envOf(place.repo, set))).toBeNull();
+  });
+
+  const NOT_AS_GIT_MAKES_IT: [string, (place: Place) => string, RegExp][] = [
+    [
+      "a commondir in the repository's own",
+      ({ repo, git }) => {
+        writeFileSync(join(git, "commondir"), "../.git\n");
+        return repo.dir;
+      },
+      /\/\.git\/commondir is there, and git takes its hooks and settings from where it leads/,
+    ],
+    [
+      "a commondir there that leads nowhere, as a link",
+      ({ repo, git }) => {
+        symlinkSync("nowhere", join(git, "commondir"));
+        return repo.dir;
+      },
+      /\/\.git\/commondir is there/,
+    ],
+    [
+      "a linked worktree's that names another",
+      ({ tree, git, own }) => {
+        emptyGitDirectory(join(git, "other"));
+        writeFileSync(join(own, "commondir"), "../../other\n");
+        return tree;
+      },
+      /\/worktrees\/linked is not as git makes/,
+    ],
+    [
+      "the same, reached by a link in the place of the .git file",
+      ({ tree, git, own }) => {
+        rmSync(join(tree, ".git"));
+        symlinkSync(own, join(tree, ".git"));
+        emptyGitDirectory(join(git, "other"));
+        writeFileSync(join(own, "commondir"), "../../other\n");
+        return tree;
+      },
+      /\/worktrees\/linked is not as git makes/,
+    ],
+    [
+      "a linked worktree's that is a repository by itself",
+      ({ tree, own }) => {
+        rmSync(own, { recursive: true });
+        emptyGitDirectory(own);
+        return tree;
+      },
+      /\/worktrees\/linked is not as git makes/,
+    ],
+    [
+      "a linked worktree's that is a link",
+      ({ tree, git, own }) => {
+        emptyGitDirectory(join(git, "other"));
+        mkdirSync(join(git, "other/worktrees"));
+        renameSync(own, join(git, "other/worktrees/linked"));
+        symlinkSync("../other/worktrees/linked", own);
+        return tree;
+      },
+      /\/worktrees\/linked is not as git makes/,
+    ],
+  ];
+  test.each(NOT_AS_GIT_MAKES_IT)("%s does not", (_, make, says) => {
+    const place = linked();
+    expect(misledProblem(make(place), envOf(place.repo))).toMatch(says);
+    // Nor when GIT_DIR names the linked worktree's own.
+    if (says.source.includes("linked")) {
+      expect(misledProblem(place.repo.dir, envOf(place.repo, { GIT_DIR: place.own }))).toMatch(says);
+    }
   });
 });
 
