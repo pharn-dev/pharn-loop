@@ -653,10 +653,11 @@ function misnamedFiles(request: {
   const others = [...report.names].filter((name) => !held.has(name));
   if (others.length === 0) return [];
   const byKey = Map.groupBy(others, foldedPath);
+  const onDisk = namesOnDisk(cwd);
   return [...held].flatMap((path) =>
     (byKey.get(foldedPath(path)) ?? [])
       .filter((name) => changed.has(path) || !base.names.has(name))
-      .filter((name) => isSameEntry(join(cwd, name), join(cwd, path)) && !isOnlyListed(cwd, report, path, name))
+      .filter((name) => isSameEntry(join(cwd, name), join(cwd, path)) && !isOnlyListed(onDisk, report, path, name))
       .map((name) => ({ path, lines: [], as: name })),
   );
 }
@@ -668,21 +669,35 @@ function misnamedFiles(request: {
  * of the file at `path` too, which pharn-guard counts, or none under `name`. That no line ran does not tell by itself: code
  * can load a file and run none of its lines, when they are all in functions, or there are none.
  */
-function isOnlyListed(cwd: string, report: Lcov, path: string, name: string): boolean {
+function isOnlyListed(onDisk: (name: string) => boolean, report: Lcov, path: string, name: string): boolean {
   const hits = report.records.get(name)?.hits;
   if (hits !== undefined && (!report.records.has(path) || [...hits.values()].some((line) => most(line) > 0)))
     return false;
-  return isNameOnDisk(cwd, name);
+  return onDisk(name);
 }
 
-/** True when each directory on the way from `cwd` to the file at `name` holds the next name as it is, not only finds it. */
-function isNameOnDisk(cwd: string, name: string): boolean {
-  let dir = cwd;
-  return name.split("/").every((part) => {
-    const held = readdirSync(pathBytes(dir), "buffer").some((entry) => entry.equals(pathBytes(part)));
-    dir = join(dir, part);
-    return held;
-  });
+/**
+ * Says of a name whether each directory on the way from `cwd` to the file at it holds the next name as it is, byte for byte,
+ * not only finds it. Each directory is read once, however many names lead through it.
+ */
+function namesOnDisk(cwd: string): (name: string) => boolean {
+  // The bytes of each entry's name, as Latin-1: one character for each byte.
+  const read = new Map<string, ReadonlySet<string>>();
+  const entriesOf = (dir: string): ReadonlySet<string> => {
+    const known = read.get(dir);
+    if (known !== undefined) return known;
+    const entries = new Set(readdirSync(pathBytes(dir), "buffer").map((entry) => entry.toString("latin1")));
+    read.set(dir, entries);
+    return entries;
+  };
+  return (name) => {
+    let dir = cwd;
+    return name.split("/").every((part) => {
+      const held = entriesOf(dir).has(pathBytes(part).toString("latin1"));
+      dir = join(dir, part);
+      return held;
+    });
+  };
 }
 
 /** True when `a` and `b` find one entry of a directory, a symbolic link's own, and not what it leads to. */
