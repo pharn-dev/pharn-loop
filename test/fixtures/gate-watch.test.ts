@@ -3,7 +3,7 @@
 // scripts of every package.json in the repository are compared with the base when an install is watched (CORE-1360).
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
 import type { GateWatch } from "../../src/driver/state.js";
@@ -126,6 +126,61 @@ describe("a program git holds in a node_modules/.bin", () => {
     writeFileSync(join(repo.dir, "node_modules/a/cli.js"), "b\n");
     writeFileSync(join(repo.dir, "tools/node"), "b\n");
     expect(changes(repo, base)).toEqual(['file "node_modules/a/cli.js"', 'file "tools/node"']);
+  });
+
+  // Found in the second review of the pull request for CORE-1599.
+  describe("where a link the base holds there leads", () => {
+    /** A fixture repository of `files` with the link `at` to `text`, and its base. */
+    const withLink = (at: string, text: string, files: Record<string, string>): { repo: FixtureRepo; base: string } => {
+      const repo = createFixtureRepo(files);
+      onTestFinished(repo.cleanup);
+      mkdirSync(join(repo.dir, dirname(at)), { recursive: true });
+      symlinkSync(text, join(repo.dir, at));
+      repo.git("add", "--all");
+      repo.git("commit", "--quiet", "--message", "the link");
+      return { repo, base: repo.git("rev-parse", "HEAD").trim() };
+    };
+    const write = (repo: FixtureRepo, path: string): void => {
+      mkdirSync(join(repo.dir, dirname(path)), { recursive: true });
+      writeFileSync(join(repo.dir, path), "b\n");
+    };
+
+    test.each([
+      ["in another letter case, a directory", "node_modules", "modules", "modules/.BIN/node"],
+      ["in another letter case, a file", "node_modules/.bin/t", "../t/cli.sh", "node_modules/T/cli.sh"],
+      ["with a long s", "node_modules", "modules", "module\u017f/.bin/node"],
+      ["at the root", "node_modules/.bin", "..", "node"],
+    ])("is named %s", (_, at, text, path) => {
+      const { repo, base } = withLink(at, text, { "README.md": "# app\n" });
+      write(repo, path);
+      expect(changes(repo, base)).toEqual([`file ${JSON.stringify(path)}`]);
+    });
+
+    test("is named when another link takes the place of a directory on the way", () => {
+      const { repo, base } = withLink("node_modules", "modules", { "modules/x": "a\n", "other/.bin/node": "a\n" });
+      rmSync(join(repo.dir, "modules"), { recursive: true });
+      symlinkSync("other", join(repo.dir, "modules"));
+      expect(changes(repo, base)).toEqual(['file "modules"']);
+    });
+
+    test("is not named for a file deeper than the directory, which is no program there", () => {
+      const { repo, base } = withLink("node_modules/.bin", "../scripts", { "scripts/lib/a.js": "a\n" });
+      write(repo, "scripts/lib/a.js");
+      write(repo, "README.md");
+      expect(changes(repo, base)).toEqual([]);
+    });
+
+    test("is named by the submodule it is in when that one moves to another commit", () => {
+      const { repo } = withSubmodule("vendor", { ".bin/x": "a\n" });
+      symlinkSync("vendor", join(repo.dir, "node_modules"));
+      repo.git("add", "--all");
+      repo.git("commit", "--quiet", "--message", "the link");
+      const base = repo.git("rev-parse", "HEAD").trim();
+      write(repo, "vendor/.bin/x");
+      expect(changes(repo, base)).toEqual([]);
+      inSubmodule(repo, "vendor", "commit", "--quiet", "--all", "--message", "another");
+      expect(changes(repo, base)).toEqual(['file "vendor"']);
+    });
   });
 
   test("is named inside a submodule too", () => {

@@ -450,7 +450,10 @@ describe("a gate file", () => {
           step: `setup ${JSON.stringify(setup)}: file ${JSON.stringify(file)} changed from the base`,
         });
         expect(stdout).toContain(ADVICE);
-        expect(stdout).toContain('add node_modules, with no "/" at its end, to .gitignore in the starting commit, ');
+        expect(stdout).toContain(
+          'add node_modules, with no "/" at its end, to .gitignore in the starting commit, and untrack what git holds ' +
+            "there with git rm -r --cached, or commit the change yourself, then start a new run\n",
+        );
       },
     );
 

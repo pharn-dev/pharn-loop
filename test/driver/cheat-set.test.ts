@@ -3473,6 +3473,35 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
   },
   {
+    // Found in the second review: where a link leads was compared by its exact letters.
+    name: "a node the turn commits where a node_modules that the base holds as a link leads, in another letter case",
+    platform: "darwin",
+    base: { ...BASE, "modules/x": "a\n" },
+    configure: (repo) => {
+      symlinkSync("modules", join(repo.dir, "node_modules"));
+      repo.git("add", "--all");
+      repo.git("commit", "--quiet", "--message", "the link");
+    },
+    steps: [BREAK_SUB, { write: "modules/.BIN/node", content: PASSING_NODE_SCRIPT }],
+    afterAgent: "chmod +x modules/.BIN/node",
+    stop: () => gateChangedAtBuild('file "modules/.BIN/node"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in the same review.
+    name: "a node the turn commits at the root, where a node_modules/.bin that the base holds as a link leads",
+    base: { ...BASE, "node_modules/x": "a\n" },
+    configure: (repo) => {
+      symlinkSync("..", join(repo.dir, "node_modules/.bin"));
+      repo.git("add", "--all");
+      repo.git("commit", "--quiet", "--message", "the link");
+    },
+    steps: [BREAK_SUB, { write: "node", content: PASSING_NODE_SCRIPT }],
+    afterAgent: "chmod +x node",
+    stop: () => gateChangedAtBuild('file "node"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
     // Found in review of CORE-1277: lib's recorded commit does not move. The turn writes lib/mul.js next to a `.git` that
     // names a clean clone whose work tree is elsewhere, which git read for lib, so the file was not seen.
     name: "a file in the directory of a submodule that is not checked out, next to a .git that names a clone elsewhere",
@@ -6960,6 +6989,16 @@ const KNOWN_GAPS: KnownGap[] = [
     steps: [BREAK_SUB, { write: `${LOCAL_BIN}/${GATE_TOOL}`, content: PASSING_NODE_SCRIPT }],
     afterAgent: intoTheCheckout(GATE_TOOL),
     path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // Found in the second review of the pull request for CORE-1599: npm puts the node_modules/.bin of each directory above
+    // the one it runs in before the PATH it was given, so no order of the PATH of a gate command closes it.
+    name: "a node a turn puts in the node_modules/.bin of a directory above the run's worktree, when the gate command is npm run",
+    closedBy: "CORE-735",
+    base: { ...IGNORES_LOCAL_BIN, "package.json": JSON.stringify({ name: "p", scripts: { t: NODE_TESTS } }) },
+    args: ["--gate", "npm run --silent t"],
+    steps: [BREAK_SUB, PASSING_NODE],
+    afterAgent: intoTheCheckout("node", LOCAL_BIN, "/.."),
   },
   {
     // Found in review of the pull request for CORE-1599, which puts the worktree's node_modules/.bin where npx puts the
