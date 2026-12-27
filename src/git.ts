@@ -233,12 +233,12 @@ interface Lookup {
   places: RepositoryPlaces | null;
 }
 
-/** An entry of the PATH that npx, npm run and pnpm run put there: the programs of the packages a project installs. */
-const LOCAL_BIN = /\/node_modules\/\.bin\/*$/;
+/** A directory that npx, npm run and pnpm run put on the PATH: the programs of the packages a project installs. */
+const LOCAL_BIN = /\/node_modules\/\.bin$/;
 
 /**
- * Each such entry that is in the repository, as passOverRepository found it before anything started, with its path from
- * the checkout, or null when another directory of the repository holds it (CORE-1599).
+ * Each entry of the PATH that leads to one in the repository, or in a directory above the checkout, as passOverRepository
+ * found it before anything started, with its path from the checkout, or null when it is not under it (CORE-1599).
  */
 const localBins = new Map<string, string | null>();
 
@@ -298,18 +298,20 @@ function lookupOf(path: string, places?: RepositoryPlaces): Lookup {
  * through a symbolic link there, with the entry that leads to it: an agent turn can write it (CORE-1536). Called before
  * anything starts a git, it starts none. Returns what says so of the first one, or null when there is none. A
  * GIT_EXEC_PATH that leads there is not passed on either (judgeEnv): the git that judges stays the same, so nothing says so.
- * Nor does anything say that a `node_modules/.bin` there with no git in it is left out: under npx there always is one.
+ * Nor does anything say that a `node_modules/.bin` there with no git in it, or one of a directory above the checkout, is
+ * left out: under npx there always is one.
  */
 export function passOverRepository(env: NodeJS.ProcessEnv, places: RepositoryPlaces): string | null {
   const execPath = env.GIT_EXEC_PATH;
   if (execPath !== undefined && placeOnWay(`${execPath}/git`, places) !== null) execPathsInside.add(execPath);
   // One that is not there yet counts too: npx names the one of each directory above, and a turn can make it.
-  for (const entry of env.PATH?.split(delimiter) ?? []) {
-    if (!isAbsolute(entry) || !LOCAL_BIN.test(entry) || placeOnWay(entry, places) === null) continue;
-    // placeOf keeps the last name as it is: the project's own links are resolved, and one at node_modules is not.
-    const project = dirname(placeOf(dirname(resolve(entry))));
-    const at = relative(placeOf(places.checkout), project);
-    localBins.set(entry, at === ".." || at.startsWith(`..${sep}`) ? null : join(at, "node_modules/.bin"));
+  for (const entry of env.PATH?.split(delimiter).filter(isAbsolute) ?? []) {
+    // By its name, or by where it leads: a link at node_modules itself is not followed for the project's place.
+    const bin = [resolve(entry), realOf(entry)].find((path) => LOCAL_BIN.test(path));
+    if (bin === undefined) continue;
+    const way = relative(realOf(places.checkout), realOf(dirname(dirname(bin)))).split(sep);
+    if (!way.every((name) => name === "..") && placeOnWay(entry, places) === null) continue;
+    localBins.set(entry, way[0] === ".." ? null : join(...way, "node_modules/.bin"));
   }
   return env.PATH === undefined ? null : lookupOf(env.PATH, places).passedOver;
 }
@@ -345,17 +347,21 @@ export function placeOnWay(program: string, places: RepositoryPlaces): ReturnTyp
 
 /**
  * True when `path` is absolute and, its symbolic links resolved, not in a run's worktree: the directory a run id names.
- * The system resolves it (`native`): Node's own realpath drops a `..` and the name before it, a link or not.
  */
 function isOutsideRuns(path: string): boolean {
-  if (!isAbsolute(path)) return false;
-  let real: string;
+  return isAbsolute(path) && !realOf(path).split(sep).some(isRunId);
+}
+
+/**
+ * The absolute `path` with its symbolic links resolved, in the letter case the disk has, or as placeOf gives it when nothing
+ * is there. The system resolves it (`native`): Node's own realpath drops a `..` and the name before it, a link or not.
+ */
+function realOf(path: string): string {
   try {
-    real = realpathSync.native(path);
+    return realpathSync.native(path);
   } catch {
-    real = placeOf(path);
+    return placeOf(path);
   }
-  return !real.split(sep).some(isRunId);
 }
 
 /** True when `path` is a file this user may execute, or a symbolic link to one. */
@@ -389,9 +395,9 @@ export function judgingGit(env: NodeJS.ProcessEnv): string | null {
 /**
  * The program `name` on the PATH of `env`, by its absolute path, as the judging git is found: the first entry outside
  * every run's worktree that holds a program of that name this user can run, itself outside them and, once
- * passOverRepository has looked at that PATH, not in the repository nor reached through a symbolic link there
- * (CORE-1599). `program` is null when there is none, or no PATH; `passedOver` says why the first one in the repository is
- * not taken, and is null when there is none.
+ * passOverRepository has looked at that PATH, not in the repository nor reached through a symbolic link there, nor in a
+ * node_modules/.bin above the checkout (CORE-1599). `program` is null when there is none, or no PATH; `passedOver` says why
+ * the first of those is not taken, and is null when there is none.
  */
 export function findOnPath(
   name: string,
@@ -404,8 +410,8 @@ export function findOnPath(
     const file = `${entry}/${name}`;
     if (!isOutsideRuns(entry) || !isProgram(file) || !isOutsideRuns(file)) continue;
     const inside = places === null ? null : placeOnWay(file, places);
-    if (inside === null) return { program: file, passedOver };
-    const through = `${inside.label} ${inside.dir}`;
+    if (inside === null && !localBins.has(entry)) return { program: file, passedOver };
+    const through = inside === null ? "a directory above this checkout" : `${inside.label} ${inside.dir}`;
     passedOver ??= `${JSON.stringify(file)}, is reached through ${through}, where an agent turn can write`;
   }
   return { program: null, passedOver };
@@ -469,8 +475,8 @@ export function useRecordedGit(env: NodeJS.ProcessEnv, git: string | null): () =
  * read as recorded, a pathspec as it is written, and a diff with the context its options ask for. No program is looked
  * up in the run's worktree: not git (gitProgram), nor one that git or pharn-guard starts. The driver's own calls still
  * read the repository's attributes and configuration, but a round's checkout and every tree id run no filter but those a run
- * recorded (filtersOff): pharn-guard and the check's own git calls read neither (src/gate/git-dir.ts). The setup, agent and
- * gate commands get what stepEnv makes of `env`.
+ * recorded (filtersOff): pharn-guard and the check's own git calls read neither (src/gate/git-dir.ts). The setup and
+ * gate commands get what stepEnv makes of `env`, and the agent what agentEnv does.
  */
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = withSettings({ ...env, ...AS_RECORDED }, AS_RECORDED_SETTINGS);
@@ -485,9 +491,10 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * `env` for a step of a run in its worktree `cwd`: the setup, agent and gate commands. Each `node_modules/.bin` of the
- * repository on the PATH goes to its end, and the worktree's own takes its place: an agent turn can write a `node` or a
- * `git` in the checkout's, which npx puts first (CORE-1599). A tool that only the checkout has is still found.
+ * `env` for the setup and gate commands of a run in its worktree `cwd`. Each `node_modules/.bin` of the repository, or of
+ * a directory above it, on the PATH goes to its end, and the worktree's own takes the checkout's place: an agent turn can
+ * write a `node` or a `git` in the checkout's, which npx puts first (CORE-1599). A tool that only the checkout has is
+ * still found.
  */
 export function stepEnv(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
   const entries = env.PATH?.split(delimiter) ?? [];
@@ -498,6 +505,19 @@ export function stepEnv(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv 
     return at === undefined ? [entry] : at === null ? [] : [join(cwd, at)];
   });
   return { ...env, PATH: [...first, ...last].join(delimiter) };
+}
+
+/**
+ * `env` for the agent, and for the read of its version, so that both find one program: no entry of the PATH that leads
+ * into a run's worktree, a relative or an empty one included, and each of `localBins` last. A turn can write its worktree
+ * from inside the agent's own sandbox, and what it left there would run as the next turn, outside it (CORE-1599).
+ */
+export function agentEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (env.PATH === undefined) return env;
+  const kept = env.PATH.split(delimiter).filter(isOutsideRuns);
+  const last = kept.filter((entry) => localBins.has(entry));
+  const PATH = [...kept.filter((entry) => !localBins.has(entry)), ...last].join(delimiter);
+  return { ...env, PATH: PATH === "" ? NO_DIRECTORY : PATH };
 }
 
 /**

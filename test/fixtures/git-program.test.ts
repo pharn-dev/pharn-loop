@@ -18,6 +18,7 @@ import type { RunState } from "../../src/driver/state.js";
 import { makeGitDir } from "../../src/gate/git-dir.js";
 import { findSandbox } from "../../src/gate/sandbox.js";
 import {
+  agentEnv,
   createGit,
   findOnPath,
   gitProgram,
@@ -757,6 +758,34 @@ describe("a git in the repository", () => {
       expect(stepPath(repo, apart, [main, "/usr/bin"])).toEqual(["/usr/bin", main]);
     });
 
+    test("ends with that of each directory above the checkout, which npx names too, with nothing in its place", () => {
+      const { repo } = changed();
+      const local = join(repo.dir, "node_modules/.bin");
+      const above = [dirname(repo.dir), dirname(dirname(repo.dir)), "/"].map((dir) => join(dir, "node_modules/.bin"));
+      expect(stepPath(repo, repo.dir, [local, ...above, "/usr/bin"])).toEqual([
+        "/run/node_modules/.bin",
+        "/usr/bin",
+        local,
+        ...above,
+      ]);
+      const env = { ...repo.env, PATH: [local, ...above, "/usr/bin"].join(":") };
+      expect(judgeEnv(env).PATH).toBe("/usr/bin");
+    });
+
+    test("ends with one that is written otherwise, or that a link with another name leads to", () => {
+      const { repo } = changed();
+      const local = directory(join(repo.dir, "node_modules/.bin"));
+      const link = join(repo.stateHome, "tools");
+      symlinkSync(local, link);
+      const entries = [`${repo.dir}/node_modules//.bin`, `${local}/.`, link];
+      if (process.platform === "darwin") entries.push(local.replace(/repo\/node_modules/, "REPO/Node_Modules"));
+      expect(stepPath(repo, repo.dir, ["/usr/bin", ...entries])).toEqual([
+        "/usr/bin",
+        ...entries.map(() => "/run/node_modules/.bin"),
+        ...entries,
+      ]);
+    });
+
     test("is the person's own when it holds none, or when there is none", () => {
       const { repo } = changed();
       const { PATH: _, ...noPath } = repo.env;
@@ -765,6 +794,28 @@ describe("a git in the repository", () => {
         expect(stepEnv(env, "/run")).toBe(env);
       }
     });
+  });
+
+  test("the PATH of the agent holds no entry that leads into a run's worktree, and ends with the repository's", () => {
+    const { repo } = changed();
+    const local = join(repo.dir, "node_modules/.bin");
+    const worktree = directory(join(repo.stateHome, newRunId(new Date()), "node_modules/.bin"));
+    symlinkSync(worktree, join(repo.stateHome, "link"));
+    const entries = ["./node_modules/.bin", "", local, worktree, join(repo.stateHome, "link"), "/usr/bin", "/bin"];
+    const env = { ...repo.env, PATH: entries.join(":") };
+    passOverRepository(env, placesOf(findRepository(repo.dir, env)));
+    expect(agentEnv(env).PATH).toBe(`/usr/bin:/bin:${local}`);
+    expect(agentEnv({ PATH: "bin:" }).PATH).toBe("/dev/null/no-path");
+    expect(agentEnv({})).toEqual({});
+  });
+
+  test("another program that pharn-loop finds in a node_modules/.bin above the checkout is passed over too", () => {
+    const { repo } = changed();
+    const planted = programNamed("bwrap", join(dirname(repo.dir), "node_modules/.bin"));
+    const env = { ...repo.env, PATH: dirname(planted) };
+    passOverRepository(env, placesOf(findRepository(repo.dir, env)));
+    const why = `"${planted}", is reached through a directory above this checkout, where an agent turn can write`;
+    expect(findOnPath("bwrap", env)).toEqual({ program: null, passedOver: why });
   });
 
   test.each<[string, (repo: FixtureRepo) => string]>([
