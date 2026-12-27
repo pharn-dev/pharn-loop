@@ -3,7 +3,17 @@
 // has git-lfs start (CORE-1380), or downloads an object (CORE-1531): git-lfs reads its settings from the driver's file. One
 // that a setup or a gate command starts reads git's own, and a run stops on what a turn sets there (CORE-1577).
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
@@ -306,10 +316,93 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(() => run.round()).toThrow('git wrote "lib/data.bin" otherwise than the commit holds it');
   });
 
-  test("attr.tree a turn sets in a submodule it moves, to a tree with no Git LFS, stops the round (CORE-1602)", async () => {
+  // The second time the configuration includes a file the checkout writes, which takes the setting back once it is there.
+  // On macOS `*.BIN` names data.bin too, unless core.ignoreCase says otherwise.
+  test.each<[string, string, string, string]>([
+    ["attr.tree", "HEAD~1", "*.bin", "[attr]\n\ttree =\n"],
+    ["core.ignoreCase", "false", process.platform === "darwin" ? "*.BIN" : "*.bin", "[core]\n\tignoreCase = true\n"],
+  ])("%s a turn sets in a submodule it moves takes no file out of Git LFS (CORE-1602)", async (...of) => {
+    const [key, value, pattern, takesBack] = of;
     const { run, inLib } = await movedLib();
-    inLib("config", "attr.tree", "HEAD~1");
+    run.write("lib/.gitattributes", `${pattern} filter=lfs -text\n`);
+    run.write("lib/tools.conf", takesBack);
+    inLib("add", "--all");
+    inLib(
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.invalid",
+      "commit",
+      "--quiet",
+      "--amend",
+      "--message",
+      "data",
+    );
+    await run.commit();
+    for (const included of [[], ["include.path", join(run.root, "lib/tools.conf")]]) {
+      inLib("config", key, value);
+      if (included.length > 0) inLib("config", ...included);
+      expect(run.round()).toBeNull();
+      expect(run.read("lib/data.bin")).toBe(CONTENT);
+    }
+  });
+
+  // git reads a `.gitattributes` in Git LFS as the commit holds it at a checkout, a pointer, so it says nothing there.
+  test("a .gitattributes in Git LFS in a submodule the run moved counts for a round as for a clone: not at all (CORE-1602)", async () => {
+    const { run, inLib } = await movedLib();
+    run.write("lib/.gitattributes", "[attr]big filter=lfs -text\nx.bin big\nd/.gitattributes filter=lfs -text\n");
+    mkdirSync(join(run.root, "lib/d"));
+    run.write("lib/d/.gitattributes", "x.bin -filter\n");
+    run.write("lib/d/x.bin", CONTENT);
+    inLib("add", ".gitattributes", "d/.gitattributes");
+    rmSync(join(run.root, "lib/d/.gitattributes"));
+    inLib("add", "d/x.bin");
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "nested");
+    inLib("checkout", "--", "d");
+    await run.commit();
+    expect(run.round()).toBeNull();
+    expect(run.read("lib/d/x.bin")).toBe(CONTENT);
+  });
+
+  // git-lfs removes an old file of its own directory for temporary ones as it ends: git asked about the attributes after the
+  // checkout finds none.
+  test("an attribute in a file that git-lfs itself removes at the round's checkout stops the round too (CORE-1602)", async () => {
+    const { run, inLib } = await movedLib();
+    run.write("lib/other.bin", "other\n");
+    inLib("add", "other.bin");
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "other");
+    await run.commit();
+    const dir = inLib("rev-parse", "--absolute-git-dir").trim();
+    const old = join(dir, "lfs/tmp/old");
+    for (const at of ["info", "lfs/tmp"]) mkdirSync(join(dir, at), { recursive: true });
+    writeFileSync(old, "data.bin -filter\n");
+    utimesSync(old, 1577836800, 1577836800);
+    symlinkSync(old, join(dir, "info/attributes"));
     expect(() => run.round()).toThrow('git wrote "lib/data.bin" otherwise than the commit holds it');
+    expect(existsSync(old)).toBe(false);
+  });
+
+  // The commit alone says it, but only where `d` is `D`: git finds no `d/.gitattributes` in the index, and takes the one on
+  // disk. A clone on a file system that tells them apart gets the content.
+  test("a .gitattributes of a directory whose name differs in letter case leaves no pointer in a round (CORE-1602)", async () => {
+    const { run, inLib } = await movedLib();
+    run.write("lib/attributes", "data.bin -filter\n");
+    const attributes = inLib("hash-object", "-w", "attributes").trim();
+    rmSync(join(run.root, "lib/attributes"));
+    for (const [id, path] of [
+      [attributes, "D/.gitattributes"],
+      [inLib("rev-parse", "HEAD:data.bin").trim(), "d/data.bin"],
+    ]) {
+      inLib("-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `100644,${id},${path}`);
+    }
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "case");
+    await run.commit();
+    if (process.platform === "darwin") {
+      expect(() => run.round()).toThrow('git wrote "lib/d/data.bin" otherwise than the commit holds it');
+    } else {
+      expect(run.round()).toBeNull();
+      expect(run.read("lib/d/data.bin")).toBe(CONTENT);
+    }
   });
 
   // The honest run this stops, and the way out docs/LIMITS.md gives.

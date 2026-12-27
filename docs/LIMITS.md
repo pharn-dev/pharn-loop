@@ -521,10 +521,11 @@
   configuration writes there before that command stages one of that name where there is none; the round's own checkout of a submodule the turn moves does not write such a file, so the
   tests that load it are red. A submodule inside one the turn moves is not checked out by the round, whatever
   `submodule.recurse` the turn set there, so the tests run without it. Nor does that checkout read `lfs.fetchexclude`,
-  `lfs.fetchinclude` or `lfs.skipdownloaderrors` in the submodule's own configuration, so code that works only on the
-  pointer of a file in Git LFS there is red ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)). An attribute
+  `lfs.fetchinclude`, `lfs.skipdownloaderrors`, `attr.tree` or `core.ignoreCase` in the submodule's own configuration, so
+  code that works only on the pointer of a file in Git LFS there is red ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)). An attribute
   that the turn sets in the submodule's own git directory to take that file out of Git LFS stops the run
-  `terminal (git-error)`, naming the file. A file of the commit that the setup command leaves off the disk again, marked
+  `terminal (git-error)`, naming the file, also when it is gone, or says otherwise, once the checkout is done. On macOS so does
+  one in a `.gitattributes` it commits there under a directory whose name differs from the file's in letter case only. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
   set, or in a checked-out submodule through a hook the turn names in your global configuration, makes the
   setup command red, so the run stops at its cap. So does a file of a submodule the setup command made
@@ -1333,12 +1334,15 @@
     `eol` or `working-tree-encoding` set there converts its files at a checkout, or takes one out of Git LFS so that
     its pointer is there, while git shows no change in it. So the driver compares the bytes of every file with the commit recorded for the submodule, at
     any depth, at two moments:
-    1. **after the round's checkout, one the run moved or added**: a file that differs, or that an attribute no commit
-       holds takes out of Git LFS, stops the run
-       `terminal (git-error)`, naming it by its path from the root. So does an honest setup command that sets such an
+    1. **after the round's checkout, one the run moved or added**: a file that differs, or whose pointer is there because
+       an attribute no commit holds takes it out of Git LFS, stops the run
+       `terminal (git-error)`, naming it by its path from the root. The driver asks git for these attributes before that
+       checkout, since what it writes can change the answer. A pointer in a directory for which the file system finds a
+       `.gitattributes` that the commit holds under another name, such as `D/.gitattributes` for `d` on macOS, stops the run
+       too: a clone on Linux may get the content. Rename one of the two. So does an honest setup command that sets such an
        attribute in the submodule's `info/attributes`: commit it in the submodule's `.gitattributes`. No filter runs at that
-       checkout but the recorded ones that hold in a submodule (above), its line ends are those of a clone, and the attributes file
-       that your own configuration names does not apply;
+       checkout but the recorded ones that hold in a submodule (above), its line ends are those of a clone, and neither the attributes file
+       that your own configuration names nor an `attr.tree` or a `core.ignoreCase` of the submodule's applies;
     2. **after a later round's setup command, every checked-out one**: one that holds a file otherwise
        makes the round red. The red line, and the next turn's prompt, say that the submodule holds files the
        run's commits do not record. Not counted: a submodule whose files that differ, and their bytes and

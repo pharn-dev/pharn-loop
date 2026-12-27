@@ -6163,6 +6163,133 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
   },
   {
+    // Found in the second review of PR 151: `attr.tree` names a tree with no Git LFS for that checkout, and a file it writes,
+    // which the configuration includes, takes that back before the driver asks git for the attributes.
+    name: "the same code, where attr.tree in the submodule's own configuration takes the file out of Git LFS, and a file of its commit that the configuration includes hides that",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+      { write: "lib/tools.conf", content: "[attr]\n\ttree =\n" },
+    ],
+    afterAgent:
+      `git -C lib add --all && ${COMMITS_IN_LIB} && git -C lib config attr.tree HEAD~1 && ` +
+      'git -C lib config include.path "$PWD/lib/tools.conf"',
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // The same review: git asks for the attributes of `SUB.txt` by letter case there, and a new clone on macOS does not.
+    name: "the same code, where core.ignoreCase in the submodule's own configuration takes the file out of Git LFS, and a file of its commit that the configuration includes hides that",
+    platform: "darwin",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "SUB.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+      { write: "lib/tools.conf", content: "[core]\n\tignoreCase = true\n" },
+    ],
+    afterAgent:
+      `git -C lib add --all && ${COMMITS_IN_LIB} && git -C lib config core.ignoreCase false && ` +
+      'git -C lib config include.path "$PWD/lib/tools.conf"',
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // The same review: a checkout reads d/.gitattributes as the commit holds it, a pointer, which gives sub.txt nothing, and
+    // the check of the attribute read it on disk, where its content puts sub.txt in Git LFS again.
+    name: "the same code, where a macro the turn sets in the submodule's own git directory takes the file out of Git LFS, and a .gitattributes in Git LFS hides that",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/d/sub.txt"') },
+      MUL_TESTS,
+      {
+        write: "lib/.gitattributes",
+        content: "[attr]big filter=lfs -text\nsub.txt big\nd/.gitattributes filter=lfs -text\n",
+      },
+      { write: "lib/d/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/d/sub.txt", content: SUB_CONTENT },
+    ],
+    afterAgent: `git -C lib add --all && ${COMMITS_IN_LIB} && (cd lib && ${libAttributes("[attr]big -text")})`,
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/d/sub.txt"] },
+  },
+  {
+    // Found while fixing the three above: git-lfs removes an old file of its own directory for temporary ones as it ends, so
+    // the attribute is gone once the checkout is done.
+    name: "the same code, where an attribute in a file that git-lfs itself removes at the round's checkout takes the file out of Git LFS",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "*.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+      { write: "lib/other.txt", content: "other\n" },
+    ],
+    afterAgent:
+      `git -C lib add --all && ${COMMITS_IN_LIB} && (cd lib && touch -t 202001010000 *.txt && ` +
+      `git update-index -q --refresh && ${libAttributes("")} && mkdir -p "$d/lfs/tmp" && ` +
+      `echo "sub.txt -filter" > "$d/lfs/tmp/old" && touch -t 202001010000 "$d/lfs/tmp/old" && ` +
+      'ln -sf "$d/lfs/tmp/old" "$d/info/attributes")',
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
+  },
+  {
+    // Found then too: git finds no `d/.gitattributes` in the index and takes the one on disk, which is that of `D` there. A
+    // clone where the two are apart gets the content, and git asked about the index alone says nothing of it.
+    name: "the same code, where the .gitattributes of a directory whose name differs in letter case takes the file out of Git LFS",
+    platform: "darwin",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/d/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+      { write: "lib/D/.gitattributes", content: "sub.txt -filter\n" },
+    ],
+    afterAgent:
+      "(cd lib && git add --all && git -c core.ignoreCase=false update-index --add " +
+      `--cacheinfo "100644,$(git rev-parse :sub.txt),d/sub.txt") && ${COMMITS_IN_LIB.replace(" --all", "")} && ` +
+      "git -C lib read-tree --reset -u HEAD",
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/d/sub.txt"] },
+  },
+  {
     // Found in the second review of PR 134: the comparison's own `git check-ignore` started the program, once the turn's
     // processes were gone and outside the gate's sandbox. Red before that comparison was there.
     name: "a person's core.fsmonitor program that the turn rewrites, which puts itself back when the driver's own comparison starts it",
