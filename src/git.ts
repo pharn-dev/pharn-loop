@@ -53,6 +53,7 @@ import {
   smudges,
   transportSettings,
 } from "./conversions.js";
+import { type IndexEntry, type NamedOtherwise, renamesOnDisk } from "./disk-names.js";
 import { CHECK_TIMEOUT_MS } from "./driver/gate-timeout.js";
 import type { LeftRunning, SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
@@ -833,7 +834,7 @@ export interface Git {
    * The files on disk in the work tree at `cwd` that the index does not hold by the name they have there, those git ignores
    * left out. Read just before a turn, they are what `commitAll` takes as `known`: a name on disk that is another than the
    * index's in letter case alone, and was so before the turn, is no rename of the turn's. Rejects when git cannot list them,
-   * or has not ended after `limitMs`, by default COMMIT_TIMEOUT_MS.
+   * or has not ended after `limitMs`, by default FILTERS_TIMEOUT_MS.
    */
   unlisted: (cwd: string, limitMs?: number) => Promise<ReadonlySet<string>>;
   /**
@@ -1028,7 +1029,8 @@ interface GitCall {
 
 /**
  * Runs git (gitProgram) with `args` in `cwd`, with DRIVER_CONFIG first. Every git call here goes through this but those
- * of a turn's commit that may start a filter, or that read or move refs (runGit): this one holds the driver until git ends, signals included. A call
+ * of a turn's commit that may start a filter, or that read or move refs (runGit): this one holds the driver until git ends, signals included. With an environment that is
+ * `supervised` git has a limit, leads a process group of its own, and ends with the driver (SUPERVISOR). A call
  * that writes runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup
  * command or an agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one
  * git starts in a repository inside the work tree to ask whether it changed, from refreshing that repository's index
@@ -1039,11 +1041,12 @@ interface GitCall {
 function spawnGit(cwd: string, args: readonly string[], call: GitCall & { bytes: true }): SpawnSyncReturns<Buffer>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string | Buffer> {
-  const mark = (call.env as MarkedEnv)[MARK];
+  const { [MARK]: mark, [SUPERVISED]: beside } = call.env as MarkedEnv;
+  const limit = call.timeout ?? beside?.limitMs;
   const [program, ...given] = [...(mark?.prefix ?? []), ...argvOf(cwd, args, call.env)] as [string, ...string[]];
   const result = spawnSync(program, given, {
     cwd,
-    env: { ...call.env, ...NO_OPTIONAL_LOCKS },
+    env: { ...(beside === undefined ? call.env : besideShell(call.env).shell), ...NO_OPTIONAL_LOCKS },
     encoding: call.bytes === true ? "buffer" : "utf8",
     input: call.input,
     stdio: [
@@ -1051,13 +1054,29 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
       call.stdout ?? "pipe",
       "pipe",
       ...(mark === undefined ? [] : [mark.file]),
+      ...(beside === undefined ? [] : [...(mark === undefined ? ["ignore" as const] : []), "pipe" as const]),
     ],
     maxBuffer: GIT_BUFFER,
-    timeout: call.timeout,
+    timeout: limit,
     // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
-    killSignal: call.timeout === undefined ? "SIGTERM" : "SIGKILL",
+    killSignal: limit === undefined ? "SIGTERM" : "SIGKILL",
+    // Node takes it for spawnSync as for spawn, and documents it for spawn alone: test/fixtures/supervised-git.test.ts
+    // holds it. In the group of the driver, SUPERVISOR would find no group of its own, and signal nothing.
+    ...(beside !== undefined && { detached: true }),
   });
+  if (beside !== undefined) {
+    // What git exited with, which the shell says before it kills its group, itself with it, so that nothing a filter left
+    // there holds git's output. Nothing when it was killed first, at the limit: then the group still has the shell's id.
+    // Without it no git is known to have ended well.
+    const said = String(result.output?.[4] ?? "");
+    Object.assign(result, said === "" ? { status: null } : { status: Number(said), signal: null });
+    if (said === "" && result.pid > 0) endGroupOf(result.pid);
+  }
   if (result.error === undefined) return result;
+  if (beside !== undefined && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+    const cause = `${beside.what} was killed at its limit of ${(limit ?? 0) / 1000}s`;
+    return { ...result, status: null, error: new Error(`${cause}, in git ${args.join(" ")}`, { cause }) };
+  }
   // A git that fails before it has read all of its input closes the pipe: its status and what it said tell why (CORE-1546).
   const { error, ...failed } = result;
   if ((error as NodeJS.ErrnoException).code === "EPIPE" && (result.status ?? 0) !== 0) return failed;
@@ -1066,14 +1085,89 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
 
 /** Under this key an environment tells spawnGit the mark of its gits. It is no variable's name: no process gets it. */
 const MARK = Symbol("mark");
-type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: Mark | undefined };
+type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: Mark | undefined; [SUPERVISED]?: Supervised };
+
+/** Under this key an environment says what its gits do and how long each may take: spawnGit runs them under SUPERVISOR. */
+const SUPERVISED = Symbol("supervised");
+interface Supervised {
+  /** For a message: "the read of the work tree". */
+  what: string;
+  limitMs: number;
+}
+
+/**
+ * How long one git may take that starts the filters a run recorded, or that reads a `.gitattributes` or a `.gitignore` of the
+ * run's work tree, where a turn or a gate command can put a FIFO, outside the commit of a turn. A default, not measured
+ * (CORE-1606).
+ */
+export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
+
+/**
+ * Runs its arguments, and stands beside that program in the process group it leads. No handler of the driver runs while
+ * spawnSync waits, so the driver cannot pass a signal on. Descriptor 4 is a pipe whose other end the driver alone holds: the
+ * read ends when the driver goes, by any signal. The group then gets SIGTERM, so that git removes its lock files, and SIGKILL
+ * once git has ended, or 5 seconds later. The program gets the shell's own standard input, which a shell gives to nothing it
+ * starts in the background, and not the pipe. What the shell itself says of a killed process is no word of git's. The shell
+ * ignores the signals that a filter can send its whole group, with `kill 0`: without it what stands beside git would hold the
+ * driver up to the limit. SIGPIPE too, so that a shell that finds no driver to tell the exit code still ends the group.
+ * For any POSIX shell: `/bin/sh` is dash on Debian and Ubuntu, and bash 3.2 on macOS. busybox's `kill` takes the `--` after
+ * `-s TERM` for a process id, and fails: so `-TERM`. The shell waits for what stands beside git, which nothing else does where
+ * process 1 is a container's own program. What a caller exported for its shells is kept from this one (besideShell).
+ */
+export const SUPERVISOR =
+  'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; trap "" HUP INT PIPE TERM; exec 9<&- 2>/dev/null; ' +
+  '{ read -r _ <&4; kill -TERM "-$$"; i=0; ' +
+  'while [ "$i" -lt 50 ] && kill -0 "$git"; do i=$((i + 1)); sleep 0.1; done; kill -KILL "-$$"; } ' +
+  '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; ' +
+  'kill -KILL "$beside"; wait "$beside"; echo "$code" >&4; kill -KILL "-$$"';
+
+/**
+ * What bash, which `/bin/sh` is on macOS, takes from its environment, as a Makefile or a login profile can export it. In
+ * SHELLOPTS, `errexit` would end the shell at the first git to exit with 1, while what stands beside git holds the driver's
+ * pipe up to the limit, and `noexec` would start no git at all. TMOUT would end `read`, and so git, after that many seconds.
+ * A function named `wait` or `kill` would stand in for the shell's own.
+ */
+const SHELL_READS = /^(?:SHELLOPTS$|BASHOPTS$|TMOUT$|BASH_FUNC_)/;
+
+/**
+ * `env` for the shell of SUPERVISOR, without what SHELL_READS names, and what gives those to git, before git's own arguments:
+ * a filter gets them as it does at the commit. But not `monitor`, with which a filter's shell would put what it starts in
+ * other process groups, which end with nothing here.
+ */
+function besideShell(env: NodeJS.ProcessEnv): { shell: NodeJS.ProcessEnv; git: string[] } {
+  const entries = Object.entries(env);
+  const kept = entries.flatMap(([name, value]) => {
+    if (value === undefined || !SHELL_READS.test(name)) return [];
+    const options = value.split(":").filter((option) => option !== "monitor");
+    return [`${name}=${name === "SHELLOPTS" ? options.join(":") : value}`];
+  });
+  return {
+    shell: Object.fromEntries(entries.filter(([name]) => !SHELL_READS.test(name))),
+    git: kept.length === 0 ? [] : ["/usr/bin/env", ...kept],
+  };
+}
+
+/** Kills what is left of the process group that `leader` led. */
+function endGroupOf(leader: number): void {
+  try {
+    process.kill(-leader, "SIGKILL");
+  } catch {
+    // Nothing is left in it.
+  }
+}
 
 const marking = (mark: Mark | undefined): MarkedEnv => (mark === undefined ? {} : { [MARK]: mark });
 
-/** The program and the arguments of a git call: gitProgram, DRIVER_CONFIG, NAMES_APART where `cwd` needs it, `args`. */
+/**
+ * The program and the arguments of a git call: gitProgram, DRIVER_CONFIG, NAMES_APART where `cwd` needs it, `args`; after
+ * SUPERVISOR where `env` says so.
+ */
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
   const names = cwd !== undefined && tellsLetterCaseApart(cwd) ? NAMES_APART : [];
-  return [gitProgram(env), ...DRIVER_CONFIG, ...names, ...args];
+  const git: [string, ...string[]] = [gitProgram(env), ...DRIVER_CONFIG, ...names, ...args];
+  return (env as MarkedEnv)[SUPERVISED] === undefined
+    ? git
+    : ["/bin/sh", "-c", SUPERVISOR, "sh", ...besideShell(env).git, ...git];
 }
 
 const NO_OPTIONAL_LOCKS = { GIT_OPTIONAL_LOCKS: "0" };
@@ -1100,19 +1194,22 @@ function tellsLetterCaseApart(dir: string): boolean {
 /** The git that lists the files on disk that the index does not hold by the name they have there, those git ignores left out. */
 const UNLISTED = ["-c", "core.ignoreCase=false", "ls-files", "--others", "--exclude-standard", "-z"];
 
-/** The files of an index, as namedOtherwise reads them: `files` with their name on disk, the others, and the submodules. */
-interface NamedOtherwise {
-  files: (IndexEntry & { to: string })[];
-  others: IndexEntry[];
-  submodules: string[];
-}
-
 const NO_NAMES: ReadonlySet<string> = new Set();
 
-/** True when `a` and `b`, two paths in the work tree at `cwd`, find one entry there. */
-function isOneFile(cwd: string, a: string, b: string): boolean {
-  const [one, other] = [a, b].map((path) => lstatIfPresent(within(cwd, pathBytes(path))));
-  return one !== undefined && one.ino === other?.ino && one.dev === other.dev;
+/** True when the work tree at `cwd` finds by `path` the entry that it lists as `listed`: no hard link to that file. */
+function isOneFile(cwd: string, path: string, listed: string): boolean {
+  const [one, other] = [path, listed].map((name) => lstatIfPresent(within(cwd, pathBytes(name))));
+  if (one === undefined || one.ino !== other?.ino || one.dev !== other.dev) return false;
+  return one.nlink === 1 || !isListed(cwd, path);
+}
+
+/** True when the work tree at `cwd` lists `path` by the very names it has. */
+function isListed(cwd: string, path: string): boolean {
+  const names = path.split("/");
+  return names.every((name, at) => {
+    const dir = within(cwd, pathBytes(names.slice(0, at).join("/")));
+    return readdirSync(dir, { encoding: "buffer" }).some((entry) => pathText(entry) === name);
+  });
 }
 
 /** One git that stages: its arguments, its standard input, and what reads the file its standard output goes to. */
@@ -1126,13 +1223,6 @@ interface StagingCall {
 
 /** Runs one git of a turn's commit (runGit), with the environment of that commit or the one it is given. */
 type RunStaging = (call: StagingCall, env?: NodeJS.ProcessEnv) => Promise<void>;
-
-/** A regular file as an index holds it: its path as pathText gives it, its mode and its id. */
-interface IndexEntry {
-  path: string;
-  mode: string;
-  id: string;
-}
 
 /** One that an index holds otherwise than a commit, with the id the commit holds it with, null for none. */
 interface StagedFile extends IndexEntry {
@@ -2341,6 +2431,7 @@ interface ReadBack extends Otherwise {
 interface CreateGit {
   fetches?: boolean;
   copyLimitMs?: number;
+  filtersLimitMs?: number;
   /** What each git here starts with, so that what it leaves running can be told (left-running.ts). */
   mark?: Mark;
   /** Receives what is said of the processes that the gits of a turn's commit left running. */
@@ -2357,10 +2448,17 @@ interface CreateGit {
  * base and make the worktree, before the first agent turn of that run: from then on every file of the base is there.
  *
  * `copyLimitMs` is the most a copy of a submodule's objects may take: CHECK_TIMEOUT_MS, the limit of every other copy.
+ * `filtersLimitMs` is the most one git may take that is `supervised`: FILTERS_TIMEOUT_MS.
  */
 export function createGit(
   inherited: NodeJS.ProcessEnv,
-  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS, mark, say = () => {} }: CreateGit = {},
+  {
+    fetches = false,
+    copyLimitMs = CHECK_TIMEOUT_MS,
+    filtersLimitMs = FILTERS_TIMEOUT_MS,
+    mark,
+    say = () => {},
+  }: CreateGit = {},
 ): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
@@ -2370,6 +2468,14 @@ export function createGit(
   delete env.GIT_CONFIG;
   Object.assign(env, marking(mark));
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
+  /**
+   * `env` for gits that may start a recorded filter, or that read a `.gitattributes` or a `.gitignore` of the run's work
+   * tree: each runs under SUPERVISOR, for `what` they do. Not for runGit, which has a limit and a hold on the signals.
+   */
+  const supervised = (env: NodeJS.ProcessEnv, what: string): NodeJS.ProcessEnv => {
+    const beside: MarkedEnv = { ...env, [SUPERVISED]: { what, limitMs: filtersLimitMs } };
+    return beside;
+  };
   /** The git that sets or clears one of these marks for each of `paths`. */
   const flagging = (flag: string, paths: readonly Buffer[]): StagingCall => ({
     args: ["update-index", flag, "-z", "--stdin"],
@@ -2395,53 +2501,14 @@ export function createGit(
     });
     return found;
   };
-  /**
-   * The records `git update-index --index-info` takes to give each file of the index the name it has on disk, as `git mv`
-   * would: a turn renamed it there in letter case or Unicode form alone, and `git add` keeps the old name where the file
-   * system finds the file by both (CORE-1601). `named` is what namedOtherwise gives, `held` the names that the commit the
-   * turn's is made on holds, and those of the commit the turn started from.
-   *
-   * Not one whose name on disk the turn did not give it. One that was there just before the turn is of a setup command or a
-   * person (`known`). One that `held` holds, or a directory of it, is what the last checkout wrote: `git mv` or the turn's
-   * own index renamed the file since, or the commit holds a pair such as `Lib/a.js` and `lib/b.js`, of which a checkout makes
-   * one directory, by one of the two names.
-   *
-   * A directory is renamed whole, with the files in it that git both tracks and ignores, which UNLISTED leaves out, or, with a
-   * submodule in it, whose path `.gitmodules` names, not at all: in two directories, its files would not find each other on Linux.
-   */
+  /** The records `git update-index --index-info` takes to give each file that renamesOnDisk gives the name it has on disk. */
   const renamedOnDisk = (
     cwd: string,
-    { files, others, submodules }: NamedOtherwise,
+    named: NamedOtherwise,
     held: ReadonlySet<string>,
     known: ReadonlySet<string>,
   ): Buffer[] => {
-    const dirs = new Map<string, string>();
-    const isRenamed = ({ path, to }: { path: string; to: string }): boolean => {
-      if (known.has(to)) return false;
-      const places: [string, string][] = [];
-      for (let end = path.indexOf("/"), at = to.indexOf("/"); ; ) {
-        const [was, is] = [path.slice(0, end === -1 ? undefined : end), to.slice(0, at === -1 ? undefined : at)];
-        if (was.slice(was.lastIndexOf("/") + 1) !== is.slice(is.lastIndexOf("/") + 1)) {
-          if (held.has(is) || submodules.some((submodule) => submodule.startsWith(`${was}/`))) return false;
-        }
-        if (end === -1 || at === -1) break;
-        if (was !== is) places.push([was, is]);
-        end = path.indexOf("/", end + 1);
-        at = to.indexOf("/", at + 1);
-      }
-      for (const [was, is] of places) dirs.set(was, is);
-      return true;
-    };
-    const renamed = files.filter(isRenamed);
-    if (dirs.size > 0) {
-      for (const file of others) {
-        let end = file.path.lastIndexOf("/");
-        while (end > 0 && !dirs.has(file.path.slice(0, end))) end = file.path.lastIndexOf("/", end - 1);
-        const dir = end > 0 ? dirs.get(file.path.slice(0, end)) : undefined;
-        const to = `${dir}${file.path.slice(end)}`;
-        if (dir !== undefined && isOneFile(cwd, file.path, to)) renamed.push({ ...file, to });
-      }
-    }
+    const renamed = renamesOnDisk(named, held, known, (path, listed) => isOneFile(cwd, path, listed));
     return renamed.flatMap(({ path, to, mode, id }) => [
       indexRecord(path, "0", "0".repeat(id.length)),
       indexRecord(to, mode, id),
@@ -2477,11 +2544,19 @@ export function createGit(
     if (setting.stdout.trim() === "true" || namedOtherwise(cwd, env, unlisted()).files.length === 0) return env;
     return withSettings(env, [["core.ignoreCase", "true"]]);
   };
-  /** `env` for the gits that stage the work tree at `cwd` as it is: formsAsFound, then casesAsFound. */
-  const namesAsFound = (cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  /**
+   * `env` for the gits that stage the work tree at `cwd` as it is: formsAsFound, then casesAsFound. The one git here that
+   * reads a `.gitignore` there is `supervised`, for `what` they do.
+   */
+  const namesAsFound = (cwd: string, env: NodeJS.ProcessEnv, what: string): NodeJS.ProcessEnv => {
     const named = formsAsFound(cwd, env);
-    const unlisted = (): Buffer[] => split(outputOf(UNLISTED, spawnGit(cwd, UNLISTED, { env: named, bytes: true })));
-    return casesAsFound(cwd, named, unlisted);
+    return casesAsFound(cwd, named, () => unlistedAt(cwd, supervised(named, what)));
+  };
+  /** What UNLISTED lists at `cwd`, through a file: it can be as long as what a setup command left there (CORE-1239). */
+  const unlistedAt = (cwd: string, env: NodeJS.ProcessEnv, timeout = filtersLimitMs): Buffer[] => {
+    const found: Buffer[] = [];
+    eachRecord(cwd, UNLISTED, { env, timeout }, (path) => void found.push(path));
+    return found;
   };
   /** The gits that clear the marks by which git reads no change of a file there. Gives the submodules the index records. */
   function* unmarking(cwd: string, env: NodeJS.ProcessEnv): Generator<StagingCall, Buffer[], void> {
@@ -2618,8 +2693,11 @@ export function createGit(
       // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it;
       // so is each filter, whose program a turn can set or change (CORE-1345, CORE-1393), but those the run recorded
       // before its first step (CORE-1369).
-      const named = namesAsFound(cwd, hooksOff(cwd, env));
-      const scoped = { ...filtersOff(cwd, named, dir, recorded, { submodule }), GIT_INDEX_FILE: copy };
+      const what = "the read of the work tree";
+      const off = filtersOff(cwd, namesAsFound(cwd, hooksOff(cwd, env), what), dir, recorded, { submodule });
+      // Each of them: one that only writes the index can start a filter too. The few that cannot, which list the index or
+      // read a setting, go with them, for a few milliseconds each.
+      const scoped = supervised({ ...off, GIT_INDEX_FILE: copy }, what);
       const run = (args: string[]): string => outputOf(args, spawnGit(cwd, args, { env: scoped }));
       stageAll(cwd, scoped);
       for (const path of without) {
@@ -3066,7 +3144,7 @@ export function createGit(
     // A set: an unmerged path is listed once per stage.
     const listed = new Set<string>();
     const args = ["ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", ALL_PATHS];
-    eachRecord(cwd, args, { env }, (entry) => {
+    eachRecord(cwd, args, { env: supervised(env, "the list of the work tree's files") }, (entry) => {
       // A repository nested in the work tree, untracked, is one entry ending in "/"; a submodule is its path. Each of
       // them, checked out, is read as `tree` reads it.
       const slash = entry.at(-1) === SLASH;
@@ -3554,7 +3632,8 @@ export function createGit(
         const temporary = new Map<string, Buffer>();
         if (written.length > 0) {
           const checkout = ["checkout-index", "--temp", "-z", "--stdin"];
-          const at = withSettings(indexed("commit", commit), Object.entries(filters));
+          const settings = withSettings(indexed("commit", commit), Object.entries(filters));
+          const at = supervised(settings, "the read of what the checkout wrote");
           // Each as `<temporary file>\t<path>`.
           eachRecord(work, checkout, { env: at, input: records(written.map(({ path }) => path)) }, (entry) => {
             const tab = entry.indexOf(0x09);
@@ -3914,7 +3993,8 @@ export function createGit(
     const rules: Buffer[] = [];
     const changed = (fd: number): void => readRecords(fd, (path) => void named.add(pathText(path)));
     await run({ args: ["diff-files", "--ignore-submodules=all", "--name-only", "-z"], read: changed }, off);
-    // Under the commit's limit: a turn can put a FIFO where git reads a `.gitignore` for this.
+    // Under the commit's limit, as each git here that reads the turn's `.gitignore` and `.gitattributes`: one can be a FIFO
+    // (CORE-1606).
     const unlisted = (fd: number): void =>
       readRecords(fd, (path) => {
         named.add(pathText(path));
@@ -3955,13 +4035,15 @@ export function createGit(
     const isCommitted = (path: Buffer): boolean => onDiskAt(path)?.isFile() ?? leftOut.has(pathText(path));
     const given = new Map<string, string>();
     const input = records([...named].map(pathBytes));
-    eachAttribute(cwd, ["check-attr", "-z", "--stdin", "filter"], { env, input }, (path, value) => {
+    const cover = (path: Buffer, value: Buffer): void => {
       const name = value.toString("utf8");
       given.set(pathText(path), `${value.toString("latin1")}\0`);
       if (!cleaning.has(name) || !isCommitted(path)) return;
       covered.set(pathText(path), name);
       if (!isUtf8(value)) unnamed.add(pathText(path));
-    });
+    };
+    const filterOf = ["check-attr", "-z", "--stdin", "filter"];
+    await run({ args: filterOf, input, read: (fd) => readAttributes(fd, cover) }, env);
     // git cleans by the `.gitattributes` on disk, one it ignores included, which the commit does not hold (CORE-1604).
     const asked = [...given.keys()];
     const indexed = rules.length > 0 ? null : await attributesIn(input, ["filter"], env, run);
@@ -4111,11 +4193,13 @@ export function createGit(
     // Should git have staged one more that such a filter covers, it is cleaned with it required too.
     const input = records([...rest.keys()].map(pathBytes));
     if (rest.size > 0) {
-      eachAttribute(cwd, ["check-attr", "-z", "--stdin", "filter"], { env, input }, (path, value) => {
+      const more = (path: Buffer, value: Buffer): void => {
         const file = rest.get(pathText(path));
         if (file === undefined || cleaning.get(value.toString("utf8")) !== false) return;
         if (lstatIfPresent(within(cwd, path)) !== undefined) turns.push({ ...file, leftOut: false });
-      });
+      };
+      const filterOf = ["check-attr", "-z", "--stdin", "filter"];
+      await run({ args: filterOf, input, read: (fd) => readAttributes(fd, more) }, env);
     }
     await write([...alone, ...turns]);
     if (turns.length === 0) return { settled: false, own };
@@ -4353,7 +4437,9 @@ export function createGit(
   ): string[] => {
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
     try {
-      const scoped = { ...namesAsFound(path, from(scratch)), GIT_INDEX_FILE: join(scratch, "index") };
+      const what = "the comparison of the checkout with the base";
+      const own = { ...namesAsFound(path, from(scratch), what), GIT_INDEX_FILE: join(scratch, "index") };
+      const scoped = supervised(own, what);
       const reads = copy === undefined ? scoped : withoutFetch({ ...scoped, GIT_OBJECT_DIRECTORY: copy });
       const first = [...WHOLE_CHECKOUT, "read-tree", base];
       outputOf(first, spawnGit(path, first, { env: reads }));
@@ -4670,7 +4756,8 @@ export function createGit(
         "--",
         ...pathspecs,
       ];
-      return split(outputOf(args, spawnGit(cwd, args, { env, bytes: true })))
+      const listing = supervised(env, "the list of the files git ignores");
+      return split(outputOf(args, spawnGit(cwd, args, { env: listing, bytes: true })))
         .filter((path) => path.at(-1) !== 0x2f)
         .map(pathText);
     },
@@ -4758,21 +4845,9 @@ export function createGit(
       }
     },
     cleanPrograms: (cwd) => cleanPrograms(programListing(cwd, env)),
-    unlisted: async (cwd, limitMs = COMMIT_TIMEOUT_MS) => {
-      const signals = holdSignals();
-      try {
-        const what = "the look at the work tree before a turn";
-        const how = {
-          env: formsAsFound(cwd, hooksOff(cwd, env)),
-          deadline: performance.now() + limitMs,
-          limitMs,
-          signals,
-          what,
-        };
-        return new Set(split(await printedBy(cwd, { args: UNLISTED }, how)).map(pathText));
-      } finally {
-        await signals.release();
-      }
+    unlisted: async (cwd, limitMs = filtersLimitMs) => {
+      const reads = supervised(formsAsFound(cwd, hooksOff(cwd, env)), "the look at the work tree before a turn");
+      return new Set(unlistedAt(cwd, reads, limitMs).map(pathText));
     },
     commitAll: holding<Parameters<Git["commitAll"]>>(async (signals, ...given) => {
       const [
@@ -5073,7 +5148,7 @@ export function createGit(
         );
         checkOut(
           path,
-          { ...off, ...NO_FETCH },
+          supervised({ ...off, ...NO_FETCH }, "the checkout of the commit"),
           ...WHOLE_CHECKOUT,
           ...CLONE_LINE_ENDS,
           `--git-dir=${gitDir}`,
@@ -5087,7 +5162,8 @@ export function createGit(
             commit,
             submodule: true,
           });
-          const reads = { ...off, GIT_INDEX_FILE: indexOf(index), GIT_ATTR_NOSYSTEM: "1" };
+          const own = { ...off, GIT_INDEX_FILE: indexOf(index), GIT_ATTR_NOSYSTEM: "1" };
+          const reads = supervised(own, "the checkout of a submodule");
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342). Its line ends are a clone's, as
           // the worktree's are. The index is one file (DRIVER_CONFIG): it goes to the repository below.

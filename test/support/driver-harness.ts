@@ -212,10 +212,10 @@ export function readRunLog(repo: FixtureRepo, id: string): StepRecord[] {
 export function fixturePorts(
   repo: FixtureRepo,
   overrides: Partial<Ports> = {},
-  { writesCoverage = true }: { writesCoverage?: boolean } = {},
+  { writesCoverage = true, filtersLimitMs }: { writesCoverage?: boolean; filtersLimitMs?: number } = {},
 ): Ports & { collected: () => string } {
   const env = repo.env;
-  const git = createGit(env);
+  const git = createGit(env, { ...(filtersLimitMs !== undefined && { filtersLimitMs }) });
   let collected = "";
   const { gate } = createCommandPorts(env);
   return {

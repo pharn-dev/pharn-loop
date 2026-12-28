@@ -2351,17 +2351,34 @@
   the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
   killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
   commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
-  too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or read
-  attributes and configuration start no filter and are outside the limit. The last ones, which make the commit and move the
+  too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or the tree of a commit, read
+  the attributes it holds, or read configuration start no filter and are outside the limit. The last ones, which make the commit and move the
   branch, start no filter either, and are under the limit, since a turn can put a FIFO where git opens a ref or a reflog. They
   wait a second at most for a lock. The gits that look at the run after such a stop have no limit: a FIFO in the place of the
   run's branch itself holds them until you remove it. Nor have the gits of the squash, which a FIFO in the place of a reflog
   holds too. A process a filter leaves in a session of its own that
-  holds git's error output open holds each git for 2 seconds, and is ended after the last. The limit and the signals are the
-  commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
-  tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
-  there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
-  ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
+  holds git's error output open holds each git for 2 seconds, and is ended after the last. The driver runs Git LFS and git-crypt, as recorded, outside the commit too: when it reads the work
+  tree after a step, or after a turn that asks a question, for `resume` and `clean`, in each round's checkout, and when
+  `run` compares its new worktree with the base. Each git there has a limit of 30 minutes of its own, chosen, not measured,
+  and no option changes it. Past it git is killed with what it started, which can leave an `index.lock` in the git directory
+  of the run's worktree, and the run stops `terminal (git-error)`, with the reason on standard error, or `run` or `resume`
+  refuses, and `clean` takes the run for one that cannot be resumed. So a round's checkout that honestly takes longer stops the run, such as one of very many files in Git LFS.
+  Such a git also ends when the driver does, by whatever signal, SIGKILL too, with what it started in its process group: at
+  once, or 5 seconds later when it does not end at SIGTERM. The same holds for a git that waits for a FIFO in the place of a `.gitignore` or a `.gitattributes` in the
+  run's worktree, which a turn, the setup command or a gate command can leave
+  ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A read that fails before the commit of a turn that asks a
+  question counts as a change: the turn is committed, and can wait there once more. Not covered: the checkout `run` makes
+  before the run has a state, which has the limit, but whose git and filter go on when `run` alone gets a signal, and the
+  `git status` of your own checkout before it, which can start a filter or wait for a FIFO too, and has no limit
+  ([CORE-1653](https://linear.app/pharn-dev/issue/CORE-1653)); and a FIFO that a git which reads no file of the work tree waits for,
+  such as one in the place of `packed-refs`, or that the driver itself reads, in the place of an index: that has no limit
+  ([CORE-1668](https://linear.app/pharn-dev/issue/CORE-1668), [CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)).
+  Nor the gits of the check, which read the `.gitattributes` of the work tree too, and which a FIFO that a gate command left
+  there holds when git had no file to read again before. The `git pack-objects` that copies what the check reads, and
+  pharn-guard's, have the check's limit of 10 minutes, past which the run stops, and that `git pack-objects` goes on when the
+  driver alone gets a signal. The driver's own `git diff`, by which it holds a coverage report against a renamed file, has no limit
+  ([CORE-1791](https://linear.app/pharn-dev/issue/CORE-1791)).
+  At the commit, a driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
   them. End them yourself. The index of the run's worktree can then hold part of the turn's changes, an empty file for one
   the turn added, and files marked assume-unchanged, but no file as it is on disk that a filter had to convert, unless the turn staged it so. With
@@ -2611,7 +2628,8 @@
       alone: the same in a container where process 1 is in `run`'s group. Leaves alone too a job of launchd, such as
       Spotlight's, and what a step of another pharn-loop started.
     - keeps the first gits in your process group: in one of their own Ctrl-C would not reach a fetch, and `ssh` could
-      not ask for a passphrase on the terminal.
+      not ask for a passphrase on the terminal. Only those that compare the new worktree with the base, which fetch nothing,
+      have one of their own, and end when `run` does.
     - says that it cannot look, and goes on, where the processes cannot be read: in a sandbox on macOS that hides them
       (known gap above). By reasoning alone, where `lsof` is missing or takes over 10 s, as beside a network mount that
       does not answer, it refuses beside what it finds, since nothing shows whose it is. Once it could read them, a look that
