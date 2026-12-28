@@ -8035,9 +8035,14 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while fixing CORE-1532: the commit of a turn puts back a file that only a filter changed, but never one that
     // git-crypt covers and the commit before holds in plaintext, since a turn that sets git-crypt up has its work undone then.
-    // Whether this turn, an earlier one or the setup command set it up is not told apart.
+    // Whether this turn, an earlier one or the setup command set it up is not told apart. A limit
+    // (https://linear.app/pharn-dev/issue/CORE-1620): a turn whose task is to encrypt that secret leaves the same files, and
+    // to refuse such a base after the setup command would stop honest runs (measurements/checkout-conversions.md, R3 to R10).
+    // `run` refuses the base where git-crypt is set up before. The setup command runs in each round, and the real git-crypt
+    // refuses a second `init`, and an `unlock` after a turn, so with it the setup command has to do it once. The `touch`
+    // has git read the secret again, as an unlock does.
     name: "a turn that does nothing, when the setup command sets up git-crypt over a secret the base holds in plaintext",
-    closedBy: "CORE-1620",
+    closedBy: null,
     base: { ...BASE, ".gitattributes": "secret.txt filter=git-crypt\n", "secret.txt": "hunter two\n" },
     configure: fakeCrypt,
     setup: INITS_CRYPT,

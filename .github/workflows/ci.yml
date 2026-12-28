@@ -97,7 +97,9 @@ jobs:
     # 23 December 2026 it took 22 to 28 minutes on `main` and on the open pull requests, 26 of them on #118, so 30
     # minutes would cut it off next. On 25 and 26 December 2026 it took 40m07s on #130, which adds no test, and
     # 42m47s on #132, so 45 minutes would cut it off next: `test/driver/cheat-set.test.ts` alone takes 27 of them.
-    timeout-minutes: 60
+    # On 27 and 28 December 2026 it took 51 to 58 minutes on the open pull requests (55 on #153, 57 on #151, 58 on
+    # #156), and 60 minutes cut it off on `main` at 1f3a7be (#152, which adds tests) and on #150 with `main` merged in.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

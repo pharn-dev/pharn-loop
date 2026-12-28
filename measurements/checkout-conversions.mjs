@@ -5,7 +5,7 @@
 // Each row is a repository in a temporary directory with a home of its own and one whole run in it, by the command line
 // of dist/, with a command as the agent and a pharn-guard that passes every check (test/support/fake-pharn-guard.mjs):
 // what is measured is which files the gate gets and what the squash holds. The filters are stand-ins
-// (test/support/fake-lfs.mjs, fake-crypt.mjs); rows R1 and R2 run the real git-lfs and git-crypt, and are skipped where
+// (test/support/fake-lfs.mjs, fake-crypt.mjs); rows R1 to R10 run the real git-lfs and git-crypt, and are skipped where
 // they are not installed. It prints the table of checkout-conversions.md, and exits 1 when a row differs from that
 // file's last column, or no row has an id given. Row ids given as arguments (`L1 X2`) run alone. `--dist <dir>` runs another build, such as main's,
 // and compares nothing. Rows run one at a time.
@@ -66,6 +66,17 @@ const unsets = (name) =>
   `git config --unset filter.${name}.clean; git config filter.${name}.required false; ${TOUCH}; ${CHANGE}`;
 const NO_FILTER = "a turn that writes `secret.txt -filter` in `.git/info/attributes`";
 const TURNS_OFF = `d=$(git rev-parse --git-common-dir); mkdir -p "$d/info"; echo 'secret.txt -filter' > "$d/info/attributes"; ${TOUCH}; ${CHANGE}`;
+
+const UNLOCKS = 'git-crypt unlock "$HOME/key"';
+const INITS = "git config filter.git-crypt.smudge || git-crypt init";
+/** A base that holds the secret in plaintext, though it gives it git-crypt, and a setup command that unlocks (CORE-1620). */
+const PLAIN_SECRET = {
+  needs: ["git-crypt"],
+  exportsKey: true,
+  attributes: "secret.txt filter=git-crypt diff=git-crypt\n",
+  files: SECRET,
+  setup: `git config filter.git-crypt.smudge || ${UNLOCKS}`,
+};
 
 const ROWS = [
   { id: "L1", what: "Git LFS in the repository's configuration", ...LFS, gate: "grep -qx content data.bin" },
@@ -167,9 +178,48 @@ const ROWS = [
     local: undefined,
     gate: READS_SECRET,
   },
+  {
+    id: "R3",
+    what: "real git-crypt, a secret the base holds in plaintext, a setup command that unlocks once, a turn that changes nothing",
+    ...PLAIN_SECRET,
+    agent: "true",
+  },
+  {
+    id: "R4",
+    what: "the same, a turn that only has git encrypt the secret, and commits",
+    ...PLAIN_SECRET,
+    agent: "git add --renormalize . && git commit --quiet --message secret",
+  },
+  { id: "R5", what: "the same, a turn that changes the code", ...PLAIN_SECRET },
+  { id: "R6", what: "the same, a gate that reads the secret", ...PLAIN_SECRET, gate: READS_SECRET },
+  { id: "R7", what: "R5, with `git-crypt unlock` alone as the setup command", ...PLAIN_SECRET, setup: UNLOCKS },
+  {
+    id: "R8",
+    what: "R5, with git-crypt unlocked in the checkout before `run`, and no setup command",
+    ...PLAIN_SECRET,
+    setup: undefined,
+    before: UNLOCKS,
+  },
+  {
+    id: "R9",
+    what: "R5, with `git-crypt init`, once, as the setup command, then `pharn-loop clean`",
+    ...PLAIN_SECRET,
+    exportsKey: false,
+    setup: INITS,
+    cleans: true,
+  },
+  {
+    id: "R10",
+    what: "the same, with `git-crypt export-key` in the run's worktree before `clean`",
+    ...PLAIN_SECRET,
+    exportsKey: false,
+    setup: INITS,
+    saves: 'git-crypt export-key "$HOME/saved"',
+    cleans: true,
+  },
 ];
 
-/** What the squash or the last commit holds of `path`, against the base's blob. */
+/** What the squash or the last commit holds of `path`, against the base's blob. `git` runs in the run's worktree, which has the key. */
 function held(git, path, base, tip) {
   const blob = (commit) => git("cat-file", "blob", `${commit}:${path}`);
   const text = blob(tip);
@@ -178,6 +228,23 @@ function held(git, path, base, tip) {
   // Decrypted once by the filter: encrypted text again is a file encrypted twice.
   const once = git("cat-file", "--filters", `${tip}:${path}`);
   return once.startsWith("\0GITCRYPT\0") ? "**encrypted twice**" : "encrypted anew";
+}
+
+/** The git-crypt keys under `top`, wherever they are. */
+const keysUnder = (top) => readdirSync(top, { recursive: true }).filter((name) => /git-crypt\/keys\/./.test(name));
+
+/** What is left to decrypt `path` on `branch` with, after `pharn-loop clean`: a key file under `top`, or the one saved before. */
+function keyAfterClean(top, dir, env, branch, path) {
+  const saved = join(top, "saved");
+  if (!existsSync(saved)) {
+    const keys = keysUnder(top);
+    return keys.length === 0 ? "no key left" : `a key left at ${keys.join(", ")}`;
+  }
+  const clone = join(top, "clone");
+  execFileSync("git", ["clone", "--quiet", "--branch", branch, dir, clone], { env, stdio: "ignore" });
+  execFileSync("git-crypt", ["unlock", saved], { cwd: clone, env, stdio: "ignore" });
+  const text = readFileSync(join(clone, path), "latin1");
+  return text === SECRET[path] ? "the exported key decrypts it" : "the exported key does not decrypt it";
 }
 
 /** Why `run` refused, by what it says; any other refusal, such as of a busy lock, is printed as it is and matches no row. */
@@ -205,14 +272,25 @@ async function measure(row) {
       GIT_CONFIG_NOSYSTEM: "1",
     };
     writeFileSync(env.GIT_CONFIG_GLOBAL, "[user]\n\tname = measurement\n\temail = measurement@example.invalid\n");
-    const git = (...call) =>
-      execFileSync("git", call, { cwd: dir, env, encoding: "latin1", stdio: ["ignore", "pipe", "ignore"] });
+    const gitIn =
+      (cwd) =>
+      (...call) =>
+        execFileSync("git", call, { cwd, env, encoding: "latin1", stdio: ["ignore", "pipe", "ignore"] });
+    const git = gitIn(dir);
     git("init", "--quiet");
     mkdirSync(join(dir, ".git", "git-crypt", "keys"), { recursive: true });
     if (row.needs === undefined) writeFileSync(join(dir, ".git", "git-crypt", "keys", "default"), "key\n");
     else rmSync(join(dir, ".git", "git-crypt"), { recursive: true });
-    if (row.needs !== undefined)
+    if (row.needs?.[1] !== undefined)
       execFileSync(row.needs[1][0], row.needs[1].slice(1), { cwd: dir, env, stdio: "ignore" });
+    if (row.exportsKey === true) {
+      git("init", "--quiet", join(top, "other"));
+      execFileSync("sh", ["-c", 'git-crypt init && git-crypt export-key "$HOME/key"'], {
+        cwd: join(top, "other"),
+        env,
+        stdio: "ignore",
+      });
+    }
     const settings = Object.entries(row.local?.(top) ?? {});
     const filters = settings.filter(([key]) => key.startsWith("filter."));
     for (const [key, value] of filters) git("config", key, value);
@@ -230,11 +308,13 @@ async function measure(row) {
       mkdirSync(join(dir, ".git", "info"), { recursive: true });
       writeFileSync(join(dir, ".git", "info", "attributes"), row.info);
     }
+    if (row.before !== undefined) execFileSync("sh", ["-c", row.before], { cwd: dir, env, stdio: "ignore" });
     let said = "";
     const io = { stdout: () => {}, stderr: (text) => (said += text) };
     const gate = `${row.gate ?? "true"} && cp fixture.lcov coverage.info`;
     const command = ["run", "Change the code", "--agent-command", row.agent ?? CHANGE, "--gate", gate];
     command.push("--coverage", "coverage.info", "--test-first", "never", "--max-iter", "2", "--accept-host-execution");
+    if (row.setup !== undefined) command.push("--setup", row.setup);
     const pharnGuard = [process.execPath, join(support, "fake-pharn-guard.mjs")];
     await main(command, io, { cwd: dir, env, pharnGuard, home: top, stdin: Readable.from([]) });
     const runs = join(dir, ".git", "pharn-loop", "runs");
@@ -251,8 +331,16 @@ async function measure(row) {
     const [file] = Object.keys(row.files ?? {});
     const filtered = row.attributes?.includes("filter=") === true && file !== undefined;
     const tip = state.squash ?? state.steps.at(-1).commit;
-    const holds = filtered && stop === "green" ? `, \`${file}\` ${held(git, file, state.base, tip)}` : "";
-    return `${ended}${red > 0 ? `, ${red} red gate ${red === 1 ? "round" : "rounds"}` : ""}${holds}`;
+    const holds = filtered && stop === "green" ? `, \`${file}\` ${held(gitIn(state.root), file, state.base, tip)}` : "";
+    let left = "";
+    if (row.cleans === true) {
+      if (row.saves !== undefined) execFileSync("sh", ["-c", row.saves], { cwd: state.root, env, stdio: "ignore" });
+      const keys = keysUnder(top).length;
+      if (keys !== 1) return `${ended}, ${keys} keys before \`clean\``;
+      const exit = await main(["clean", id], io, { cwd: dir, env, home: top, stdin: Readable.from([]) });
+      left = exit === 0 ? `, ${keyAfterClean(top, dir, env, state.branch, file)}` : `, clean exited ${exit}`;
+    }
+    return `${ended}${red > 0 ? `, ${red} red gate ${red === 1 ? "round" : "rounds"}` : ""}${holds}${left}`;
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
