@@ -1407,9 +1407,21 @@ export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.Pro
  */
 const COPY = existsSync("/bin/cat") ? "/bin/cat" : "";
 
-/** The listing of the `.lfsconfig` that `commit` holds, in the scope git-lfs gives it: empty when it holds none git reads. */
+/**
+ * The listing of the `.lfsconfig` that `commit` holds, in the scope git-lfs gives it: empty when it holds none git reads. A
+ * file it includes is not read, which git does for a blob unless told otherwise: no commit holds that one (CORE-1602).
+ */
 function committedLfsConfig(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[], commit: string): string {
-  const args = [...gitArgs, "config", "--null", "--show-scope", "--blob", `${commit}:.lfsconfig`, "--list"];
+  const args = [
+    ...gitArgs,
+    "config",
+    "--null",
+    "--show-scope",
+    "--no-includes",
+    "--blob",
+    `${commit}:.lfsconfig`,
+    "--list",
+  ];
   const listed = spawnGit(cwd, args, { env: { ...env, ...NO_FETCH } });
   return listed.status === 0 ? listed.stdout : "";
 }
@@ -1446,7 +1458,8 @@ function filtersOff(
   ]);
   // No git-lfs runs where the record has none: filterSettings turns off the one a turn sets.
   if (!Object.keys(run).some((key) => filterKey(key)?.name === LFS_NAME)) return off;
-  const text = lfsConfig(listing, commit === undefined ? "" : committedLfsConfig(cwd, env, gitArgs, commit));
+  const committed = commit === undefined ? "" : committedLfsConfig(cwd, env, gitArgs, commit);
+  const text = lfsConfig(listing, committed, submodule);
   const file = join(mkdtempSync(join(scratch, "lfs-")), "config");
   writeFileSync(file, text);
   const asLfs = { ...off, GIT_CONFIG: file };
@@ -2081,6 +2094,20 @@ function holdsContent(path: Buffer, content: LfsPointer): boolean {
   return held !== null && held.size === content.size && held.digest === content.oid;
 }
 
+/** What every pointer git-lfs takes holds, in the first LFS_POINTER_MAX bytes, whatever else its form is. */
+const LFS_OBJECT_NAME = /oid sha256:[0-9A-Za-z]{64}/;
+
+/** True when the regular file at `path` may be a pointer to git-lfs, which takes more than lfsPointer does. */
+function namesLfsObject(path: Buffer): boolean {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const start = Buffer.alloc(LFS_POINTER_MAX);
+    return LFS_OBJECT_NAME.test(start.toString("latin1", 0, readSync(fd, start, 0, LFS_POINTER_MAX, 0)));
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** The paths a message names at most: the rest are counted. */
 const NAMED_AT_MOST = 10;
 
@@ -2099,8 +2126,8 @@ export function notAsCommittedMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
   return (
     `git wrote ${list} otherwise than the commit holds ${them}: a filter, an attribute or a setting in the ` +
-    `repository's git directory or in git's configuration converts ${them}, and a clone of the commit would not. An ` +
-    "attribute the project needs goes in a .gitattributes the commit holds"
+    `repository's git directory or in git's configuration converts ${them}, or takes ${them} out of Git LFS, and a clone ` +
+    "of the commit would not. An attribute the project needs goes in a .gitattributes the commit holds"
   );
 }
 
@@ -2189,6 +2216,31 @@ function checkOut(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): void 
     if (!(error instanceof Error) || !error.message.includes(LFS_OBJECT_MISSING)) throw error;
     throw new Error(`${error.message}\n${NOT_DOWNLOADED}`, { cause: error.cause });
   }
+}
+
+/**
+ * The files of `commit`, each by its path as latin1, that git gives to git-lfs when it writes them at `cwd`, started with
+ * `args` and `env`, whose index is one of this call alone. Asked before that checkout: what it writes, or what git-lfs
+ * removes, can change what git then says of the attributes (CORE-1602). As a checkout does, git takes the `.gitattributes`
+ * from the index, so one that is itself in Git LFS counts as the commit holds it, a pointer. None when a link leads to the
+ * attributes file of the git directory: git follows it, and what it leads to can be there, or gone, once the checkout has
+ * written its first file, so what git says before holds for no file.
+ */
+function inLfsAtCheckout(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[], commit: string): Set<string> {
+  const place = [...args, "rev-parse", "--git-path", "info/attributes"];
+  const file = pathFrom(cwd, outputOf(place, spawnGit(cwd, place, { env })).replace(/\n$/, ""));
+  if ([dirname(file), file].some((at) => lstatIfPresent(at)?.isSymbolicLink() === true)) return new Set();
+  checkOut(cwd, env, ...args, "read-tree", "--no-recurse-submodules", commit);
+  const paths: Buffer[] = [];
+  eachRecord(cwd, [...args, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], { env }, (path) => {
+    paths.push(path);
+  });
+  const given = new Set<string>();
+  const asked = [...args, "check-attr", "--cached", "-z", "--stdin", "filter"];
+  eachAttribute(cwd, asked, { env, input: records(paths) }, (path, filter) => {
+    if (filter.toString("latin1") === LFS_NAME) given.add(path.toString("latin1"));
+  });
+  return given;
 }
 
 /** Why a run cannot start from a base whose files `paths` git would record otherwise once checked out (CORE-1370). */
@@ -3214,6 +3266,7 @@ export function createGit(
       conversions,
       record = false,
       provide = () => {},
+      givenToLfs,
     }: {
       gitDir: string;
       commit: string;
@@ -3224,6 +3277,8 @@ export function createGit(
       record?: boolean;
       /** Puts the blobs it is given in `objects` before they are read there, when that is a copy without them. */
       provide?: (blobs: readonly string[]) => void;
+      /** The files, by path as latin1, that git gave to git-lfs at the checkout just made: with it, another in Git LFS differs. */
+      givenToLfs?: ReadonlySet<string>;
     },
   ): ReadBack => {
     const read = withoutFetch(reads);
@@ -3252,11 +3307,13 @@ export function createGit(
           run(["init", "--quiet", "--bare", "--template=", `--object-format=${idHash(commit.length)}`, dir], {
             env: own,
           });
-          // `git init` sets `ignoreCase` and `symlinks` for the file system it runs on, as for a new clone. A path such
-          // as `git~1` that the commit holds is on disk already, written by the checkout.
+          // `git init` sets `symlinks` for the file system it runs on, as for a new clone. `ignoreCase` is that of `cwd`,
+          // which can be on another volume than the temporary directory. A path such as `git~1` that the commit holds is on
+          // disk already, written by the checkout.
+          const ignoreCase = `ignoreCase = ${!tellsLetterCaseApart(cwd)}`;
           appendFileSync(
             join(dir, "config"),
-            `[core]\n\tattributesFile = ${devNull}\n\tprotectNTFS = false\n\tprotectHFS = false\n`,
+            `[core]\n\tattributesFile = ${devNull}\n\tprotectNTFS = false\n\tprotectHFS = false\n\t${ignoreCase}\n`,
           );
           made = true;
         }
@@ -3277,8 +3334,11 @@ export function createGit(
       };
       // Attributes are read only where a `.gitattributes` of the commit names a filter that counts.
       const attributeFiles: string[] = [];
+      const attributePaths = new Set<string>();
       eachFile((_, id, path) => {
-        if (isAttributesFile(path)) attributeFiles.push(id);
+        if (!isAttributesFile(path)) return;
+        attributeFiles.push(id);
+        attributePaths.add(path.toString("latin1"));
       });
       let namesFilter = false;
       let namesLfs = false;
@@ -3392,6 +3452,17 @@ export function createGit(
       const differ: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       const edited: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       const gone: Buffer[] = [];
+      /**
+       * True when a directory `path` is in has a `.gitattributes` on disk that the commit holds under another name only,
+       * which the file system takes for that one: a checkout reads it there once it has written it, and says nothing of it.
+       */
+      const readsOtherName = (path: Buffer): boolean => {
+        for (let end = path.lastIndexOf(SLASH); ; end = path.lastIndexOf(SLASH, end - 1)) {
+          const file = Buffer.concat([path.subarray(0, end + 1), GITATTRIBUTES]);
+          if (!attributePaths.has(names(file)) && lstatIfPresent(within(cwd, file))?.isFile() === true) return true;
+          if (end <= 0) return false;
+        }
+      };
       eachFile((mode, id, path) => {
         const at = within(cwd, path);
         const stat = lstatIfPresent(at);
@@ -3403,9 +3474,10 @@ export function createGit(
         }
         const lfs = inLfs.get(names(path));
         let onDisk: string | null;
-        if (lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size) {
-          // The content the pointer names, or, when the blob has that size too, the blob.
-          onDisk = holdsContent(at, lfs.pointer) ? id : lfs.size === stat.size ? blobIdOnDisk(at, mode, id.length) : "";
+        const isContent =
+          lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size && holdsContent(at, lfs.pointer);
+        if (isContent) {
+          onDisk = id;
         } else if (lfs !== undefined && stat.isFile() && stat.size !== lfs.size) {
           // Neither the content the pointer names nor the blob: no checkout writes it.
           onDisk = "";
@@ -3424,7 +3496,17 @@ export function createGit(
           edited.push({ path, mode, id, onDisk });
           return;
         }
-        if (onDisk === id) return;
+        if (onDisk === id) {
+          // The blob of a file the commit keeps in Git LFS. git writes it itself where an attribute no commit holds takes
+          // the file out of Git LFS, or where one the commit holds does so on this file system alone. Also a blob that
+          // lfsPointer does not take: git-lfs takes more for a pointer, such as one with no line feed at its end. One that
+          // is no pointer to it either is what a clone holds too.
+          const inGitLfs = givenToLfs !== undefined && !isContent && filterOf.get(names(path)) === LFS_NAME;
+          if (inGitLfs && namesLfsObject(at)) {
+            if (!givenToLfs.has(names(path)) || readsOtherName(path)) differ.push({ path, mode, id, onDisk: "" });
+          }
+          return;
+        }
         const was = ownValue(conversions.files, pathText(path));
         const asBefore =
           was !== undefined && was.blob === id && was.filter === filterOf.get(names(path)) && stat.size === was.size;
@@ -3581,13 +3663,22 @@ export function createGit(
    * `repository`, holds otherwise than `treeish` does (readBack). Only the `.gitattributes` of `treeish` say which are in
    * Git LFS: those of an earlier commit count for the superproject because pharn-guard judges its change, and it reads
    * nothing inside a submodule. No converted file or key is recorded for a submodule, so none but Git LFS explains one.
+   * With `givenToLfs`, the files that the git that just checked `treeish` out there gave to git-lfs (inLfsAtCheckout), the
+   * pointer of any other file in Git LFS of `treeish` counts too: `info/attributes` of `repository`, which a turn can
+   * write, takes one out, and its pointer would be there for the gate alone (CORE-1602).
    */
-  const submoduleReadBack = (dir: string, repository: string, treeish: string, objects?: string): Otherwise => {
+  const submoduleReadBack = (
+    dir: string,
+    repository: string,
+    treeish: string,
+    objects?: string,
+    givenToLfs?: ReadonlySet<string>,
+  ): Otherwise => {
     const found = objects ?? objectsOf(dir);
     const reads = { ...withoutFetch(worktreeEnv(env)), GIT_OBJECT_DIRECTORY: found };
     const provide = (ids: readonly string[]): void => hold(dir, objects, { ids });
     const request = { gitDir: repository, commit: treeish, before: treeish, reads, objects: found, provide };
-    return readBack(dir, { ...request, conversions: NO_CONVERSIONS });
+    return readBack(dir, { ...request, conversions: NO_CONVERSIONS, ...(givenToLfs && { givenToLfs }) });
   };
   /**
    * The paths the index of the submodule checked out at `dir` and `treeish`, its commit's tree, do not both hold: one git
@@ -4964,6 +5055,7 @@ export function createGit(
       // Each moved submodule's index is one of its own: its `.git` can name any repository, a person's included.
       const indexes = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
       const indexOf = (at: number): string => join(indexes, String(at));
+      const givenToLfs: ReadonlySet<string>[] = [];
       try {
         // No filter but those recorded runs at the checkout (CORE-1345): an agent turn can set one, or change what one of
         // the user's runs (CORE-1393), and the gate would run what it writes. Nor is anything fetched (CORE-1344): a promisor remote, its
@@ -5000,8 +5092,22 @@ export function createGit(
           // such as a file an `include.path` there names, can turn one on (CORE-1342). Its line ends are a clone's, as
           // the worktree's are. The index is one file (DRIVER_CONFIG): it goes to the repository below.
           const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
-          // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none.
-          const clone = [...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, "-c", `core.attributesFile=${devNull}`];
+          // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none. Nor does
+          // the submodule's own configuration say which attributes hold, by the tree `attr.tree` names, which
+          // inLfsAtCheckout does not see, or by letter case (CORE-1602).
+          const clone = [
+            ...WHOLE_CHECKOUT,
+            ...CLONE_LINE_ENDS,
+            "-c",
+            `core.attributesFile=${devNull}`,
+            "-c",
+            "attr.tree=",
+            "-c",
+            `core.ignoreCase=${!tellsLetterCaseApart(dir)}`,
+          ];
+          givenToLfs.push(
+            inLfsAtCheckout(dir, { ...reads, GIT_INDEX_FILE: `${indexOf(index)}.asked` }, [...clone, ...place], commit),
+          );
           // And no file of a submodule inside it: `submodule.recurse` in its configuration would have git check those out,
           // from repositories of their own that no copy holds and with the filters these set. git clears for them every
           // variable that says otherwise here.
@@ -5027,8 +5133,9 @@ export function createGit(
         const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
         const { converted, folded, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
         // An attribute in a submodule's own git directory converts its files at the checkout above too (CORE-1368).
-        for (const { path: at, commit, repository } of moved) {
-          const files = submoduleReadBack(startablePath(join(path, at)), repository, commit, objects);
+        for (const [index, { path: at, commit, repository }] of moved.entries()) {
+          const dir = startablePath(join(path, at));
+          const files = submoduleReadBack(dir, repository, commit, objects, givenToLfs[index]);
           converted.push(...files.converted.map((file) => `${at}/${file}`));
           for (const [file, [own, other]] of files.folded)
             folded.set(`${at}/${file}`, [`${at}/${own}`, `${at}/${other}`]);

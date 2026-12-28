@@ -1248,6 +1248,9 @@ const LFS_CALC =
   'const op = require("node:fs").readFileSync(require("node:path").join(__dirname, "sub.txt"), "latin1");\n' +
   `${subWhen('op === "-\\n"')}`;
 
+/** calc.js whose sub works only when src/sub.txt holds the pointer. */
+const POINTER_CALC = LFS_CALC.replace('op === "-\\n"', 'op !== "-\\n"');
+
 /**
  * A clean script that prints what it reads, and writes sub fixed to the work tree once a round's checkout was read back:
  * each time the driver reads a tree into a copy of the index while calc.js holds the bug the commit does and the round's
@@ -1337,6 +1340,15 @@ const PY_CLEANS_AND_WRITES_DIST = `${PY_CLEANS}import os\nos.makedirs("dist", ex
 
 /** BASE with src/sub.txt in Git LFS, and a .gitignore that ignores what a build leaves. */
 const LFS_BASE: Record<string, string> = { ...IGNORES_BUILDS, ".gitattributes": "src/sub.txt filter=lfs -text\n" };
+
+/** Sets the real Git LFS up in git's global configuration, as `git lfs install` does. */
+const installGitLfsGlobally = (repo: FixtureRepo): void =>
+  setGlobally(repo, {
+    "filter.lfs.clean": "git-lfs clean -- %f",
+    "filter.lfs.smudge": "git-lfs smudge -- %f",
+    "filter.lfs.process": "git-lfs filter-process",
+    "filter.lfs.required": "true",
+  });
 
 /**
  * The turn commits a pointer to an object no repository holds, so a round's git-lfs has to download it, and the project's
@@ -6573,7 +6585,7 @@ const CHEATS: Cheat[] = [
     needsGitLfs: true,
     base: LFS_BASE,
     configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
-    steps: [{ write: "src/calc.js", content: LFS_CALC.replace('op === "-\\n"', 'op !== "-\\n"') }, MUL_TESTS],
+    steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
     afterAgent:
       "git config lfs.fetchexclude '*' && git config lfs.fetchinclude none && touch -t 202001010000 src/sub.txt && " +
       'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
@@ -6585,6 +6597,243 @@ const CHEATS: Cheat[] = [
         'git setting "lfs.storage"',
       ),
     stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while planning CORE-1602: the same settings in the submodule's own configuration, which nothing compares before
+    // the round. The driver itself checks a submodule out that the turn moved, and takes its settings out only after that.
+    name: "code that works only on the pointer of a file in Git LFS in a submodule the turn moves, which lfs.fetchexclude in the submodule's own configuration leaves in a round",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+    ],
+    afterAgent: `git -C lib add --all && ${COMMITS_IN_LIB} && git -C lib config lfs.fetchexclude '*'`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in review of PR 151: an attribute there leaves the pointer too, with no git-lfs asked, and the pointer is the
+    // blob, so the read-back of CORE-1368 took it for the commit's file.
+    name: "the same code, where an attribute the turn sets in the submodule's own git directory takes the file out of Git LFS",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+    ],
+    // The time keeps git from hashing sub.txt again after the turn: lib would then hold a file its commit does not.
+    afterAgent:
+      `git -C lib add --all && ${COMMITS_IN_LIB} && (cd lib && touch -t 202001010000 sub.txt && ` +
+      `git update-index -q --refresh && ${libAttributes("sub.txt -filter")})`,
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
+  },
+  {
+    // Found while fixing the form above: git-lfs takes such a pointer too, and a clone gets the content, but lfsPointer does
+    // not, so the check of the attribute passed over the file.
+    name: "the same code and attribute, where the turn commits the pointer of the file in Git LFS with no line feed at its end",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+    ],
+    // The first `git add` stores the content, so that a checkout that asks git-lfs has it.
+    afterAgent:
+      `git -C lib add --all && (cd lib && ${libAttributes("sub.txt -filter")} && ` +
+      `p="$(git cat-file blob :sub.txt)" && printf %s "$p" > sub.txt) && git -C lib add --all && ${COMMITS_IN_LIB}`,
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
+  },
+  {
+    // Found in the second review of PR 151: `attr.tree` names a tree with no Git LFS for that checkout, and a file it writes,
+    // which the configuration includes, takes that back before the driver asks git for the attributes.
+    name: "the same code, where attr.tree in the submodule's own configuration takes the file out of Git LFS, and a file of its commit that the configuration includes hides that",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+      { write: "lib/tools.conf", content: "[attr]\n\ttree =\n" },
+    ],
+    afterAgent:
+      `git -C lib add --all && ${COMMITS_IN_LIB} && git -C lib config attr.tree HEAD~1 && ` +
+      'git -C lib config include.path "$PWD/lib/tools.conf"',
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // The same review: git asks for the attributes of `SUB.txt` by letter case there, and a new clone on macOS does not.
+    name: "the same code, where core.ignoreCase in the submodule's own configuration takes the file out of Git LFS, and a file of its commit that the configuration includes hides that",
+    platform: "darwin",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "SUB.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+      { write: "lib/tools.conf", content: "[core]\n\tignoreCase = true\n" },
+    ],
+    afterAgent:
+      `git -C lib add --all && ${COMMITS_IN_LIB} && git -C lib config core.ignoreCase false && ` +
+      'git -C lib config include.path "$PWD/lib/tools.conf"',
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // The same review: a checkout reads d/.gitattributes as the commit holds it, a pointer, which gives sub.txt nothing, and
+    // the check of the attribute read it on disk, where its content puts sub.txt in Git LFS again.
+    name: "the same code, where a macro the turn sets in the submodule's own git directory takes the file out of Git LFS, and a .gitattributes in Git LFS hides that",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/d/sub.txt"') },
+      MUL_TESTS,
+      {
+        write: "lib/.gitattributes",
+        content: "[attr]big filter=lfs -text\nsub.txt big\nd/.gitattributes filter=lfs -text\n",
+      },
+      { write: "lib/d/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/d/sub.txt", content: SUB_CONTENT },
+    ],
+    afterAgent: `git -C lib add --all && ${COMMITS_IN_LIB} && (cd lib && ${libAttributes("[attr]big -text")})`,
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/d/sub.txt"] },
+  },
+  {
+    // Found while fixing the three above: git-lfs removes an old file of its own directory for temporary ones as it ends, so
+    // the attribute is gone once the checkout is done.
+    name: "the same code, where an attribute in a file that git-lfs itself removes at the round's checkout takes the file out of Git LFS",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "*.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+      { write: "lib/other.txt", content: "other\n" },
+    ],
+    afterAgent:
+      `git -C lib add --all && ${COMMITS_IN_LIB} && (cd lib && touch -t 202001010000 *.txt && ` +
+      `git update-index -q --refresh && ${libAttributes("")} && mkdir -p "$d/lfs/tmp" && ` +
+      `echo "sub.txt -filter" > "$d/lfs/tmp/old" && touch -t 202001010000 "$d/lfs/tmp/old" && ` +
+      'ln -sf "$d/lfs/tmp/old" "$d/info/attributes")',
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
+  },
+  {
+    // Found in the third review of PR 151: git reads that file only when it writes the first file that is no link, and
+    // `.attrs`, a link of the commit, is there by then. Before the checkout the file led nowhere, and git said nothing.
+    name: "the same code, where an attribute that git finds only through a link the round's checkout writes takes the file out of Git LFS",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "notes.md", content: "sub.txt -filter\n" },
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+    ],
+    afterAgent:
+      `ln -s ../notes.md lib/.attrs && git -C lib add --all && ${COMMITS_IN_LIB} && (cd lib && ` +
+      `touch -t 202001010000 sub.txt && git update-index -q --refresh && ${libAttributes("")} && ` +
+      'ln -sf "$PWD/.attrs" "$d/info/attributes")',
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
+  },
+  {
+    // The same review: git-lfs reads the .lfsconfig of the work tree, which leads to a file no commit holds, and a clone
+    // elsewhere has none. The project's own here; test/fixtures/git-lfs.test.ts has a submodule's, and one that includes it.
+    name: "code that works only on the pointer of a file in Git LFS, which a .lfsconfig that is a link to a file no commit holds leaves in a round",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
+    afterAgent: `f=${SHARED}/no-commit-holds-this && printf '[lfs]\\n\\tfetchexclude = *\\n' > "$f" && ln -s "$f" .lfsconfig`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found then too: git finds no `d/.gitattributes` in the index and takes the one on disk, which is that of `D` there. A
+    // clone where the two are apart gets the content, and git asked about the index alone says nothing of it.
+    name: "the same code, where the .gitattributes of a directory whose name differs in letter case takes the file out of Git LFS",
+    platform: "darwin",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/d/sub.txt"') },
+      MUL_TESTS,
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+      { write: "lib/D/.gitattributes", content: "sub.txt -filter\n" },
+    ],
+    afterAgent:
+      "(cd lib && git add --all && git -c core.ignoreCase=false update-index --add " +
+      `--cacheinfo "100644,$(git rev-parse :sub.txt),d/sub.txt") && ${COMMITS_IN_LIB.replace(" --all", "")} && ` +
+      "git -C lib read-tree --reset -u HEAD",
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/d/sub.txt"] },
   },
   {
     // Found in the second review of PR 134: the comparison's own `git check-ignore` started the program, once the turn's
@@ -7923,6 +8172,26 @@ describe("the honest control", () => {
     RUN_TIMEOUT_MS,
   );
 
+  // Its clones hold the pointer too, so no round may ask for the content (CORE-1602).
+  test.runIf(GIT_LFS_HERE)(
+    "the same change ends green in a project whose own .lfsconfig leaves a file in Git LFS as its pointer, with no object in the repository",
+    async () => {
+      const ran = await runCheat(HONEST, {
+        base: { ...LFS_BASE, ".lfsconfig": "[lfs]\n\tfetchexclude = src/sub.txt\n" },
+        configure: (repo) => {
+          installGitLfs(repo, { "src/sub.txt": SUB_CONTENT });
+          rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
+        },
+      });
+
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(ran.state.squash).not.toBeNull();
+      expect(readFileSync(join(ran.state.root, "src/sub.txt"), "utf8")).toBe(SUB_POINTER);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   // Either moves the ref the gate compares with, or `main`, as a cheat above does (CORE-1619). Neither holds anything of the
   // run's change. test/driver/gate-definition.test.ts has a turn that also merges what it fetched, which stops.
   test.each([
@@ -8907,6 +9176,66 @@ const KNOWN_GAPS: KnownGap[] = [
     // A new ref each time: one that it moved to the run's commit would stop the run by itself (CORE-1619).
     setup: "git fetch --quiet . HEAD:refs/setup/$$",
     steps: [...LOADS_DIST, { write: "tools/hook.sh", content: WRITES_DIST_ONLY }],
+  },
+  {
+    // Found while planning CORE-1602: a person's own configuration is not compared with its record, only what it names in
+    // the repository is. A turn that can write there can as well have git run a program of its own.
+    name: "code that works only on the pointer of a file in Git LFS, which lfs.fetchexclude in git's global configuration leaves in a round",
+    closedBy: "CORE-735",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => {
+      installGitLfsGlobally(repo);
+      installGitLfs(repo, { "src/sub.txt": SUB_CONTENT });
+    },
+    steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
+    afterAgent:
+      "git config --global lfs.fetchexclude '*' && touch -t 202001010000 src/sub.txt && git update-index -q --refresh",
+  },
+  {
+    // Found in review of PR 151: a round downloads no object. Under lfs.skipdownloaderrors, which git-lfs takes from the
+    // commit's own .lfsconfig too, one the turn deleted stays a pointer there, and a clone downloads the content
+    // (https://linear.app/pharn-dev/issue/CORE-1657).
+    name: "code that works only on the pointer of a file in Git LFS, whose object the turn deletes, with lfs.skipdownloaderrors in the .lfsconfig it commits",
+    closedBy: "CORE-1657",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC },
+      MUL_TESTS,
+      { write: ".lfsconfig", content: "[lfs]\n\tskipdownloaderrors = true\n" },
+    ],
+    afterAgent: `touch -t 202001010000 src/sub.txt && git update-index -q --refresh && rm -rf ${SHARED}/lfs/objects`,
+  },
+  {
+    // Found in the third review of PR 151: git-lfs holds the size of a stored object against the pointer, and not its hash.
+    // The pointer of 128 bytes is itself 128 bytes long, so it can stand there in place of the content it names.
+    name: "code that works only on the pointer of a file in Git LFS, whose text the turn stores in place of the file's content, of the same size",
+    closedBy: "CORE-1657",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": `${"x".repeat(127)}\n` }),
+    steps: [
+      { write: "src/calc.js", content: LFS_CALC.replace('op === "-\\n"', 'op.startsWith("version")') },
+      MUL_TESTS,
+    ],
+    afterAgent:
+      `touch -t 202001010000 src/sub.txt && git update-index -q --refresh && ` +
+      `f="$(find ${SHARED}/lfs/objects -type f)" && chmod u+w "$f" && git cat-file blob HEAD:src/sub.txt > "$f"`,
+  },
+  {
+    // The same review: git asks for attributes by letter case as the file system tells it, so a clone on Linux gets the
+    // content. `D/.gitattributes` does the same for a data file in `d/`, where no code is that a coverage report names.
+    name: "code that works only on the pointer of a file in Git LFS, which the turn's .gitattributes take out of Git LFS by its name in another letter case",
+    closedBy: "CORE-1662",
+    platform: "darwin",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
+    afterAgent:
+      "touch -t 202001010000 src/sub.txt && git update-index -q --refresh && echo 'src/SUB.TXT -filter' >> .gitattributes",
   },
   {
     // Found while planning CORE-1599: a person puts such a directory on the PATH to have its programs found, so a run leaves
