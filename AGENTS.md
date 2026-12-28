@@ -96,7 +96,8 @@ and reads `status`.
   Linux), and probes that it can start; `discover.ts` finds the
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
   keys and gate files, the programs git holds in a `node_modules/.bin` and the files that links there lead to among
-  them, a run compares with its base after each step, and builds the port that compares them; `writes.ts` takes the stat of the files
+  them, a run compares with its base after each step, and builds the port that compares them,
+  and the one that adds what the entry's setup command reaches in the submodules it checked out; `writes.ts` takes the stat of the files
   git does not ignore before each gate command and
   names those it wrote and the directories it moved away and back; `git-settings.ts` records the hooks and the git
   settings that no commit holds, says which settings are harmless and why, and what changed since; `refs.ts` records where
