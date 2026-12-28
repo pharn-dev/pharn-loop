@@ -7,7 +7,8 @@ import { followed, placesOf } from "../repository.js";
 import { shown } from "../text.js";
 
 // What the git that the setup and gate commands start reads of the repository and no commit holds: its hooks and its
-// configuration, with the files they name (CORE-1577). They are part of what judges a run, as a test runner's settings are,
+// configuration, with the files they name (CORE-1577), and the files of the commit that `info/exclude` names, which a
+// search or a linter then passes over (CORE-1621). They are part of what judges a run, as a test runner's settings are,
 // and an agent turn or a test can write them. So the run records them once, just before its first agent turn, when the
 // entry's setup and gate commands have run, and holds them against that record after each agent turn, each later setup
 // command and each gate command: a difference stops it `gate-command-changed`, by name, before any command runs with it.
@@ -177,6 +178,29 @@ function wordsOf(value: string, home: string): string[] {
 const endsOf = (value: string): string[] =>
   [...value.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end);
 
+/** A class in a pattern that stands for no `/`: letters, digits and marks, or a range of letters or of digits. */
+const PLAIN_CLASS = /\[(?:a-z|A-Z|0-9|[^\][!^\-/\\])+\]/g;
+
+/**
+ * The patterns of the exclude file `held` that may name a file, for a git that is to list each file that some tool passes
+ * over: more than git itself does, and none fewer that is known. The tools read a pattern otherwise than git. ripgrep and
+ * Biome take `{a,b}` for either, let `[!a]` stand for a `/` too, and leave out every blank at the end, and Prettier does
+ * not tell letter case apart. A line that git cannot say this of counts for every file. A `!` line that git follows and a
+ * tool does not would hide the rest, so none is given.
+ */
+export const namingPatterns = (held: string): string[] => [
+  ...new Set(
+    linesOf(held)
+      .filter((line) => !line.startsWith("!"))
+      .flatMap((line) => [line, latin(text(line).replace(/[\s\u0085]+$/u, ""))])
+      .filter((line) => line !== "")
+      .map((line) => (/[{}[]/.test(line.replace(PLAIN_CLASS, "")) ? "*" : line)),
+  ),
+];
+
+/** The lines of the exclude file `held` that are not empty and no comment. */
+const linesOf = (held: string): string[] => held.split(/\r?\n/).filter((line) => line !== "" && !line.startsWith("#"));
+
 /** How a reading takes what it cannot read, and whose hooks and settings it takes. */
 export interface ReadingOptions {
   /**
@@ -203,6 +227,9 @@ export interface ReadingOptions {
 /** The work tree of a shared reading: nothing can be there, so a relative path in a setting leads nowhere. */
 const NO_WORKTREE = "/dev/null/worktree";
 
+/** The files that `info/exclude` names which a reading names one by one: a pattern can name every file of the commit. */
+const EXCLUDED_NAMED_AT_MOST = 100;
+
 /** What the name of a linked worktree starts with in the record. That one comes or goes stops no run by itself. */
 const WORKTREE = "git worktree ";
 
@@ -211,11 +238,12 @@ const READING_LIMIT_MS = 2 * 60_000;
 
 /**
  * What a git started in the work tree at `cwd` with `env` reads of the repository and no commit holds, each by a name for
- * people: each hook, each setting but the harmless ones, and each file where a turn can write that a setting or a variable
- * names. That is in the repository's git directory and in each of its work trees. Rejects when git cannot say.
+ * people: each hook, each setting but the harmless ones, each file where a turn can write that a setting or a variable
+ * names, and each file of the commit that `info/exclude` names. That is in the repository's git directory and in each of
+ * its work trees. Rejects when git cannot say.
  *
  * What a shared reading gave is kept from one pharn-loop to the next: a change of a name, or of what a hash is of, needs a
- * new KEPT_VERSION (src/left-settings.ts).
+ * new KEPT_VERSION (src/left-settings.ts), once a release keeps it: 0.3.0 does not.
  */
 export async function gitSettings(
   cwd: string,
@@ -338,6 +366,51 @@ async function readSettings(
   const addPlace = (kind: string, path: string, passes: Passes, goes: Goes = null): void => {
     const place = placeOf(path);
     add(kind, named(path), { what: place, shows: `at ${shown(text(place))}`, passes, goes });
+  };
+
+  /** The files of the index that git takes the `patterns` of an exclude file to name, with letter case told apart or not. */
+  const namedBy = async (patterns: string, ignoreCase: boolean): Promise<string[]> => {
+    // The git directory of a shared reading is no work tree, and git wants one there. It reads the index alone.
+    const at = isShared ? ["--work-tree=."] : [];
+    const listing = ["ls-files", "-z", "--cached", "--ignored", "--exclude-from=/dev/stdin"];
+    const names = await git([...at, "-c", `core.ignoreCase=${ignoreCase}`, ...listing], bytes(patterns));
+    return names.toString("latin1").split("\0").filter(Boolean);
+  };
+  /**
+   * Adds the files of the commit that `info/exclude` of the git directory `dir` names. git goes on tracking them and says
+   * nothing, and ripgrep, Biome, Prettier and other tools of a gate pass over them. A pattern that names no such file adds
+   * nothing: tools write their own there, Claude Code among them. In a shared reading the files are those of the main work
+   * tree's index.
+   */
+  const addExcluded = async (dir: string): Promise<void> => {
+    const path = `${dir}/info/exclude`;
+    const { kind, what, shows } = contentOf(path);
+    // The same whether the file is there or not, unless a link is on the way, as to a file that a build writes.
+    addPlace("file", path, null);
+    if (kind === "unreadable") unread("file", path, shows);
+    if (kind !== "file" && kind !== "absent") add("file", named(path), { what, shows });
+    const held = kind === "file" ? readFileSync(bytes(path)).toString("latin1") : "";
+    const patterns = namingPatterns(held);
+    if (patterns.length === 0) return;
+    const hidden = await namedBy(patterns.map((pattern) => `${pattern}\n`).join(""), true);
+    if (hidden.length === 0) return;
+    const surely = new Set(await namedBy(held, false));
+    const where = `named in ${shown(text(named(path)))}, and tools that search or check the project can pass over it`;
+    // One that git itself does not take for named may not be hidden yet: a `!` line can show it, or it is here for a line
+    // that counts for every file. A turn that then hides it changes a line, so all of them count for it.
+    const lines = linesOf(held);
+    const id = createHash("sha256")
+      .update(bytes(lines.join("\n")))
+      .digest("hex");
+    const perhaps = { what: lines, shows: `perhaps ${where} (its lines: sha256 ${id.slice(0, 12)})` };
+    const saysOf = (sure: boolean): { what: unknown; shows: string } => (sure ? { what: "", shows: where } : perhaps);
+    for (const file of hidden.slice(0, EXCLUDED_NAMED_AT_MOST)) {
+      add("exclusion of", file, { ...saysOf(surely.has(file)), passes: "removed" });
+    }
+    const more = hidden.slice(EXCLUDED_NAMED_AT_MOST);
+    if (more.length === 0) return;
+    const { what: counts, shows: says } = saysOf(more.every((file) => surely.has(file)));
+    add("exclusion of", "more files", { what: [more, counts], shows: `${more.length} more, ${says}` });
   };
 
   const files = new Map<string, Passes>();
@@ -495,6 +568,7 @@ async function readSettings(
     }
     await readGitDirectory(common);
     await readFile(`${own}/config.worktree`, null);
+    await addExcluded(common);
     // A person's own configuration counts by what it names where a turn can write, unless it is there itself.
     for (const setting of await settingsOf(git, here)) {
       if (setting.file !== null && inReach(setting.file)) await readFile(setting.file, null);

@@ -264,7 +264,7 @@ All notable changes to pharn-loop are recorded here. The format follows
     `git remote add`, `set-url`, `rename` and `remove`; `git submodule add` and `deinit`; `git sparse-checkout set`;
     `git maintenance register`. So does the same from you or a tool of yours in the checkout while a run goes on, your own
     `git push -u` included. With a hook tool that is installed already, or that the setup command installs, you see
-    nothing. Of 70 ordinary commands 41 stop a run
+    nothing. Of 77 ordinary commands 43 stop a run
     ([measured](./measurements/git-settings-writers.md)); `docs/LIMITS.md` has the list.
   - **A setup command has to write the same hooks and settings each time**: one that puts a time in a hook stops the run.
   - A hook that a build or fix turn writes where git ignores it in the run's worktree, as husky's `.husky/_`, stops nothing:
@@ -277,8 +277,13 @@ All notable changes to pharn-loop are recorded here. The format follows
     its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
     [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
   - Not covered: what a turn of a run beside this one sets while this one is at its entry
-    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), a file of the commit that your own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), and a file named in `.git/info/exclude`
-    ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
+    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), and a file of the commit that your own hook runs
+    ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+- A turn, or a test, can no longer have a search or a linter of the gate pass over a file of the commit by naming it in
+  `.git/info/exclude` ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): `rg`, Biome and others leave out what is named
+  there, though git tracks it. The run stops `needs-person (gate-command-changed)` and names the file. A line that names no
+  file of the commit stops nothing, so an agent or an editor can keep its own files out of `git status` there. `.ignore` and
+  `.rgignore` are gate files now, as `.gitignore` is: a turn that changes one stops the run.
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
   `.gitattributes` it commits or one git ignores ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)):
   pharn-guard 0.17.0 is red for a Markdown or agent instruction file whose text git does not show.

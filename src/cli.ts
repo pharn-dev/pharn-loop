@@ -316,7 +316,8 @@ later command reads it: after each step but the check, the work tree is compared
 commit. An agent turn or a gate command stops it needs-person (gate-command-changed); the setup
 command or an entry command, which run on the starting commit, stop it blocked-at-entry
 (gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too, and so do
-the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). After a
+the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md), and a
+file of the commit that .git/info/exclude names, which a search or a linter then passes over. After a
 run that stopped for one, or was killed, the next run does not start while one is not as that run
 found it, until you undo it or git-settings accept takes it as yours. A branch, tag or
 remote-tracking ref that a step leaves holding part of the run's change stops the run too, since it
@@ -2709,9 +2710,9 @@ function settingLines(state: RunState): string {
     `commands, changed since the run recorded them:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
     (asked
       ? "to go on: undo that before you answer, which is refused otherwise\n"
-      : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is " +
-        "refused while any of that is still there outside this run's worktree, until pharn-loop git-settings accept takes " +
-        `it as yours. ${work}\n`)
+      : "to go on: undo what you do not want, with git config, in .git/info/exclude or by removing the hook, and start a " +
+        "new run. It is refused while any of that is still there outside this run's worktree, until pharn-loop " +
+        `git-settings accept takes it as yours. ${work}\n`)
   );
 }
 

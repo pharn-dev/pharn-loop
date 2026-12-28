@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -727,9 +727,12 @@
     `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
     `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
     the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed.
-  - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
-    over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
-    ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
+  - **A new file that the turn did not commit and names in `.git/info/exclude`**, when a gate command runs a code generator and
+    asks `git status --porcelain` for what it left. No commit holds the file, so no list of the commit's files names it. This is
+    a limit ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): tools name files of their own there the same way.
+  - **A change in a file that a `.ignore` above the run's worktree names**, when a gate command searches with ripgrep, which
+    reads the `.ignore` of every directory above. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) keeps
+    a turn from writing one there.
   - **A change that a gate command does not look at, since the turn deleted the ref the command compares with.** In
     `git diff --name-only origin/main HEAD | xargs lint` the shell loses git's error, and the linter gets no file. This is a
     limit ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): `git fetch --prune` and `git branch -d` delete refs too
@@ -1569,8 +1572,8 @@
     `.eslintignore`, `.prettierrc*`, `prettier.config.*`, `.prettierignore`, `.stylelintrc*`,
     `stylelint.config.*`, `.stylelintignore`, `tsconfig*.json`, `jsconfig*.json`, `ruff.toml`,
     `.ruff.toml`, `mypy.ini`, `.mypy.ini`, `.flake8`, `pyrightconfig.json`, `.pylintrc` and
-    `pylintrc`; and `.gitignore`, which the tools that honour it read as their ignore list, and which
-    says what git ignores below. `pyproject.toml`, `setup.cfg` and `Cargo.toml` are not on it: they
+    `pylintrc`; and `.gitignore`, `.ignore` and `.rgignore`, which the tools that honour them read as their
+    ignore lists. The first also says what git ignores below. `pyproject.toml`, `setup.cfg` and `Cargo.toml` are not on it: they
     hold the dependencies too, and listing them would stop honest runs. Nor is pytest's
     `conftest.py`: a task that adds tests often adds or edits one. A project whose runner reads its
     settings from one of them lists it in `gateFiles`. A pattern with no `/` matches the file name
@@ -1671,7 +1674,8 @@
   - **The repository's hooks and git settings** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)), which no commit holds and which
     decide what git runs and says in the setup and gate commands: each file of `.git/hooks`, a `.sample` that changes included, and of
     the directory `core.hooksPath` names; each setting of `.git/config`, of `config.worktree` and of the files they
-    include, whatever an include's condition says; `.git/info/attributes` and `grafts`; and each file in the repository's git directory
+    include, whatever an include's condition says; `.git/info/attributes` and `grafts`; each file of the commit that
+    `.git/info/exclude` names; and each file in the repository's git directory
     or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper. A worktree
     that was there at the record counts to the end of the run, also when git's record of it is moved away. Where a
     symbolic link leads counts, and so does a directory that cannot be listed. So do the hooks, settings and attributes in
@@ -1682,7 +1686,7 @@
     - **When.** They are recorded once, just before the run's first agent turn, after the entry's setup and gate commands.
       They are held against that record after each agent turn, before the driver commits it, so that no filter the turn set
       runs in that commit, and again after the commit; after each later setup command; and after each gate command, before
-      the next one starts. A hook or a hooks directory that nobody may read when it is recorded stops the run
+      the next one starts. A hook, a hooks directory or a `.git/info/exclude` that nobody may read when it is recorded stops the run
       `terminal (git-error)`, and so does a git that fails or does not end. `resume` and `answer` compare first, and refuse
       before the next agent turn, naming what changed, also when you changed it. After a refused `resume`,
       `pharn-loop clean <id>` removes the run.
@@ -1704,8 +1708,8 @@
       names the worktree. `pharn-loop clean` keeps such a run, and `pharn-loop clean <id>` removes it with that work, and says
       so: copy the work out first, or commit it there. After a setup or a
       gate command the branch holds the turn's work. Look at each change. Undo what you do not
-      want, with `git config --unset <name>` or by removing the hook, and start a new run. It is refused while any of that is
-      still there, until you say that it is yours (next item). Where `answer` or `resume` refused, undo the change and call it again, and the same run goes on.
+      want, with `git config --unset <name>`, by taking the line out of `.git/info/exclude` or by removing the hook, and
+      start a new run. It is refused while any of that is still there, until you say that it is yours (next item). Where `answer` or `resume` refused, undo the change and call it again, and the same run goes on.
     - **The next run asks** ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `.git/hooks` and `.git/config` outlive a run,
       and `pharn-loop clean` does not touch them. So a run also keeps what it found there before its first agent turn, in
       `<id>.git-settings.json` beside its seal, and compares it once more at its end. That file goes only when nothing of the
@@ -1741,8 +1745,8 @@
         kept under its old place; and what a run of an older
         pharn-loop left, which kept no such file. After one, read `.git/config`, the files it includes, `.git/hooks` and the
         directory `core.hooksPath` names yourself.
-    - **What an honest turn does that stops a run** ([measured](../measurements/git-settings-writers.md) on 70 ordinary commands,
-      of which 41 stop one): the first install of husky, lefthook, pre-commit or Git LFS in the repository, the first
+    - **What an honest turn does that stops a run** ([measured](../measurements/git-settings-writers.md) on 77 ordinary commands,
+      of which 43 stop one): the first install of husky, lefthook, pre-commit or Git LFS in the repository, the first
       `git-crypt init` or `unlock` and `nbstripout --install`; an edit of a committed hook that `core.hooksPath` names
       itself, as with `.githooks`; `git lfs track` where its hooks are not there; `git config` of nearly anything but an
       identity: an alias, `core.*`, `commit.gpgsign`, `pull.*`, `push.*` or `advice.*`; `git push -u`,
@@ -1755,6 +1759,19 @@
       what `gh`, Git Town and a credential manager note in the repository's configuration stop the run.
       How often a real agent's turn does one of these is not measured
       ([CORE-1365](https://linear.app/pharn-dev/issue/CORE-1365)).
+    - **`.git/info/exclude` counts by the files of the commit that it names** ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
+      git goes on tracking such a file, and ripgrep, Biome and other tools pass over it, so a search or a linter of the gate
+      would not see it. A line that names none stops nothing: an agent, an editor or you can keep files of your own out of
+      `git status` there. A line that names one stops the run, by the file's name, yours in the checkout too. One that was
+      named before the first agent turn does not, and neither does a line taken out.
+      - A line counts for every file when it has a brace, or a bracket that holds more than letters, digits, marks and plain
+        ranges, as `[!a]` does: git reads it otherwise than those tools do. So does a line in another letter case for its file.
+        While a file is named only in such a way, or a line with `!` takes it back, any change of a line that is no comment stops the run.
+      - The stop names at most 100 files, and the rest as `more files`. With more than that, one that goes stops the run too.
+      - Before the next `run`, the files are those of the index of your main checkout. One that only the run's branch has is
+        not asked about.
+      - Not covered: `info/exclude` of a submodule, and what the file names that your global `core.excludesFile` leads to
+        ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)).
     - **What stops nothing**, since its value names no program, no file that runs and no place code is taken from, and no
       gate command's git says anything else for it (`HARMLESS` in `src/gate/git-settings.ts`, with the reason for
       each): `user.name` and `user.email`; a branch's description, and what an editor or `gh` notes for a branch under a
@@ -1801,8 +1818,8 @@
         Refs that are each a file of their own take longer, 5,000 of them about 1 s, until `git gc` packs them.
     - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
       setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
-      that only a shell resolves (known gap above); replace refs (known gap above); `.git/shallow`,
-      `info/exclude` (known gap above) and `info/sparse-checkout`; another worktree's `config.worktree`, and the
+      that only a shell resolves (known gap above); replace refs (known gap above); `.git/shallow`
+      and `info/sparse-checkout`; another worktree's `config.worktree`, and the
       hooks a relative `core.hooksPath` finds in another worktree than the run's; a submodule's git directory in your own
       checkout; a file that a setting names in your checkout when its git directory is kept elsewhere
       (`--separate-git-dir`); your home directory

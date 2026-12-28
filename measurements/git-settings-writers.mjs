@@ -28,6 +28,10 @@ const HUSKY =
   "chmod 755 .husky/_/$h; done; echo h > .husky/_/h";
 const UPDATE = `${FILES} submodule --quiet update --init`;
 const LFS_ATTRIBUTES = "echo '*.bin filter=lfs diff=lfs merge=lfs -text' > .gitattributes";
+const EXCLUDE = '"$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"';
+/** Adds lines to it, as an agent, an editor or a hand does. */
+const EXCLUDES = (...lines) =>
+  `mkdir -p "$(dirname ${EXCLUDE})" && printf '%s\\n' ${lines.map((line) => `'${line}'`).join(" ")} >> ${EXCLUDE}`;
 /** What a run's setup command, or a person before the run, does. */
 const hooks = (names) => names.map((name) => `git hook ".git/hooks/${name}"`);
 const LFS_HOOKS = hooks(["post-checkout", "post-commit", "post-merge", "pre-push"]);
@@ -130,6 +134,42 @@ const AGENT = [
   { command: "git maintenance register", named: settings("maintenance.auto", "maintenance.strategy") },
   { command: "git update-index --assume-unchanged a.txt" },
   { command: "echo tmp >> $(git rev-parse --git-common-dir)/info/exclude" },
+  {
+    what: "a scratch file of the turn, which it names in `info/exclude`",
+    command: `echo n > notes.md && ${EXCLUDES("/notes.md")}`,
+  },
+  {
+    what: "what Claude Code 2.1 writes in `info/exclude` for its own files",
+    command: EXCLUDES(
+      "# claude-code-runtime",
+      ...[
+        "routines/.state/",
+        "worktrees/",
+        "agent-registry.json",
+        "checkpoints/",
+        "scheduled_tasks.json",
+        "first-run",
+      ].map((name) => `**/.claude/${name}`),
+      "**/.claude/scheduled_tasks.lock",
+      "**/.claude/mailbox/",
+    ),
+  },
+  {
+    what: "a directory of worktrees in the project, which an agent's script names in `info/exclude`",
+    command: EXCLUDES("/.worktrees/"),
+  },
+  { command: "git init -q", what: "`git init` where `info/exclude` is not there", before: `rm -f ${EXCLUDE}` },
+  {
+    what: "a file git tracks, named in `info/exclude`, as some do for a change of their own",
+    command: `echo mine >> a.txt && git update-index --skip-worktree a.txt && ${EXCLUDES("a.txt")}`,
+    named: ['git exclusion of "a.txt"'],
+  },
+  {
+    what: "a list of build outputs in `info/exclude`, in a project that tracks `.env.example`",
+    command: EXCLUDES("node_modules/", "dist/", ".env", ".env.*", "*.log"),
+    before: `echo A= > .env.example && git add .env.example && ${AS} commit -qm env`,
+    named: ['git exclusion of ".env.example"'],
+  },
   { what: "husky's install, the first in the repository", command: HUSKY, named: settings("core.hookspath") },
   { what: "husky's install, which the setup command ran before", command: HUSKY, before: HUSKY },
   { what: "the same, once the turn removed `.husky/_`", command: `rm -r .husky/_ && ${HUSKY}`, before: HUSKY },
@@ -207,6 +247,10 @@ const PERSON = [
     named: settings("remote.origin.gh-resolved"),
   },
   { what: "husky's install, the first in the repository", command: HUSKY, named: settings("core.hookspath") },
+  {
+    what: 'an editor\'s "add to `.git/info/exclude`" for a new file',
+    command: `echo n > todo.txt && ${EXCLUDES("/todo.txt")}`,
+  },
 ];
 
 let failed = false;
