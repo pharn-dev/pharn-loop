@@ -2196,10 +2196,16 @@
   run's worktree, which a turn, the setup command or a gate command can leave
   ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A read that fails before the commit of a turn that asks a
   question counts as a change: the turn is committed, and can wait there once more. Not covered: the checkout `run` makes
-  before the run has a state, which has the limit, but whose git and filter go on when `run` alone gets a signal
+  before the run has a state, which has the limit, but whose git and filter go on when `run` alone gets a signal, and the
+  `git status` of your own checkout before it, which can start a filter or wait for a FIFO too, and has no limit
   ([CORE-1653](https://linear.app/pharn-dev/issue/CORE-1653)); and a FIFO that a git which reads no file of the work tree waits for,
   such as one in the place of `packed-refs`, or that the driver itself reads, in the place of an index: that has no limit
   ([CORE-1668](https://linear.app/pharn-dev/issue/CORE-1668), [CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)).
+  Nor the gits of the check, which read the `.gitattributes` of the work tree too, and which a FIFO that a gate command left
+  there holds when git had no file to read again before. The `git pack-objects` that copies what the check reads, and
+  pharn-guard's, have the check's limit of 10 minutes, past which the run stops, and that `git pack-objects` goes on when the
+  driver alone gets a signal. The driver's own `git diff`, by which it holds a coverage report against a renamed file, has no limit
+  ([CORE-1791](https://linear.app/pharn-dev/issue/CORE-1791)).
   At the commit, a driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
   them. End them yourself. The index of the run's worktree can then hold part of the turn's changes, an empty file for one

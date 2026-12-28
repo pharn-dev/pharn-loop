@@ -1037,7 +1037,7 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
   const [program, ...given] = [...(mark?.prefix ?? []), ...argvOf(cwd, args, call.env)] as [string, ...string[]];
   const result = spawnSync(program, given, {
     cwd,
-    env: { ...call.env, ...NO_OPTIONAL_LOCKS },
+    env: { ...(beside === undefined ? call.env : besideShell(call.env).shell), ...NO_OPTIONAL_LOCKS },
     encoding: call.bytes === true ? "buffer" : "utf8",
     input: call.input,
     stdio: [
@@ -1055,8 +1055,14 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
     // holds it. In the group of the driver, SUPERVISOR would find no group of its own, and signal nothing.
     ...(beside !== undefined && { detached: true }),
   });
-  // What a filter left running there, and at the limit all of it. No process id is there when the shell did not start.
-  if (beside !== undefined && result.pid > 0) endGroupOf(result.pid);
+  if (beside !== undefined) {
+    // What git exited with, which the shell says before it kills its group, itself with it, so that nothing a filter left
+    // there holds git's output. Nothing when it was killed first, at the limit: then the group still has the shell's id.
+    // Without it no git is known to have ended well.
+    const said = String(result.output?.[4] ?? "");
+    Object.assign(result, said === "" ? { status: null } : { status: Number(said), signal: null });
+    if (said === "" && result.pid > 0) endGroupOf(result.pid);
+  }
   if (result.error === undefined) return result;
   if (beside !== undefined && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
     const cause = `${beside.what} was killed at its limit of ${(limit ?? 0) / 1000}s`;
@@ -1093,13 +1099,42 @@ export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
  * read ends when the driver goes, by any signal. The group then gets SIGTERM, so that git removes its lock files, and SIGKILL
  * once git has ended, or 5 seconds later. The program gets the shell's own standard input, which a shell gives to nothing it
  * starts in the background, and not the pipe. What the shell itself says of a killed process is no word of git's.
- * For any POSIX shell: `/bin/sh` is dash on Debian and Ubuntu, and bash 3.2 on macOS.
+ * For any POSIX shell: `/bin/sh` is dash on Debian and Ubuntu, and bash 3.2 on macOS. busybox's `kill` takes the `--` after
+ * `-s TERM` for a process id, and fails: so `-TERM`. The shell waits for what stands beside git, which nothing else does where
+ * process 1 is a container's own program. What a caller exported for its shells is kept from this one (besideShell).
  */
 const SUPERVISOR =
   'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; exec 9<&- 2>/dev/null; ' +
-  '{ trap "" TERM; read -r _ <&4; kill -s TERM -- "-$$"; i=0; ' +
-  'while [ "$i" -lt 50 ] && kill -s 0 -- "$git"; do i=$((i + 1)); sleep 0.1; done; kill -s KILL -- "-$$"; } ' +
-  '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; kill -s KILL -- "$beside"; exit "$code"';
+  '{ trap "" TERM; read -r _ <&4; kill -TERM "-$$"; i=0; ' +
+  'while [ "$i" -lt 50 ] && kill -0 "$git"; do i=$((i + 1)); sleep 0.1; done; kill -KILL "-$$"; } ' +
+  '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; ' +
+  'kill -KILL "$beside"; wait "$beside"; echo "$code" >&4; kill -KILL "-$$"';
+
+/**
+ * What bash, which `/bin/sh` is on macOS, takes from its environment, as a Makefile or a login profile can export it. In
+ * SHELLOPTS, `errexit` would end the shell at the first git to exit with 1, while what stands beside git holds the driver's
+ * pipe up to the limit, and `noexec` would start no git at all. TMOUT would end `read`, and so git, after that many seconds.
+ * A function named `wait` or `kill` would stand in for the shell's own.
+ */
+const SHELL_READS = /^(?:SHELLOPTS$|BASHOPTS$|TMOUT$|BASH_FUNC_)/;
+
+/**
+ * `env` for the shell of SUPERVISOR, without what SHELL_READS names, and what gives those to git, before git's own arguments:
+ * a filter gets them as it does at the commit. But not `monitor`, with which a filter's shell would put what it starts in
+ * other process groups, which end with nothing here.
+ */
+function besideShell(env: NodeJS.ProcessEnv): { shell: NodeJS.ProcessEnv; git: string[] } {
+  const entries = Object.entries(env);
+  const kept = entries.flatMap(([name, value]) => {
+    if (value === undefined || !SHELL_READS.test(name)) return [];
+    const options = value.split(":").filter((option) => option !== "monitor");
+    return [`${name}=${name === "SHELLOPTS" ? options.join(":") : value}`];
+  });
+  return {
+    shell: Object.fromEntries(entries.filter(([name]) => !SHELL_READS.test(name))),
+    git: kept.length === 0 ? [] : ["/usr/bin/env", ...kept],
+  };
+}
 
 /** Kills what is left of the process group that `leader` led. */
 function endGroupOf(leader: number): void {
@@ -1119,7 +1154,9 @@ const marking = (mark: Mark | undefined): MarkedEnv => (mark === undefined ? {} 
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
   const names = cwd !== undefined && tellsLetterCaseApart(cwd) ? NAMES_APART : [];
   const git: [string, ...string[]] = [gitProgram(env), ...DRIVER_CONFIG, ...names, ...args];
-  return (env as MarkedEnv)[SUPERVISED] === undefined ? git : ["/bin/sh", "-c", SUPERVISOR, "sh", ...git];
+  return (env as MarkedEnv)[SUPERVISED] === undefined
+    ? git
+    : ["/bin/sh", "-c", SUPERVISOR, "sh", ...besideShell(env).git, ...git];
 }
 
 const NO_OPTIONAL_LOCKS = { GIT_OPTIONAL_LOCKS: "0" };

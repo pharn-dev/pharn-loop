@@ -43,7 +43,7 @@ and reads `status`.
   repository's `node_modules/.bin` comes last, and the agent one that leads nowhere into the run's worktree,
   reads git facts, makes a run's git writes (worktree, commits, squash, clean), runs each git of a turn's
   commit that may start a filter or reads or moves a ref through `process.ts`, in a process group of its own, starts each other one that may start a recorded filter, or that
-  reads a `.gitignore` or a `.gitattributes` of the work tree, beside a shell that ends it at a limit or with the driver, and holds the oldest
+  reads a `.gitignore` or a `.gitattributes` of the run's work tree, under a limit and beside a shell that ends it with the driver, and holds the oldest
   git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree
   and asks whether the file system there tells letter case apart, `letter-case.ts` says how two paths compare where it does not,
   `work-tree-files.ts` empties it before a gate round, once `git.ts` has checked that it is the

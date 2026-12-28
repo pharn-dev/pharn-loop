@@ -4,6 +4,7 @@
 // FIFO (plantFifo): a git with no limit fails its test and holds nobody.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import { createGit } from "../../src/git.js";
@@ -23,8 +24,8 @@ function encrypted() {
   installFakeCrypt(repo, { "secret.txt": "secret\n" });
   const path = join(repo.stateHome, "worktrees/20261214T093012123Z-ab12cd");
   const base = repo.git("rev-parse", "HEAD").trim();
-  const start = () =>
-    createGit(repo.env, { fetches: true, filtersLimitMs: LIMIT_MS }).addWorktree(repo.dir, path, BRANCH, base);
+  const start = (limits: { filtersLimitMs?: number } = {}) =>
+    createGit(repo.env, { fetches: true, ...limits }).addWorktree(repo.dir, path, BRANCH, base);
   const pids = join(repo.stateHome, "pids");
   /**
    * From now on each git-crypt for which `when`, a shell test, holds writes its id and that of a process it starts to `pids`,
@@ -77,6 +78,18 @@ describe("a filter the run recorded that does not end is ended at the limit, wit
     await allGone(run.pids);
   });
 
+  // bash, which `/bin/sh` is on macOS, reads its options there: with job control git would lead another group.
+  test("also where an exported SHELLOPTS turns job control on", async () => {
+    const run = started();
+    writeFileSync(join(run.path, "secret.txt"), "changed\n");
+    run.hangs();
+    const git = createGit({ ...run.repo.env, SHELLOPTS: "monitor" }, { filtersLimitMs: LIMIT_MS });
+    expect(() => git.tree(run.path, run.conversions)).toThrow(
+      "the read of the work tree was killed at its limit of 1.5s",
+    );
+    await allGone(run.pids);
+  });
+
   test("where the driver writes again what the checkout wrote of a file the run changed", async () => {
     const run = started();
     writeFileSync(join(run.path, "secret.txt"), "changed\n");
@@ -89,7 +102,9 @@ describe("a filter the run recorded that does not end is ended at the limit, wit
   test("in the comparison of a new worktree with the base, which then goes with its branch", async () => {
     const run = encrypted();
     run.hangs('[ "$1" = clean ]');
-    expect(run.start).toThrow("the comparison of the checkout with the base was killed at its limit of 1.5s");
+    expect(() => run.start({ filtersLimitMs: LIMIT_MS })).toThrow(
+      "the comparison of the checkout with the base was killed at its limit of 1.5s",
+    );
     await allGone(run.pids);
     expect(existsSync(run.path)).toBe(false);
     expect(run.repo.git("branch", "--list", BRANCH)).toBe("");
@@ -144,17 +159,24 @@ describe("a FIFO in the place of a file that git reads its rules from holds no r
     expect(() => reads(run)).toThrow(`${what} was killed at its limit of 1.5s, in git `);
   });
 
-  test("a .gitignore, in the commit of a turn, whose own limit it is", async () => {
-    const { git, path, conversions } = started();
-    writeFileSync(join(path, "a.txt"), "a\n");
-    plantFifo(join(path, ".gitignore"));
-    const from = performance.now();
-    await expect(git.commitAll(path, "turn", conversions, undefined, LIMIT_MS)).rejects.toThrow(
-      "the commit was killed at its limit of 1.5s",
-    );
-    // Not once the FIFO had let git go.
-    expect(performance.now() - from).toBeLessThan(9_000);
-  });
+  test.each([".gitignore", "sub/.gitattributes"])(
+    "a %s, in the commit of a turn, whose own limit it is",
+    async (name) => {
+      const { repo, git, path, conversions } = started();
+      mkdirSync(join(path, "sub"));
+      writeFileSync(join(path, "sub/a.txt"), "a\n");
+      // Past the second of the checkout git takes its files by their stats, and none but the one read of the attributes waits.
+      await sleep(1_100);
+      repo.git("-C", path, "update-index", "-q", "--really-refresh");
+      plantFifo(join(path, name));
+      const from = performance.now();
+      await expect(git.commitAll(path, "turn", conversions, undefined, LIMIT_MS)).rejects.toThrow(
+        "the commit was killed at its limit of 1.5s",
+      );
+      // Not once the FIFO had let git go.
+      expect(performance.now() - from).toBeLessThan(9_000);
+    },
+  );
 });
 
 describe("such a git that ends", () => {
@@ -168,12 +190,23 @@ describe("such a git that ends", () => {
     );
   };
 
-  test("gives what it gave, and one that fails what git said", () => {
+  // bash, which `/bin/sh` is on macOS, takes these from its environment: `errexit` as a Makefile sets it, TMOUT as a login
+  // profile does, and a function in place of its own command. In a filter that takes longer than that TMOUT.
+  test.each<[string, NodeJS.ProcessEnv]>([
+    ["", {}],
+    [", where SHELLOPTS=errexit is exported too", { SHELLOPTS: "errexit" }],
+    [", where TMOUT=1 is exported too", { TMOUT: "1" }],
+    [
+      ", where a function named wait is exported too",
+      { "BASH_FUNC_wait%%": "() { :; }", "BASH_FUNC_wait()": "() { :; }" },
+    ],
+  ])("gives what it gave, and one that fails what git said%s", (_, more) => {
     const run = started();
-    const { git, path, conversions } = run;
+    const { path, conversions } = run;
+    const git = createGit({ ...run.repo.env, ...more }, { filtersLimitMs: 4_000 });
     expect(git.tree(path, conversions)).toBe(git.treeId(path, "HEAD"));
     writeFileSync(join(path, "secret.txt"), "changed\n");
-    first(run, "echo no key >&2; exit 3");
+    first(run, `${"TMOUT" in more ? "sleep 1.3; " : ""}echo no key >&2; exit 3`);
     let failed: unknown;
     try {
       git.tree(path, conversions);
@@ -187,14 +220,12 @@ describe("such a git that ends", () => {
   });
 
   // spawnSync takes `detached` though node documents it for spawn alone. In the driver's own group nothing would be ended.
+  // The one it leaves has git's standard error, on which the driver would wait.
   test("ran in a process group of its own, and what a filter left in it is ended", async () => {
     const run = started();
     writeFileSync(join(run.path, "secret.txt"), "changed\n");
     const groups = join(run.repo.stateHome, "groups");
-    first(
-      run,
-      `ps -o pgid= -p $$ -p ${process.pid} >> '${groups}'; sleep 60 > /dev/null 2>&1 & echo $! >> '${run.pids}'`,
-    );
+    first(run, `ps -o pgid= -p $$ -p ${process.pid} >> '${groups}'; sleep 60 > /dev/null & echo $! >> '${run.pids}'`);
     run.git.tree(run.path, run.conversions);
     const [one, other] = readFileSync(groups, "utf8").trim().split(/\s+/);
     expect(one).not.toBe(other);
