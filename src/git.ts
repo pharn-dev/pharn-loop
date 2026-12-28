@@ -766,7 +766,8 @@ export interface Git {
    * Git LFS and git-crypt in git's configuration, which the run records before its first step and every other call here
    * takes (CORE-1369). Throws too, saying what to do, for a base
    * whose checkout a round after an agent turn would not take (CORE-1370): a file that none of those filters converts and
-   * `checkOutAlone` would name, or one git would record otherwise from there. It reads every file twice. With `objects`,
+   * `checkOutAlone` would name, or one git would record otherwise from there with those filters alone; and a secret it holds in plaintext under git-crypt,
+   * however that is set up (CORE-1616). It reads every file twice. With `objects`,
    * a copy of the base's commit and trees (copyRepositoryObjects), the checkout is held against the base there, and a
    * base git read another tree for is refused (CORE-1535): the files' ids are the copy's, and nothing is written to it
    * but the blobs the comparison has to open.
@@ -2116,9 +2117,40 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
     `git would record ${list} otherwise than the base holds ${them} once checked out: an attribute, a ` +
     `filter or a setting converts ${them}, and the base was committed without that. Run git add --renormalize :/ in ` +
     "the checkout, after git sparse-checkout disable if it is a sparse one, commit the result, also where HEAD is " +
-    "detached, as on a release tag, and run again. Where a filter does it and the base has to stay as it is, or run " +
-    "names a file again after that, take the filter out of git's configuration for the run"
+    "detached, as on a release tag, and run again. Where a filter does it and the base has to stay as it is, take the " +
+    "filter out of git's configuration for the run"
   );
+}
+
+/**
+ * Why a run cannot start from a base that holds `paths` in plaintext under the git-crypt filters `filters` (CORE-1616). It
+ * has them encrypted first: `git-crypt unlock` refuses a checkout where git shows a change, as it can for them until then.
+ */
+function plainSecretMessage(paths: readonly string[], filters: readonly string[]): string {
+  const { list, them } = namedPaths(paths);
+  return (
+    `the base holds ${list} in plaintext, and git would encrypt ${them} with the filter ` +
+    `${[...new Set(filters)].sort().join(", ")} at the run's first commit, though no turn changed ${them}. A run takes ` +
+    "git-crypt only as git-crypt unlock sets it up, with its program outside the repository, and named in a " +
+    ".gitattributes the base holds. Run git add --renormalize :/ in the checkout and commit the result, then set it up " +
+    "so and run again, or take that filter out of git's configuration for the run"
+  );
+}
+
+/**
+ * True for a regular file at `path` that git-crypt did not encrypt, an empty one too: git-crypt 0.8.0 encrypts it as any
+ * other. Opened without blocking, as in hashFileAt.
+ */
+function isPlainFile(path: Buffer): boolean {
+  if (lstatIfPresent(path)?.isFile() !== true) return false;
+  const start = Buffer.alloc(GIT_CRYPT_HEADER.length);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const read = readSync(fd, start, 0, start.length, 0);
+    return !start.subarray(0, read).equals(GIT_CRYPT_HEADER);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Why a run cannot start from a base git checked out with other trees than its own, which put `paths` there (CORE-1535). */
@@ -3914,7 +3946,7 @@ export function createGit(
   };
   /**
    * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there in the
-   * environment `from`, which says which filters run: a round's, or that of the driver's commit of a turn. Every file is
+   * environment `from`, a round's, which says which filters run. Every file is
    * hashed, into an index of its own that holds no file's stat: with the worktree's own index, as `tree` reads it, git passes over a file whose stat it
    * has, and a round may name later what this did not (CORE-1390). The base's trees are read from `copy`, an object
    * directory, when it is given.
@@ -4090,31 +4122,28 @@ export function createGit(
     // A file that holds what its Git LFS pointer names is not in `converted`, and is recorded as it is when no round runs
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
-    // The driver's commit of a turn runs the filters of git's other configuration that a round leaves off, such as
-    // nbstripout's. A file the base holds otherwise than one writes it is refused, though that commit puts back one no turn
-    // changed (cleanedAlone). Whichever file names the filter counts, as it does for that commit: `nbstripout --install
-    // --global` writes the global attributes file, which `by` leaves out. For one of the repository's own configuration alone
-    // the base is not read again: a turn of an earlier run can have left it, and what it writes in the worktree now would
-    // count as the base's (CORE-1532).
-    const outer = outerNames(listing);
-    for (const key of Object.keys(filters)) outer.delete(filterKey(key)?.name ?? "");
-    const cleaned = new Set<string>();
-    if (outer.size > 0) {
+    if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
+    // git-crypt set up otherwise than `git-crypt unlock` does is in no record, nor is one of the repository's own
+    // configuration that no .gitattributes of the base names. So `other` does not name a secret that the
+    // base holds in plaintext under it. The driver's commit would hold it encrypted, which no turn asked for: it puts no
+    // such file back (cleanedAlone). It counts whichever configuration sets it up. Neither git here starts a filter or a
+    // transport, and each has a limit (CORE-1616).
+    const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
+    const crypts = [...cleanPrograms(listing).keys()].filter((name) => isGitCrypt(name) && !recorded.has(name));
+    if (crypts.length > 0) {
+      const call = { env: withoutFetch(quiet), timeout: BASE_READ_TIMEOUT_MS };
       const tracked: Buffer[] = [];
-      eachRecord(path, ["ls-files", "-z"], { env: quiet }, (file) => {
+      eachRecord(path, ["ls-files", "-z"], call, (file) => {
         tracked.push(file);
       });
+      const plain = new Map<string, string>();
       const attributes = ["check-attr", "-z", "--stdin", "filter"];
-      eachAttribute(path, attributes, { env: quiet, input: records(tracked) }, (file, value) => {
-        if (outer.has(value.toString("utf8"))) cleaned.add(pathText(file));
+      eachAttribute(path, attributes, { ...call, input: records(tracked) }, (file, value) => {
+        const name = value.toString("utf8");
+        if (crypts.includes(name) && isPlainFile(within(path, file))) plain.set(pathText(file), name);
       });
+      if (plain.size > 0) throw new Error(plainSecretMessage([...plain.keys()], [...plain.values()]));
     }
-    if (cleaned.size > 0) {
-      const named = new Set(other);
-      const committed = recordedOtherwise(path, commit, () => withSettings(quiet, Object.entries(filters)), copy);
-      other.push(...committed.filter((file) => cleaned.has(file) && !named.has(file)));
-    }
-    if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
     return { filters, files, keys };
   };
   /**
