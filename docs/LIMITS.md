@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-six, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -729,7 +729,14 @@
     the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed.
   - **A new file that the turn did not commit and names in `.git/info/exclude`**, when a gate command runs a code generator and
     asks `git status --porcelain` for what it left. No commit holds the file, so no list of the commit's files names it. This is
-    a limit ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): tools name files of their own there the same way.
+    a limit ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): tools name files of their own there the same way
+    ([measured](../measurements/git-settings-writers.md)).
+  - **A file of a submodule that the turn names in the repository's `.git/info/exclude`**, when a linter that git's ignore
+    files tell what to pass over, as Biome, checks the submodule: git lists a submodule by its own path, not the files in it
+    ([CORE-1666](https://linear.app/pharn-dev/issue/CORE-1666)).
+  - **A change in a file that the turn's test names in `info/exclude` of a directory `.git` it makes further down in the work
+    tree**, as `src/.git/info/exclude`, when a later gate command searches with ripgrep. git lists nothing in such a directory
+    ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)).
   - **A change in a file that a `.ignore` above the run's worktree names**, when a gate command searches with ripgrep, which
     reads the `.ignore` of every directory above. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) keeps
     a turn from writing one there.
@@ -1682,7 +1689,7 @@
     the git directory of each submodule checked out in the run's worktree, from one gate command of a round to the next: a
     round makes those directories again. Nothing is turned off, and nothing in your repository is written: your
     hooks and helpers run in these commands as they do for you. The gits that read all this are the driver's, which run no hook
-    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes.
+    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes, the limit of the whole reading.
     - **When.** They are recorded once, just before the run's first agent turn, after the entry's setup and gate commands.
       They are held against that record after each agent turn, before the driver commits it, so that no filter the turn set
       runs in that commit, and again after the commit; after each later setup command; and after each gate command, before
@@ -1764,13 +1771,22 @@
       would not see it. A line that names none stops nothing: an agent, an editor or you can keep files of your own out of
       `git status` there. A line that names one stops the run, by the file's name, yours in the checkout too. One that was
       named before the first agent turn does not, and neither does a line taken out.
-      - A line counts for every file when it has a brace, or a bracket that holds more than letters, digits, marks and plain
-        ranges, as `[!a]` does: git reads it otherwise than those tools do. So does a line in another letter case for its file.
-        While a file is named only in such a way, or a line with `!` takes it back, any change of a line that is no comment stops the run.
+      - A line names what git says it names, and what those tools make of it: `{a,b}` stands for either, `[!a]` for a `/`
+        too, `\/` for a `/`, a blank at its end for nothing, and another letter case for the same.
+      - Where a line names a file, a line with `!` that is added, changed or taken out stops the run, since the tools read some
+        of these otherwise too, and so does a line that names the file again in spite of one. Where git cannot be asked about
+        one of them (next item), any change of a line that is no comment does. A file that the turn adds, and that one line
+        names and another takes back, stops the run too.
+      - A line that git cannot be asked about, such as one with a brace alone or with `[[:alpha:]]`, stops the run by its
+        text when it was not there before the first agent turn. While one is there, taking out another or changing a line with
+        `!` stops it too. A file that the turn adds and that such a line of yours hides does not.
       - The stop names at most 100 files, and the rest as `more files`. With more than that, one that goes stops the run too.
       - Before the next `run`, the files are those of the index of your main checkout. One that only the run's branch has is
         not asked about.
-      - Not covered: `info/exclude` of a submodule, and what the file names that your global `core.excludesFile` leads to
+      - Not covered: `info/exclude` of a submodule; a file in a submodule that the repository's own names, which Biome passes
+        over ([CORE-1666](https://linear.app/pharn-dev/issue/CORE-1666)); `info/exclude` in a directory `.git` that a test makes
+        further down in the work tree, which ripgrep reads ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)); and what
+        your own ignore file names, `~/.config/git/ignore` or the one your global `core.excludesFile` leads to
         ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)).
     - **What stops nothing**, since its value names no program, no file that runs and no place code is taken from, and no
       gate command's git says anything else for it (`HARMLESS` in `src/gate/git-settings.ts`, with the reason for

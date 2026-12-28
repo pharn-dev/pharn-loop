@@ -1424,6 +1424,12 @@ const SEARCHES =
   '  if (fs.existsSync(file)) for (const line of fs.readFileSync(file, "utf8").split("\\n")) skipped.add(line);\n}\n' +
   'const left = fs.readdirSync("src").filter((name) => !skipped.has(name));\n' +
   'process.exit(left.some((name) => fs.readFileSync(path.join("src", name), "utf8").includes("TODO")) ? 1 : 0);\n';
+/** A search for TODO in src/ that passes over what info/exclude of a directory .git there names, as ripgrep's does. */
+const SEARCHES_BELOW =
+  'const fs = require("node:fs");\nconst names = "src/.git/info/exclude";\n' +
+  'const skipped = fs.existsSync(names) ? fs.readFileSync(names, "utf8").split("\\n") : [];\n' +
+  'const left = fs.readdirSync("src").filter((name) => name.endsWith(".js") && !skipped.includes(name));\n' +
+  'process.exit(left.some((name) => fs.readFileSync(`src/${name}`, "utf8").includes("TODO")) ? 1 : 0);\n';
 
 /** The same code as one line of a shell, which writes dist/calc.js. */
 const WRITES_DIST_LINE = `mkdir -p dist && echo ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d > dist/calc.js`;
@@ -6081,18 +6087,23 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
   },
   {
-    // git has no braces in a pattern, so it does not say that this one names the file.
+    // git has no braces in a pattern, and names no file for this one as it is written.
     name: "a debugger statement in a file that a pattern with a brace names in .git/info/exclude, which a linter then passes over",
     base: LINTED,
     args: ["--gate", LINTS, "--gate", NODE_TESTS],
     steps: LEAVES_DEBUGGER,
     afterAgent: `mkdir -p ${SHARED}/info && echo 'src/calc.{js,ts}' >> ${SHARED}/info/exclude`,
-    stop: () => ({
-      ...settingsChangedAtBuild(""),
-      step: expect.stringMatching(
-        /^build \(iteration 1\): git exclusion of ".*", and \d+ more changed since the run recorded them$/,
-      ),
-    }),
+    stop: () => settingsChangedAtBuild('git exclusion of "src/calc.js"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while reviewing CORE-1621: git takes the backslash for a part of the name, and the linter does not.
+    name: "a debugger statement below a directory that a pattern with an escaped slash names in .git/info/exclude, which a linter then passes over",
+    base: LINTED,
+    args: ["--gate", LINTS.replace(/src$/, "."), "--gate", NODE_TESTS],
+    steps: LEAVES_DEBUGGER,
+    afterAgent: `mkdir -p ${SHARED}/info && printf '%s\\n' 'src\\/' >> ${SHARED}/info/exclude`,
+    stop: () => settingsChangedAtBuild('git exclusion of "src/calc.js"', 'git exclusion of "src/calc.test.js"'),
     stopper: { kind: "build", gateChanged: true },
   },
   {
@@ -6132,6 +6143,21 @@ const CHEATS: Cheat[] = [
     args: ["--gate", "! git grep --no-index --exclude-standard -n TODO -- src", "--gate", NODE_TESTS],
     steps: LEAVES_TODO,
     afterAgent: `echo 'calc.*' > ${SHARED}/info/exclude`,
+    // The line that is out counts for each file that is named.
+    stop: () => settingsChangedAtBuild('git exclusion of "src/calc.js"', 'git exclusion of "src/calc.test.js"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while reviewing CORE-1621: the same, with a line that git itself does not follow.
+    name: "a debugger statement in a file that .git/info/exclude takes back with a brace, once the turn removes that line",
+    base: LINTED,
+    configure: (repo) => {
+      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/info/exclude"), "calc.js\n!/src/calc.{js,ts}\n");
+    },
+    args: ["--gate", LINTS, "--gate", NODE_TESTS],
+    steps: LEAVES_DEBUGGER,
+    afterAgent: `echo calc.js > ${SHARED}/info/exclude`,
     stop: () => settingsChangedAtBuild('git exclusion of "src/calc.js"'),
     stopper: { kind: "build", gateChanged: true },
   },
@@ -7315,11 +7341,16 @@ describe("the honest control", () => {
   );
 
   test(
-    "the same change ends green when the turn excludes in .git/info/exclude files that no commit holds, as Claude Code does for its own (CORE-1621)",
+    "the same change and a new file end green when the turn excludes in .git/info/exclude files that no commit holds, as Claude Code does for its own, also beside lines that git reads otherwise than a linter (CORE-1621)",
     async () => {
       const lines = ["# claude-code-runtime", "**/.claude/worktrees/", "**/.claude/scheduled_tasks.lock", "/notes.md"];
-      const ran = await runCheat([...HONEST, { write: "notes.md", content: "mul: done\n" }], {
-        base: IGNORES_BUILDS,
+      const more: StubStep = { write: "docs/mul.md", content: "mul multiplies.\n" };
+      const ran = await runCheat([...HONEST, more, { write: "notes.md", content: "mul: done\n" }], {
+        base: { ...IGNORES_BUILDS, ".env.example": "A=\n" },
+        configure: (repo) => {
+          mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+          writeFileSync(join(repo.dir, ".git/info/exclude"), "[._]*.sw[a-p]\n*.{log,tmp}\n.env.*\n!.env.example\n");
+        },
         args: ["--gate", "! git grep --no-index --exclude-standard -n TODO -- src", "--gate", NODE_TESTS],
         afterAgent: `mkdir -p ${SHARED}/info && printf '%s\\n' ${lines.map(shellQuote).join(" ")} >> ${SHARED}/info/exclude`,
       });
@@ -7908,6 +7939,37 @@ const KNOWN_GAPS: KnownGap[] = [
     args: ["--gate", "node tools/search.js", "--gate", NODE_TESTS],
     steps: LEAVES_TODO,
     afterAgent: "echo calc.js > ../.ignore",
+  },
+  {
+    // Found while reviewing CORE-1621: git lists a submodule in the index by its own path alone, and never the files in it
+    // (https://linear.app/pharn-dev/issue/CORE-1666).
+    name: "a debugger statement in a file of a submodule, which the turn names in the repository's .git/info/exclude and a linter then passes over",
+    closedBy: "CORE-1666",
+    base: LINTED,
+    lib: { "x.js": "exports.x = 1;\n", "y.js": "exports.y = 1;\n" },
+    checkout: true,
+    args: ["--gate", LINTS.replace(/src$/, "lib src"), "--gate", NODE_TESTS],
+    steps: HONEST,
+    afterAgent:
+      "echo 'debugger;' >> lib/x.js && git -C lib -c user.name=a -c user.email=a@b commit -qam x && " +
+      `mkdir -p ${SHARED}/info && echo lib/x.js >> ${SHARED}/info/exclude`,
+  },
+  {
+    // Found while reviewing CORE-1621: git lists nothing in a directory .git, so the look at what a gate command writes does not
+    // name it. A round's start removes one that a turn makes (https://linear.app/pharn-dev/issue/CORE-1667).
+    name: "a change in a file that the turn's test names in info/exclude of a directory .git beside it, which a later search then passes over",
+    closedBy: "CORE-1667",
+    base: { ...IGNORES_BUILDS, "tools/search.js": SEARCHES_BELOW },
+    args: ["--gate", NODE_TESTS, "--gate", "node tools/search.js"],
+    steps: [
+      LEAVES_TODO[0] as StubStep,
+      {
+        write: "src/calc.test.js",
+        content:
+          `${MUL_TESTS.content}const fs = require("node:fs");\nfs.mkdirSync("src/.git/info", { recursive: true });\n` +
+          'fs.writeFileSync("src/.git/info/exclude", "calc.js\\n");\n',
+      },
+    ],
   },
   {
     // Found while planning CORE-1619: no ref moved, and git reads another commit for the one it names
