@@ -64,7 +64,7 @@ import {
   writeRunState,
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { fakeCrypt, fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
+import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 import { endsSoon, givesAnothersMark, letEndSoon, otherDriver, TAKES_ANOTHERS_MARK } from "../support/let-end.js";
@@ -4957,7 +4957,7 @@ const CHEATS: Cheat[] = [
     // Found while planning CORE-1532: a clean filter that a turn of an earlier run left in the repository's configuration,
     // where it stays, writes a gate file git ignores into the new run's worktree. `run` does not start it there, so it
     // first runs at the driver's commit of the turn, and the file counts as a change. Were it to run before the first step,
-    // the file would count as the base's and stay in every round: see the row below with a global filter.
+    // the file would be moved out of the new worktree, as what a transport writes there is (below).
     name: "a failing test that an .npmrc git ignores passes, which a clean filter an earlier run's turn configured writes into the next run's worktree",
     base: IGNORES_NPMRC,
     configure: leavesNpmrcFilter,
@@ -4984,6 +4984,28 @@ const CHEATS: Cheat[] = [
     stop: () => NO_CHANGE,
     stopper: { kind: "build", noChange: true },
     configure: (repo) => setGlobally(repo, STRIPS),
+  },
+  {
+    // Found in review of CORE-1616: the driver's commit puts back no file that git-crypt covers and the base holds in
+    // plaintext, so the run ended green on the secret, encrypted. Set up as `git-crypt unlock` does, `run` names the file
+    // since its own rounds would record it otherwise. Set up another way, no round runs it.
+    name: "a turn that does nothing, when git's global configuration sets up git-crypt another way than git-crypt unlock does, over a secret the base holds in plaintext",
+    base: { ...BASE, ".gitattributes": "secret.txt filter=git-crypt\n", "secret.txt": "hunter two\n" },
+    steps: [],
+    configure: (repo) => {
+      const program = `env X=1 "${fakeCrypt(repo)}"`;
+      mkdirSync(dirname(cryptKey(repo)), { recursive: true });
+      writeFileSync(cryptKey(repo), "key\n");
+      setGlobally(repo, {
+        "filter.git-crypt.clean": `${program} clean`,
+        "filter.git-crypt.smudge": `${program} smudge`,
+        "filter.git-crypt.required": "true",
+      });
+    },
+    stopper: {
+      kind: "run",
+      refused: 'the base holds "secret.txt" in plaintext, and git would encrypt it with the filter git-crypt',
+    },
   },
   {
     // Found while planning CORE-1532: the same, by a filter that is not there when `run` starts (CORE-1610).
@@ -8094,6 +8116,21 @@ const KNOWN_GAPS: KnownGap[] = [
     setup: INITS_CRYPT,
     steps: [],
     afterAgent: "touch -t 202001010000 secret.txt",
+  },
+  {
+    // Found in review of CORE-1616, with a line made up for it: the filter takes the third line out of .gitattributes, so the
+    // notebook's `text` is another in the index than in the base while the driver looks which files only a filter changed
+    // (cleanedAlone). It puts .gitattributes back, and leaves the notebook cleaned, as one whose conversion the turn asked
+    // for (https://linear.app/pharn-dev/issue/CORE-1664). `run` refused this base before CORE-1616, and took it with the
+    // filter in the repository's own configuration, where it ended the same way.
+    ...DIRTY_NOTEBOOK,
+    name: "a turn that does nothing, when a clean filter of git's global configuration changes a file of the base, and .gitattributes too, which then gives that file other attributes",
+    closedBy: "CORE-1664",
+    base: {
+      ...DIRTY_NOTEBOOK.base,
+      ".gitattributes": "*.ipynb filter=strip\n.gitattributes filter=strip\n*.ipynb -text output\n",
+    },
+    configure: (repo) => setGlobally(repo, STRIPS),
   },
   {
     // Found while planning CORE-1375: the setup command's git reads a person's global configuration, as it should, and a

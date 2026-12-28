@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -845,6 +845,10 @@
     refuses such a base and says how to commit the secret encrypted. The secret stays in the history in plaintext either
     way, so replace it
     ([CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620)).
+  - **A turn that does nothing, when a clean filter covers `.gitattributes` itself and what it writes there gives another
+    file of the base other attributes**, such as another `text`: the driver's commit takes that file for one whose
+    conversion the turn asked for, so the run ends green on it, cleaned, whichever configuration sets the filter up
+    ([CORE-1664](https://linear.app/pharn-dev/issue/CORE-1664)). No real filter that does so is known.
   - **A turn that does nothing but split git's index, where your configuration sets `feature.manyFiles`, on a base that
     tracks a file git ignores.** git loses that index, so the driver's commit lacks the file (below), and the run ends green
     on a squash that deletes it. This is a limit: a turn can delete the file by itself, and one that only runs
@@ -1305,10 +1309,15 @@
        holds a file it would change, such as a notebook with its outputs: the run delivers that file as the base
        holds it unless a turn changes it, puts it under the filter or sets the filter up
        ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532),
-       [CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). So a turn that only runs
+       [CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)), but for the known gap where the filter covers
+       `.gitattributes` too (above, [CORE-1664](https://linear.app/pharn-dev/issue/CORE-1664)). So a turn that only runs
        `git add --renormalize` leaves no change. git that a gate command starts, as `git diff --exit-code`, still runs the
        filter and can name such a file, depending on the second the file was written in: that gate is then red, at entry
-       too, and the run stops there. A filter
+       too, and the run stops there. Commit the file as the filter writes it, with `git add --renormalize :/`, or take the
+       filter out of git's configuration for the run. git-crypt is another matter, since the commit of a turn encrypts each
+       file it covers: a base that holds one in plaintext is refused, whichever configuration sets git-crypt up. Where it is
+       set up as `git-crypt unlock` does, 3 below does it. Where it is set up another way, set it up so, run
+       `git add --renormalize :/` and commit the result, or take the filter out of git's configuration for the run. A filter
        that does not work in the run's worktree, `required` or not, stops the run only
        when a turn changes a file it covers or puts one under it, but for one that is `required` and has neither
        a `clean` nor a `process` (below, [CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));

@@ -133,6 +133,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   the attribute in `.gitattributes`. A base git would record otherwise after a new checkout, such as one with CRLF line
   ends under a `text` attribute, is refused the same way: run `git add --renormalize :/`, after
   `git sparse-checkout disable` in a sparse checkout, and commit the result.
+- `run` refuses a base that holds a secret in plaintext under git-crypt also when the repository's own configuration sets
+  git-crypt up another way than `git-crypt unlock` does, such as with `--key-file`
+  ([CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). Such a run started before: an honest one delivered the secret
+  encrypted beside its change, and one whose turn did nothing ended green on that alone. Set git-crypt up with
+  `git-crypt unlock`, run `git add --renormalize :/` and commit the result. Or take the filter out of git's configuration
+  for the run, which then delivers the secret as the base holds it, in plaintext.
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
 - A service that the setup command, a gate command or an agent turn starts in a session of its own, as `pg_ctl start`,
@@ -400,7 +406,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   notebook committed with its outputs after `nbstripout --install --global`
   ([CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). The run delivers that file as the base holds it unless a turn
   changes it, as it does where the repository's own configuration sets the filter. `run` also starts no such filter in its new
-  worktree any more: one whose program the setup command makes stopped it, and one that did not end held it.
+  worktree any more: one whose program the setup command makes stopped it, and one that did not end held it. A base that
+  holds a secret in plaintext under git-crypt is still refused, whichever configuration sets git-crypt up (above).
 - The stop of a turn that the driver cannot commit now says why, in `status` too, such as
   `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).

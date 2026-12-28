@@ -763,7 +763,8 @@ export interface Git {
    * Git LFS and git-crypt in git's configuration, which the run records before its first step and every other call here
    * takes (CORE-1369). Throws too, saying what to do, for a base
    * whose checkout a round after an agent turn would not take (CORE-1370): a file that none of those filters converts and
-   * `checkOutAlone` would name, or one git would record otherwise from there with those filters alone. It reads every file twice. With `objects`,
+   * `checkOutAlone` would name, or one git would record otherwise from there with those filters alone; and a secret it holds in plaintext under git-crypt,
+   * however that is set up (CORE-1616). It reads every file twice. With `objects`,
    * a copy of the base's commit and trees (copyRepositoryObjects), the checkout is held against the base there, and a
    * base git read another tree for is refused (CORE-1535): the files' ids are the copy's, and nothing is written to it
    * but the blobs the comparison has to open.
@@ -2116,6 +2117,34 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
     "detached, as on a release tag, and run again. Where a filter does it and the base has to stay as it is, take the " +
     "filter out of git's configuration for the run"
   );
+}
+
+/** Why a run cannot start from a base that holds `paths` in plaintext under the git-crypt filters `filters` (CORE-1616). */
+function plainSecretMessage(paths: readonly string[], filters: readonly string[]): string {
+  const { list, them } = namedPaths(paths);
+  return (
+    `the base holds ${list} in plaintext, and git would encrypt ${them} with the filter ` +
+    `${[...new Set(filters)].sort().join(", ")} at the run's first commit, though no turn changed ${them}. A run takes ` +
+    "git-crypt only as git-crypt unlock sets it up, with its program outside the repository. Set it up so, run " +
+    "git add --renormalize :/ in the checkout, commit the result and run again, or take that filter out of git's " +
+    "configuration for the run"
+  );
+}
+
+/**
+ * True for a regular file at `path` that is not empty and that git-crypt did not encrypt: it leaves an empty one as it is.
+ * Opened without blocking, as in hashFileAt.
+ */
+function isPlainFile(path: Buffer): boolean {
+  if (lstatIfPresent(path)?.isFile() !== true) return false;
+  const start = Buffer.alloc(GIT_CRYPT_HEADER.length);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const read = readSync(fd, start, 0, start.length, 0);
+    return read > 0 && !start.equals(GIT_CRYPT_HEADER);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Why a run cannot start from a base git checked out with other trees than its own, which put `paths` there (CORE-1535). */
@@ -4083,6 +4112,26 @@ export function createGit(
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
     if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
+    // git-crypt set up otherwise than `git-crypt unlock` does is in no record, so `other` does not name a secret that the
+    // base holds in plaintext under it. The driver's commit would hold it encrypted, which no turn asked for: it puts no
+    // such file back (cleanedAlone). It counts whichever configuration sets it up. Neither git here starts a filter or a
+    // transport, and each has a limit (CORE-1616).
+    const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
+    const crypts = [...cleanPrograms(listing).keys()].filter((name) => isGitCrypt(name) && !recorded.has(name));
+    if (crypts.length > 0) {
+      const call = { env: withoutFetch(quiet), timeout: BASE_READ_TIMEOUT_MS };
+      const tracked: Buffer[] = [];
+      eachRecord(path, ["ls-files", "-z"], call, (file) => {
+        tracked.push(file);
+      });
+      const plain = new Map<string, string>();
+      const attributes = ["check-attr", "-z", "--stdin", "filter"];
+      eachAttribute(path, attributes, { ...call, input: records(tracked) }, (file, value) => {
+        const name = value.toString("utf8");
+        if (crypts.includes(name) && isPlainFile(within(path, file))) plain.set(pathText(file), name);
+      });
+      if (plain.size > 0) throw new Error(plainSecretMessage([...plain.keys()], [...plain.values()]));
+    }
     return { filters, files, keys };
   };
   /**

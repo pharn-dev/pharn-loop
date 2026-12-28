@@ -28,7 +28,7 @@ import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { runStep } from "../../src/process.js";
-import { fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
+import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 import { letEndSoon } from "../support/let-end.js";
@@ -502,6 +502,21 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     /^git wrote "s\.key" with the filter rot: a run takes only what Git LFS and git-crypt convert, /;
   const NOT_AS_COMMITTED =
     /^git wrote "\S+" otherwise than the commit holds it: .* goes in a \.gitattributes the commit holds: /;
+  const RECORDED =
+    /^git would record "s\.key" otherwise than the base holds it once checked out: .* take the filter out /;
+  const PLAIN_SECRET =
+    /^the base holds "s\.key" in plaintext, and git would encrypt it with the filter git-crypt at the run's first commit, .* Set it up so, run git add --renormalize :\/ in the checkout, .* or take that filter out /;
+  /** Commits a secret in plaintext, and then sets up git-crypt for it, whose command line starts with `prefix`. */
+  const plainSecret =
+    (scope: "global" | "local", prefix = "") =>
+    ({ repo, set, commit }: Base): void => {
+      commit({ "s.key": "secret\n" });
+      commit({ ".gitattributes": "s.key filter=git-crypt\n" });
+      mkdirSync(dirname(cryptKey(repo)), { recursive: true });
+      writeFileSync(cryptKey(repo), "key\n");
+      const program = `${prefix}"${fakeCrypt(repo)}"`;
+      set(scope, { "filter.git-crypt.clean": `${program} clean`, "filter.git-crypt.smudge": `${program} smudge` });
+    };
   const REFUSED =
     /^git would record "docs\/a\.t" otherwise than the base holds it once checked out: .* Run git add --renormalize :\/ in the checkout, .* and run again/;
 
@@ -532,6 +547,24 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         commit({ "s.key": "secret\n" });
       },
     ]),
+    // The two filters a round runs. No other has git record a file of the base otherwise there (CORE-1616).
+    ...(["global", "local"] as const).flatMap((scope): [string, RegExp, (base: Base) => void][] => [
+      [
+        `Git LFS of the ${scope} configuration over a file committed without it`,
+        RECORDED,
+        ({ set, commit, lfs }) => {
+          commit({ "s.key": "secret\n" });
+          commit({ ".gitattributes": "s.key filter=lfs -text\n" });
+          set(scope, lfs);
+        },
+      ],
+      [`git-crypt of the ${scope} configuration over a secret in plaintext`, RECORDED, plainSecret(scope)],
+      [
+        `git-crypt of the ${scope} configuration, not as git-crypt unlock sets it up, over a secret in plaintext`,
+        PLAIN_SECRET,
+        plainSecret(scope, "env X=1 "),
+      ],
+    ]),
   ])("refuses, naming the file, and leaves no branch and no worktree: %s", (_, says, build) => {
     const base = newBase();
     build(base);
@@ -539,6 +572,30 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expect(said).toMatch(says);
     expectNothingLeft(base, path);
   });
+
+  test.each(["global", "local"] as const)(
+    "takes a base with a secret in plaintext under git-crypt of the %s configuration once what the refusal says is done, and starts no clean filter to refuse it (CORE-1616)",
+    (scope) => {
+      const base = newBase();
+      const { repo, set } = base;
+      // Its clean command alone: git runs the smudge one at the checkout, before the base is judged.
+      const started = join(dirname(repo.dir), "started");
+      plainSecret(scope, "env X=1 ")(base);
+      set(scope, { "filter.git-crypt.clean": `echo >> '${started}'; "${fakeCrypt(repo)}" clean` });
+      const refused = add(base);
+      expect(refused.said).toMatch(PLAIN_SECRET);
+      expectNothingLeft(base, refused.path);
+      expect(existsSync(started)).toBe(false);
+      const program = `"${fakeCrypt(repo)}"`;
+      set(scope, { "filter.git-crypt.clean": `${program} clean`, "filter.git-crypt.smudge": `${program} smudge` });
+      repo.git("add", "--renormalize", ":/");
+      repo.git("commit", "--quiet", "--message", "encrypted");
+      expect(repo.git("cat-file", "blob", "HEAD:s.key")).toMatch(/^\0GITCRYPT\0/);
+      const { said, path } = add(base);
+      expect(said).toBeNull();
+      expect(readFileSync(join(path, "s.key"), "utf8")).toBe("secret\n");
+    },
+  );
 
   test.each(["local", "global"] as const)(
     "takes the base as it is, and once the output of git add --renormalize . is committed, and starts no filter of the %s configuration that only cleans (CORE-1532, CORE-1616)",
