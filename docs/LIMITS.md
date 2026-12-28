@@ -829,7 +829,18 @@
   - **A turn that does nothing, when the setup command sets up git-crypt over a secret the base holds in plaintext.** The
     driver's commit puts back a file that only a filter changed, but never one that git-crypt covers and the
     commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
-    delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did
+    delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did, when the setup command
+    sets git-crypt up only once and the gate does not read the secret. This is a limit: a turn whose task is to encrypt
+    that secret leaves the same files, so a check of them would stop it too, and a check that refuses such a base after the
+    setup command would stop honest runs that end green today, with the secret encrypted beside their change
+    ([measured](../measurements/checkout-conversions.md) with git-crypt 0.8.0, rows R3 to R10). `git diff --stat` names the
+    file, but `git diff` may show nothing, or fail where the key is missing: with the attribute `diff=git-crypt`, git
+    compares the file decrypted. **With `git-crypt init` in the setup command, `pharn-loop clean` deletes the only key**, which
+    is in the git directory of the run's worktree: nobody can then decrypt the secret on the branch. Before `clean`, run
+    `git-crypt export-key <file>` in that worktree, with a file outside it. Better, set git-crypt up in your checkout
+    before `run`, not in the setup command, where `git-crypt unlock` alone fails after the first agent turn: `run` then
+    refuses such a base and says how to commit the secret encrypted. The secret stays in the history in plaintext either
+    way, so replace it
     ([CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620)).
   - **A turn that does nothing but split git's index, where your configuration sets `feature.manyFiles`, on a base that
     tracks a file git ignores.** git loses that index, so the driver's commit lacks the file (below), and the run ends green
