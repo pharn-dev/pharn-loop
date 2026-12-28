@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-six, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -469,7 +469,10 @@
   is an import in another letter case of a file none of whose lines run then, or that has no line to record. A file whose clean filter fails, which git would commit as it is on disk,
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself, only put a
   secret of the base under git-crypt ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)),
-  or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
+  or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
+  So does a file the turn stages or commits as it is on disk and leaves off the disk, marked skip-worktree, and one that
+  the turn takes from its filter by a `.gitattributes` that git ignores, which the diff would not show
+  ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)). A
   turn that sets `core.splitIndex` and `index.skipHash` in the repository's configuration, with which git loses its index and the driver's commit deleted
   every file, stops the run as a change of git's settings ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A
   turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
@@ -822,14 +825,24 @@
     `./impl.js` which the commit holds in `lib/`, are red (above). Run the gate on Linux when the code must run there.
     Or put the run's worktree on a case-sensitive volume, by `XDG_STATE_HOME`: code that asks the file system is red
     there. Code that asks for the platform still passes there.
-  - **A file a clean filter should convert, delivered as it is on disk with no filter failing.** A turn can stage the
-    file as it is and leave it off the disk, marked skip-worktree, so there is nothing for the driver's commit to clean.
-    Git LFS and git-crypt run as recorded before the first step, and a round stops on a git-crypt file the commit
-    holds in plaintext; one meant for Git LFS that the commit holds whole it does not always see. Read the diff before
-    you publish a file that has to be encrypted
+  - **A file a clean filter should convert, delivered as it is on disk because the turn changed the filter outside the
+    repository.** The run compares the repository's own settings and attributes. A turn that can write your home
+    directory can take the filter out of your global configuration or your global attributes file, or change the program
+    it runs. [CORE-735](https://linear.app/pharn-dev/issue/CORE-735), `--sandbox`, closes it.
+  - **The same, by a change the diff shows.** Where the filter runs a script of the repository, a turn can have the
+    script print what it reads. It can also take the rule out of `.gitattributes`. This is a limit: a turn may change any
+    file of the project, and a check of these would stop a turn that has the script strip more, or that hands the file to
+    another filter ([measured](../measurements/checkout-conversions.md), rows F1 to F4). For a file git-crypt covers in the
+    base the round stops. A rule whose filter nobody set up on this machine converts nothing either, as for you. Read the
+    diff before you publish a file that has to be encrypted
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
   - **The same file, committed by the turn inside a submodule.** The turn makes that commit itself, and the
-    driver, which runs no filter there, records it
+    driver, which runs no filter there, records it. This is a limit: only the filter could say that a file is not
+    converted, and one that encrypts need not write the same twice. A check of what a filter would change there would
+    stop a run that moves a submodule to a commit of its own project, which owes nothing to your filters
+    ([measured](../measurements/checkout-conversions.md), rows S1 and S2). The run pushes no submodule commit:
+    `pharn-loop clean` keeps the run while its worktree holds the only copy, and prints the command that pushes it. Read
+    that commit's diff before you push it
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
   - **Git in your repository that shows you other code than the gate judged, by something you could have
     written yourself or for something the run does not deliver.** The turn makes an honest change and the
@@ -2168,9 +2181,15 @@
   failing. A changed file with a filter that the driver cannot look at, or whose filter has a name that is not
   UTF-8, stops the run too. A filter that fails only on files the run did not change stops nothing, `required` or not.
   Git LFS and git-crypt as recorded, and a `required` filter that has neither a `clean` nor a `process`, still stop the run on such a file when git
-  reads it again, as after a `touch`. Not covered: a file
-  delivered as it is with no filter failing, and one committed inside a submodule (known gaps of the cheat
-  set, above). SIGINT
+  reads it again, as after a `touch`. A file that the turn changed or put under a filter and that is off the disk, marked
+  skip-worktree, as an agent's own `git reset --hard` leaves one outside a sparse checkout, is written there as the index
+  holds it, and cleaned too ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)). Where the turn had staged it and the filter
+  changes it again, the run stops and names the file, since nothing shows whether the filter had converted it: so also for a file
+  the turn staged converted by a filter that converts its own output again, and for one that another branch holds unconverted
+  and that the agent merges or picks into a sparse checkout that leaves it out. Without the sparse checkout that one is
+  converted. Not covered: a file
+  delivered as it is because the turn changed the filter outside the repository, or a script of the repository that it runs, and
+  one committed inside a submodule (known gaps of the cheat set, above). SIGINT
   (Ctrl-C), SIGTERM or SIGHUP to the driver meanwhile is passed on to that git and its filter. git ends at it,
   and what still runs of the filter in git's process group is killed then, within milliseconds: a filter gets no
   time to clean up after itself. A git that does not end is killed 5 seconds later, or at a second signal.
@@ -2241,9 +2260,10 @@
   run's branch by a file beside `.git/refs`, or by a name that HFS+ alone takes for the same, leaves the run green and not squashed,
   with exit 1: standard error names it, and the run's branch is back at its last commit, where that name leads until you remove
   it. A later look that fails, as at a link it cannot read, ends the same way: standard error then says why, and may not name what
-  moved. A driver killed
-  with SIGKILL between the move and the look, here or at a turn's commit, puts nothing back, and a `resume` that finds the squash
-  made does not look again. A gate command can hold the squash just there with a FIFO (above): remove the FIFO, and do not kill
+  moved. A driver that a signal ends between the move and the look, here or at a turn's commit, puts nothing back, whether it is
+  SIGINT (Ctrl-C), SIGTERM, SIGHUP or SIGKILL: such a `main` stays at the run's commit. A `resume` does not look again nor name it:
+  after a turn's commit it stops the run `terminal (interrupted-agent-turn)`, and a squash it finds made is delivered, with exit 0.
+  A gate command can hold the squash just there with a FIFO (above): remove the FIFO, and do not stop
   the driver. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
   puts its HEAD back, and `rm` removes such a file or link under `.git/refs`. When git then finds no `main`,
   `git update-ref refs/heads/main <commit>` makes it again: `.git/logs/refs/heads/main` says where it was. A branch that the turn or a
