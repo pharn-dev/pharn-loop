@@ -295,17 +295,16 @@ All notable changes to pharn-loop are recorded here. The format follows
     its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
     [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
   - Not covered: what a turn of a run beside this one sets while this one is at its entry
-    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), and a file of the commit that your own hook runs
-    ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), and a file of the commit that your own hook runs, unless
+    `gateFiles` names it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
 - A turn, or a test, can no longer have a search or a linter of the gate pass over a file of the commit by naming it in
   `.git/info/exclude` ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): `rg`, Biome and others leave out what is named
   there, though git tracks it. The run stops `needs-person (gate-command-changed)` and names the file. `src/a.js` there names each
   `a.js` below `src/`, as ripgrep 14 can take it. A new line that names no file of the commit stops nothing, so an agent or an
   editor can keep its own files out of `git status` there. Two kinds do stop the run: a line that git cannot be asked about,
   such as one with a brace alone, and a line with `!` where another line names a file of the commit, unless plain lines with
-  `!` take each such file back (`docs/LIMITS.md`). `.ignore` and
-  `.rgignore` are gate files now, as `.gitignore` is: a turn that changes one stops the run. Not covered: a file in a submodule
-  ([CORE-1666](https://linear.app/pharn-dev/issue/CORE-1666)), an `info/exclude` that a test makes in a directory `.git`
+  `!` take each such file back (`docs/LIMITS.md`). `.ignore` and `.rgignore` are gate files now, as `.gitignore` is: a turn
+  that changes one stops the run. Not covered: a file in a submodule ([CORE-1666](https://linear.app/pharn-dev/issue/CORE-1666)), an `info/exclude` that a test makes in a directory `.git`
   further down in the work tree ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)), and a search of two directories
   or more with ripgrep 14 or 15, which can take a file of one for a file of the other.
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
