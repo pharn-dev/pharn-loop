@@ -513,7 +513,9 @@ test("each git of `run` that may fetch starts with the mark, and so do the setup
   const [marked, plain] = [true, false].map((has) => later.filter(([, file]) => (file === "file") === has));
   expect(plain?.length).toBeGreaterThan(10);
   expect(plain?.filter(([stays]) => stays !== own)).toEqual([]);
-  expect(marked?.filter(([, , , args = ""]) => / commit /.test(args))).toHaveLength(1);
+  expect(marked?.filter(([, , , args = ""]) => / add --all/.test(args))).toHaveLength(1);
+  // The last gits of that commit start no program, so nothing of theirs is to be found (CORE-1643).
+  expect(plain?.filter(([, , , args = ""]) => /the commit of a turn/.test(args))).toHaveLength(1);
   expect(marked?.filter(([stays]) => stays === own)).toEqual([]);
   const steps = readFileSync(wrote, "utf8")
     .split("\n")
