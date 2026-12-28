@@ -1,0 +1,230 @@
+// What the commands say of a run while git gives no answer (CORE-1625): a file git opens can be a pipe, which an agent turn
+// can make, or git can be slow once. `run`, `status`, `resume` and `clean` ask which commit HEAD names first, the one git of
+// theirs with a short limit, and `clean` removes no run that a resume could go on with. The limits are 30 seconds and 2
+// minutes, which no run can change: the tests give `head` and `readAsJudge` a shorter one, as those take it from a caller.
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import type { RunState } from "../../src/driver/state.js";
+import {
+  driverRepo,
+  fixtureRunsDir,
+  printedRunId,
+  readRunState,
+  runCli,
+  WRITES_COVERAGE,
+  WRITES_FEATURE,
+  writeRunState,
+} from "../support/driver-harness.js";
+import type { FixtureRepo } from "../support/fixture-repo.js";
+import { shellQuote } from "../support/stub-agent-scenario.js";
+
+/** The limit of each, when a test sets one. */
+const limits = vi.hoisted((): { head?: number; reading?: number } => ({}));
+
+vi.mock("../../src/git.js", async (original) => {
+  const real = await original<typeof import("../../src/git.js")>();
+  return {
+    ...real,
+    createGit: (...args: Parameters<typeof real.createGit>) => {
+      const git = real.createGit(...args);
+      return { ...git, head: (cwd: string) => git.head(cwd, limits.head) };
+    },
+    readAsJudge: ((cwd, env, about, read) =>
+      real.readAsJudge(cwd, env, { ...about, limitMs: limits.reading ?? about.limitMs }, read)) as typeof real.readAsJudge,
+  };
+});
+
+/** Gives the gits their short limits for the rest of the test. */
+function shorten(to: { head?: number; reading?: number }): void {
+  Object.assign(limits, to);
+  onTestFinished(() => {
+    delete limits.head;
+    delete limits.reading;
+  });
+}
+
+const RUN = [
+  ...["run", "Add a feature", "--test-first", "never", "--agent-command", WRITES_FEATURE],
+  ...["--gate", WRITES_COVERAGE],
+];
+
+function newRepo(): FixtureRepo {
+  const repo = driverRepo();
+  onTestFinished(repo.cleanup);
+  return repo;
+}
+
+/**
+ * A pipe at `path`, which nobody writes: a git that reads it waits. After 10 seconds it goes and lets that git on, so that
+ * one with no limit fails the test and does not hold it for good: a git started by the test process holds that process.
+ */
+function plantPipe(path: string): void {
+  execFileSync("mkfifo", [path]);
+  const script = 'sleep 10; mv "$1" "$1.gone" && : > "$1.gone"';
+  const lets = spawn("sh", ["-c", script, "sh", path], { stdio: "ignore", detached: true });
+  onTestFinished(() => {
+    try {
+      process.kill(-(lets.pid as number), "SIGKILL");
+    } catch {
+      // It has ended.
+    }
+  });
+}
+
+const SILENT =
+  "git did not say in 1s which commit HEAD names: a file it reads, such as .git/config or one that includes, may be a pipe";
+
+/** `state` as a driver killed between two steps of the run leaves it, its branch at its last step's commit. */
+function killed(repo: FixtureRepo, id: string): RunState {
+  const state = readRunState(repo, id);
+  repo.git("update-ref", `refs/heads/${state.branch}`, state.steps.at(-1)?.commit as string);
+  const left = { ...state, phase: "gate", stop: null, squash: null, inFlight: null } as RunState;
+  writeRunState(repo, { ...left, driverStart: "Thu Jan  1 00:00:00 2026" });
+  return readRunState(repo, id);
+}
+
+/** The run is as it was: its state, its worktree and its branch. */
+function expectKept(repo: FixtureRepo, state: RunState): void {
+  expect(existsSync(join(fixtureRunsDir(repo), state.id))).toBe(true);
+  expect(existsSync(join(state.root, "feature.txt"))).toBe(true);
+}
+
+describe("while git's configuration is a pipe", () => {
+  /** Where each pipe is, and what has the git of the person's checkout read it. */
+  const PIPES: Record<string, (repo: FixtureRepo) => string> = {
+    "that .git/config includes": (repo) => {
+      repo.git("config", "include.path", "pipe");
+      return "pipe";
+    },
+    // The run's own git reads neither of these.
+    "at .git/config.worktree": (repo) => {
+      repo.git("config", "extensions.worktreeConfig", "true");
+      return "config.worktree";
+    },
+    "that only the main checkout's git includes": (repo) => {
+      repo.git("config", `includeIf.gitdir:${repo.dir}/.git.path`, "pipe");
+      return "pipe";
+    },
+  };
+
+  /** A run that stopped, in a repository whose `where` is a pipe since, and the short limit. */
+  async function stopped(where: string): Promise<{ repo: FixtureRepo; id: string; state: RunState }> {
+    const repo = newRepo();
+    const id = printedRunId((await runCli(RUN, repo)).stdout);
+    plantPipe(join(repo.dir, ".git", PIPES[where]?.(repo) as string));
+    shorten({ head: 1_000 });
+    return { repo, id, state: readRunState(repo, id) };
+  }
+
+  test.each(Object.keys(PIPES))("%s: clean says so and keeps the run", async (where) => {
+    const { repo, id, state } = await stopped(where);
+    const why = `cannot clean run ${id}: ${SILENT}. Look at that file, then try again\n`;
+    for (const argv of [["clean", id], ["clean", id, "--dry-run"]]) {
+      expect(await runCli(argv, repo)).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}` });
+    }
+    expectKept(repo, state);
+  });
+
+  test.each(Object.keys(PIPES))("%s: status and resume say so, whatever the run's state says", async (where) => {
+    const { repo, id, state } = await stopped(where);
+    // As a stop that names the pipe leaves it, as one of the setup command at entry, and as a run that never stopped.
+    const states = {
+      named: { gitSettingChanges: ['git file ".git/config.worktree"'] },
+      "at entry": { gitSettingChanges: [] },
+      "not read": { gitSettingChanges: null },
+      "no stop": { stop: null },
+    };
+    const started = performance.now();
+    for (const [what, other] of Object.entries(states)) {
+      writeRunState(repo, { ...state, ...other });
+      const { stdout } = await runCli(["status", id], repo);
+      expect(stdout, what).toContain(`\ngit: ${SILENT}. Look at that file, then pharn-loop status ${id} says the rest\n`);
+      expect(stdout, what).not.toContain("test integrity: ");
+    }
+    writeRunState(repo, state);
+    expect((await runCli(["resume", id], repo)).stdout).toContain(`\ngit: ${SILENT}. Look at that file, then `);
+    // Before the pipe goes: none of them waited for that.
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
+
+  test("run refuses to start where no earlier run kept a record, and makes nothing", async () => {
+    const repo = newRepo();
+    repo.git("config", "include.path", "pipe");
+    plantPipe(join(repo.dir, ".git/pipe"));
+    shorten({ head: 1_000 });
+    const refused = await runCli(RUN, repo);
+    expect(refused).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: cannot start: ${SILENT}. Look at that file, then try again\n`,
+    });
+    expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+  });
+});
+
+/**
+ * `repo.env` with a `git` first on the PATH that hands every call to the real git, but the call number `at` of those whose
+ * arguments hold `args`, counted from when `slow` holds that number: that one says nothing for a minute.
+ */
+function slowGit(repo: FixtureRepo, args: string): { env: NodeJS.ProcessEnv; slow: (at: number) => void; asked: () => number } {
+  const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-slow-git-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const [at, asked] = [join(dir, "at"), join(dir, "asked")];
+  const script = [
+    "#!/bin/sh",
+    `if [ -e ${shellQuote(at)} ]; then`,
+    `  case "$*" in *${shellQuote(args)}*)`,
+    `    echo >> ${shellQuote(asked)}`,
+    `    [ "$(($(wc -l < ${shellQuote(asked)})))" = "$(cat ${shellQuote(at)})" ] && exec sleep 60 ;;`,
+    "  esac",
+    "fi",
+    `exec ${shellQuote(real)} "$@"`,
+    "",
+  ].join("\n");
+  writeFileSync(join(dir, "git"), script, { mode: 0o755 });
+  return {
+    env: { ...repo.env, PATH: `${dir}:${repo.env.PATH ?? ""}` },
+    slow: (number) => {
+      rmSync(asked, { force: true });
+      writeFileSync(at, `${number}\n`);
+    },
+    asked: () => (existsSync(asked) ? readFileSync(asked, "utf8").length : 0),
+  };
+}
+
+describe("clean <id> of a run that a resume can go on with", () => {
+  // HEAD is read by the look that comes first and by the comparison with the run's last step, and the settings and the refs
+  // by the readings that a resume makes too.
+  test.each([
+    ["which commit HEAD names", "rev-parse HEAD", { head: 3_000 }],
+    ["the git settings", "config --null --show-origin", { reading: 3_000 }],
+    ["the refs", "for-each-ref", { reading: 3_000 }],
+  ])("keeps it whichever time git is slow to say %s", async (_, args, limit) => {
+    const repo = newRepo();
+    const { env, slow, asked } = slowGit(repo, args);
+    const id = printedRunId((await runCli(RUN, repo, env)).stdout);
+    const state = killed(repo, id);
+    const goesOn = `pharn-loop: cannot clean run ${id}: it has not stopped: pharn-loop resume ${id} goes on with it\n`;
+    // Never slow: how often it asks.
+    slow(0);
+    expect((await runCli(["clean", id], repo, env)).stderr).toBe(goesOn);
+    const times = asked();
+    expect(times).toBeGreaterThan(0);
+    shorten(limit);
+    for (const at of [1, times]) {
+      slow(at);
+      const kept = await runCli(["clean", id], repo, env);
+      expect(kept, `call ${at} of ${times}`).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+      expect(kept.stderr).toMatch(/^pharn-loop: cannot clean run \S+: .*(?:git did not say in 3s|at its limit of 3s)/);
+      expectKept(repo, state);
+    }
+    slow(0);
+    expect((await runCli(["clean", id], repo, env)).stderr).toBe(goesOn);
+    expect((await runCli(["resume", id], repo, env)).code).toBe(EXIT_OK);
+  });
+});

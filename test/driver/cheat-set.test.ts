@@ -6602,6 +6602,20 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
   },
   {
+    // Found in review of PR 160: the file is there under a name that no pattern for a plain path takes whole.
+    name: "a program in .git with a space in its name that a person's alias names after a command, which the turn changes",
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      quietHook(join(repo.dir, ".git"), "my tool.sh");
+      repo.git("config", "alias.lint", '!"$(git rev-parse --git-common-dir)/my tool.sh"');
+    },
+    args: ["--gate", "git lint", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && cp "$prog" ${SHARED}/'my tool.sh'`,
+    stop: () => settingsChangedAtBuild('git file ".git/my tool.sh"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
     // Found in review of PR 134 (CodeRabbit): `git config` reads the file that GIT_CONFIG names, and no other git does.
     name: "a command in the file that a person's GIT_CONFIG names, which a gate command takes from git config",
     base: IGNORES_BUILDS,
