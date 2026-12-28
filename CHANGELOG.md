@@ -12,7 +12,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
   needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
   setting: write `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command instead.
-- The run state is version 33 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
+- The run state is version 34 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
   [CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
@@ -25,7 +25,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534),
   [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577),
   [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619),
-  [CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): a run that an earlier version started cannot
+  [CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611),
+  [CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): a run that an earlier version started cannot
   be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
@@ -327,7 +328,7 @@ All notable changes to pharn-loop are recorded here. The format follows
     `git remote add`, `set-url`, `rename` and `remove`; `git submodule add` and `deinit`; `git sparse-checkout set`;
     `git maintenance register`. So does the same from you or a tool of yours in the checkout while a run goes on, your own
     `git push -u` included. With a hook tool that is installed already, or that the setup command installs, you see
-    nothing. Of 70 ordinary commands 41 stop a run
+    nothing. Of 77 ordinary commands 43 stop a run
     ([measured](./measurements/git-settings-writers.md)); `docs/LIMITS.md` has the list.
   - **A setup command has to write the same hooks and settings each time**: one that puts a time in a hook stops the run.
   - A hook that a build or fix turn writes where git ignores it in the run's worktree, as husky's `.husky/_`, stops nothing:
@@ -340,8 +341,18 @@ All notable changes to pharn-loop are recorded here. The format follows
     its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
     [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
   - Not covered: what a turn of a run beside this one sets while this one is at its entry
-    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), a file of the commit that your own hook runs, unless `gateFiles` names it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), and a file named in `.git/info/exclude`
-    ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
+    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), and a file of the commit that your own hook runs, unless
+    `gateFiles` names it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+- A turn, or a test, can no longer have a search or a linter of the gate pass over a file of the commit by naming it in
+  `.git/info/exclude` ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): `rg`, Biome and others leave out what is named
+  there, though git tracks it. The run stops `needs-person (gate-command-changed)` and names the file. `src/a.js` there names each
+  `a.js` below `src/`, as ripgrep 14 can take it. A new line that names no file of the commit stops nothing, so an agent or an
+  editor can keep its own files out of `git status` there. Two kinds do stop the run: a line that git cannot be asked about,
+  such as one with a brace alone, and a line with `!` where another line names a file of the commit, unless plain lines with
+  `!` take each such file back (`docs/LIMITS.md`). `.ignore` and `.rgignore` are gate files now, as `.gitignore` is: a turn
+  that changes one stops the run. Not covered: a file in a submodule ([CORE-1666](https://linear.app/pharn-dev/issue/CORE-1666)), an `info/exclude` that a test makes in a directory `.git`
+  further down in the work tree ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)), and a search of two directories
+  or more with ripgrep 14 or 15, which can take a file of one for a file of the other.
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
   `.gitattributes` it commits or one git ignores ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)):
   pharn-guard 0.17.0 is red for a Markdown or agent instruction file whose text git does not show.
@@ -425,8 +436,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   file it covers, and goes on while none does. A file the agent changed and staged or committed itself is cleaned again
   whatever its filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
   is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. Not
-  covered: a filter the turn unsets, makes print what it reads or takes off the file, a staged file it leaves off the
-  disk, and a file it commits inside a submodule ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+  covered: a file the turn commits inside a submodule, and a filter it changes outside the repository or whose script of the
+  repository it changes ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604), `docs/LIMITS.md`).
+- A file that a turn staged or committed as it is on disk, and then left off the disk marked skip-worktree, no longer
+  reaches a green run unconverted ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)): the run stops `terminal (git-error)`
+  and names it. One the turn put under a filter and left off the disk, such as a secret put under git-crypt, is delivered
+  converted, where it stayed in plaintext. Where the turn left a link that leads nowhere in the file's place, the run
+  delivers the link. A file your agent's git took off the disk in a sparse checkout, staged converted, is delivered as
+  before; one it merged there from a branch that holds it unconverted stops the run too. So does a changed file that a
+  `.gitattributes` git ignores takes from its filter, which was delivered as it was on disk and did not show in the diff.
 - A turn that does nothing no longer counts as a change because a clean filter writes a file, such as a log or a cache,
   while the driver commits the turn ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). The run could end green on an
   empty squash, or on what the filter had written. The driver now takes back what a filter wrote in the run's worktree before

@@ -882,7 +882,14 @@ describe("the default gate files", () => {
   });
 
   test("hold the ignore files of the formatters and linters, and not conftest.py, which tests edit", () => {
-    for (const pattern of [".gitignore", ".prettierignore", ".eslintignore", ".stylelintignore"]) {
+    for (const pattern of [
+      ".gitignore",
+      ".ignore",
+      ".rgignore",
+      ".prettierignore",
+      ".eslintignore",
+      ".stylelintignore",
+    ]) {
       expect(DEFAULT_GATE_FILES).toContain(pattern);
     }
     expect(DEFAULT_GATE_FILES).not.toContain("conftest.py");
