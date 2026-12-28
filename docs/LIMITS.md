@@ -726,7 +726,9 @@
   - **Code that a program in `.git` writes, when a setting of yours names it in a way that only a shell resolves.** An alias
     `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
     `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
-    the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed, quoted or not.
+    the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed, also in single quotes or with backslashes,
+    with a space in its name, or in an `sh -c`. Not one written as `$'x.sh'`, nor one with a space in its name in an
+    `sh -c` inside another.
   - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
     over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
@@ -1678,7 +1680,8 @@
     `info/exclude`, with a hash of its content. After each later step, a file added, removed or
     changed against that record is a difference, named `ignored file`. A new `.gitignore` that a build or fix turn leaves
     where git ignores it, as pytest, ruff, `python3 -m venv` and husky write in a directory of their own, stops nothing: the
-    round's start removes it. Before that turn there is no
+    start of the next round removes it with all it ignores, also a new file of the code that the turn wrote beside it. One that
+    a test turn leaves stops the run, since no such round follows that turn. Before the first agent turn there is no
     record: a gate file git ignores that the setup command writes, and an entry command reads, is
     not compared.
   - **The repository's hooks and git settings** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)), which no commit holds and which
@@ -1686,14 +1689,22 @@
     the directory `core.hooksPath` names; each setting of `.git/config`, of `config.worktree` and of the files they
     include, whatever an include's condition says; `.git/info/attributes` and `grafts`; and each file in the repository's git directory
     or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper or the file of `GIT_CONFIG`,
-    which `git config` alone reads. A worktree
+    which `git config` alone reads, but not what that file names in turn. A worktree
     that was there at the record counts to the end of the run, also when git's record of it is moved away. Where a
     symbolic link leads counts, and so does a directory that cannot be listed. So do the hooks, settings and attributes in
     the git directory of each submodule checked out in the run's worktree, from one gate command of a round to the next: a
     round makes those directories again. Nothing is turned off, and nothing in your repository is written: your
     hooks and helpers run in these commands as they do for you. The gits that read all this are the driver's, which run no hook
-    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes. When git gives no answer at all, as when a file it reads
-    is a pipe, the run stops `terminal (git-error)` within about five minutes, and the summary says so.
+    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes. When git gives no answer at all, since its configuration is
+    a pipe or includes one, the run stops within about five minutes, and the summary says so. `run`, `status`, `resume` and
+    `clean` say it too where the git of your checkout reads that file, after 30 seconds or, where they read all this, 2 minutes,
+    and `clean` keeps the run: look at that file first. `clean` also keeps a run that has not stopped when git is that slow once, since a `resume` may go on with it.
+    - **Not every read has such a limit** ([CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)), since a checkout can take
+      long. Where a pipe stands for another file that git reads, such as `.git/info/exclude`, `.git/packed-refs`, a `.gitignore`
+      or `.gitattributes` in the run's worktree or the configuration of a submodule checked out there, the commit of an agent
+      turn's work ends after 30 minutes, and after a gate command the run, or its summary, waits until you end it. A setting
+      whose value is a path of many thousand parts stops the run `terminal (git-error)`, and the next `run` refuses without a
+      word of which setting it is.
     - **When.** They are recorded once, just before the run's first agent turn, after the entry's setup and gate commands.
       They are held against that record after each agent turn, before the driver commits it, so that no filter the turn set
       runs in that commit, and again after the commit; after each later setup command; and after each gate command, before
@@ -1709,7 +1720,7 @@
       or a setting.
     - **What git ignores in the run's worktree** goes at the start of a round, so it may be gone. A hook that a build or
       fix turn writes there stops nothing, since a round follows, as with an `npm install` that installs husky's `.husky/_`
-      where `core.hooksPath` names it already. The `.gitignore` that such a tool writes beside them stops nothing either. A hook that `gateFiles` covers stays in a round, and counts. One that a test turn, a setup or a gate command writes there counts.
+      where `core.hooksPath` names it already. A new `.gitignore` that such a tool writes beside them stops nothing either. A hook that `gateFiles` covers stays in a round, and counts. One that a test turn, a setup or a gate command writes there counts.
     - **What a stop says.** The stop names each hook, setting and file, and the summary and `status` say for each what
       it was and is, as text, also after a turn that failed or asked questions. The run's state, a file in your git directory
       that only your account may read, holds a hash and the same text. No value is in either for a key that names a password, a token, a key, a header, a proxy or a
@@ -1743,7 +1754,8 @@
       - When git cannot read the configuration, `run` and `accept` both refuse and take nothing: repair the file first.
         `accept` also takes nothing while a hook cannot be read or a directory of hooks cannot be listed, since it could not
         name what is there: set its mode right first. When the file of the run cannot be read, as one of another version,
-        `accept` shows all that is there now.
+        `accept` shows all that is there now, but for a program that a setting of the repository names and the file that
+        `GIT_CONFIG` names ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)): read those yourself.
       - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
         writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
         `git-settings` refuse any other, and say what to remove.

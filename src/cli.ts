@@ -604,6 +604,9 @@ async function runMarked(
   // Before any git that could start a program an earlier run's turn left: those of this reading start none.
   const changed = await changedByRuns(repository, io, context);
   if (changed !== null) return refuse(io, changed);
+  // The gits that follow have no limit of their own.
+  const silent = noAnswer(git, context.cwd);
+  if (silent !== null) return refuse(io, `cannot start: ${lookAt(silent)}`);
   let root: string;
   try {
     root = git.toplevel(context.cwd);
@@ -2109,6 +2112,8 @@ async function cleanOne(
       const oldGit = gitVersionProblem(context.env);
       if (oldGit !== null) return { kind: "failed", why: `${escapeControlCharacters(problem.why)}, and ${oldGit}` };
     }
+    const silent = noAnswer(git, root);
+    if (silent !== null) return { kind: "failed", why: lookAt(silent) };
     const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
@@ -2370,9 +2375,22 @@ async function whyUnfinished(
     const here = gitProblem.elsewhere === true ? " from this directory" : state.git === null ? " with a PATH" : "";
     return { ...result, unresumable: `cannot be resumed${here}: ${escapeControlCharacters(gitProblem.why)}` };
   }
+  // Where git gives no answer in time, nothing says that no resume can go on with it: it can be slow once. Kept at each of
+  // the reads that have such a limit, since the look before this one says nothing of the next.
+  const silent: string[] = [];
+  const noting = (error: unknown): never => {
+    if (error instanceof ReadTimeLimitError) silent.push(error.message);
+    throw error;
+  };
   const blocked = resumeBlocker(state, {
     isAlive,
-    head: git.head,
+    head: (root) => {
+      try {
+        return git.head(root);
+      } catch (error) {
+        return noting(error);
+      }
+    },
     tree: git.tree,
     treeWithout: git.treeWithout,
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
@@ -2381,9 +2399,15 @@ async function whyUnfinished(
   const why =
     blocked?.reason ??
     (await settingsRefusal(state, {
-      gitSettingChanges: gitSettingChangesPort(env),
-      hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
+      gitSettingChanges: (request) => gitSettingChangesPort(env)(request).catch(noting),
+      hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change).catch(noting),
     }));
+  if (silent[0] !== undefined) {
+    return {
+      ...result,
+      keep: `nothing says whether a resume can go on with it: ${escapeControlCharacters(silent[0])}`,
+    };
+  }
   if (why === null) return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
   return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
 }
@@ -2511,7 +2535,7 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * where the work is and why git says nothing.
  */
 export function whereLines(state: RunState, git: Git, root: string): string {
-  const silent = noAnswer(state, git, root);
+  const silent = noAnswer(git, root);
   if (silent !== null) {
     return (
       `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}` +
@@ -2547,12 +2571,16 @@ export function whereLines(state: RunState, git: Git, root: string): string {
   );
 }
 
+/** What a command that cannot go on without git's answer says of `silent`, which noAnswer gave. */
+const lookAt = (silent: string): string => `${escapeControlCharacters(silent)}. Look at that file, then try again`;
+
 /**
- * Why git says nothing in the repository of `state`, a run stopped since its settings could not be read, or null when it
- * answers. Each of the summary's gits would wait as long as the first.
+ * Why git says nothing in the work tree at `root`, or null when it answers. Asked before the gits of a summary, of a clean
+ * and of a new run, which have no limit of their own: each would wait for good. Of a run it is asked whatever its state says:
+ * the stop can name the pipe, which only the git of another work tree reads, or come before any record, and a run whose driver
+ * was killed has none.
  */
-function noAnswer(state: RunState, git: Git, root: string): string | null {
-  if (state.stop === null || state.gitSettingChanges !== null) return null;
+function noAnswer(git: Git, root: string): string | null {
   try {
     git.head(root);
     return null;

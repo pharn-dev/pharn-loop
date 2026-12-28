@@ -540,7 +540,10 @@ export function replacingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
-/** The error of a read of a base's files (`filesOf`) or of HEAD (`head`) that was killed at its time limit: it says nothing of them. */
+/**
+ * The error of a read of a base's files (`filesOf`), of HEAD (`head`) or of what a git reads here (`readAsJudge`) that was
+ * ended at its time limit: it says nothing of them.
+ */
 export class ReadTimeLimitError extends Error {}
 
 /** The error of a read of files whose content the repository lacks, by a git that fetches nothing (`filesOf`). */
@@ -1179,7 +1182,8 @@ async function runGit(
     });
     if (ended.timedOut) {
       const cause = `${what} was killed at its limit of ${limitMs / 1000}s`;
-      throw new Error(`${cause}, in git ${args.join(" ")}: ${said.text().trim() || "git said nothing"}`, { cause });
+      const why = `${cause}, in git ${args.join(" ")}: ${said.text().trim() || "git said nothing"}`;
+      throw new ReadTimeLimitError(why, { cause });
     }
     if ("spawnError" in ended) throw new Error(ended.spawnError);
     if (ended.exitCode !== 0) throw failure(args, said.text(), ended.exitCode);
@@ -1213,7 +1217,8 @@ export async function readAsJudge<T>(
   const signals = holdSignals();
   const deadline = performance.now() + limitMs;
   const inTime = (): void => {
-    if (performance.now() > deadline) throw new Error(`${what} was ended at its limit of ${limitMs / 1000}s`);
+    if (performance.now() > deadline)
+      throw new ReadTimeLimitError(`${what} was ended at its limit of ${limitMs / 1000}s`);
   };
   try {
     const given = await read(async (args, input) => {

@@ -433,6 +433,27 @@ const FORMS: Form[] = [
     command: "git x",
     names: 'git file ".git/mine"',
   })),
+  // A name that holds what ends a word elsewhere.
+  ...Object.entries({
+    "with a space, in quotes": ["my tool.sh", '"$(git rev-parse --git-common-dir)/my tool.sh"'],
+    "with a space, after a backslash": ["my tool.sh", "$(git rev-parse --git-common-dir)/my\\ tool.sh"],
+    "with a space, for a shell that it starts": [
+      "my tool.sh",
+      `sh -c '"$(git rev-parse --git-common-dir)/my tool.sh" --quiet'`,
+    ],
+    "with a space, after a variable": ["my tool.sh", 'd="$(git rev-parse --git-common-dir)" && "$d/my tool.sh"'],
+    "with brackets": ["x(1).sh", '"$(git rev-parse --git-common-dir)/x(1).sh"'],
+    "with an equals sign": ["a=b.sh", '"$(git rev-parse --git-common-dir)/a=b.sh"'],
+  }).map(([how, [file = "", command = ""]]) => ({
+    name: `a file of the repository that a recorded alias names after a command, ${how}`,
+    before: () => {
+      harmless(join(git, file));
+      set("alias.x", `!${command}`);
+    },
+    turn: () => plant(join(git, file)),
+    command: "git x",
+    names: `git file ".git/${file}"`,
+  })),
   {
     name: "the file that GIT_CONFIG names, which git config alone reads",
     before: () => {

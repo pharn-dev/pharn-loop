@@ -944,7 +944,7 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
       ),
     );
     rmSync(pipe);
-    const rest = whereLines(state, short, repo.dir);
+    const rest = whereLines(state, git, repo.dir);
     expect(rest).toContain("not committed: the work of the last turn");
     expect(rest).not.toContain("\ngit: ");
     // Where git gives another error, the summary says what it can.

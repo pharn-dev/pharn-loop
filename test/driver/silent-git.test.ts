@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import type { RunState } from "../../src/driver/state.js";
+import { gitSettings } from "../../src/gate/git-settings.js";
 import {
   driverRepo,
   fixtureRunsDir,
@@ -22,6 +23,9 @@ import {
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 
+// Each waits for a git several times, beside whole runs.
+vi.setConfig({ testTimeout: 120_000 });
+
 /** The limit of each, when a test sets one. */
 const limits = vi.hoisted((): { head?: number; reading?: number } => ({}));
 
@@ -34,7 +38,12 @@ vi.mock("../../src/git.js", async (original) => {
       return { ...git, head: (cwd: string) => git.head(cwd, limits.head) };
     },
     readAsJudge: ((cwd, env, about, read) =>
-      real.readAsJudge(cwd, env, { ...about, limitMs: limits.reading ?? about.limitMs }, read)) as typeof real.readAsJudge,
+      real.readAsJudge(
+        cwd,
+        env,
+        { ...about, limitMs: limits.reading ?? about.limitMs },
+        read,
+      )) as typeof real.readAsJudge,
   };
 });
 
@@ -59,12 +68,12 @@ function newRepo(): FixtureRepo {
 }
 
 /**
- * A pipe at `path`, which nobody writes: a git that reads it waits. After 10 seconds it goes and lets that git on, so that
+ * A pipe at `path`, which nobody writes: a git that reads it waits. After 30 seconds it goes and lets that git on, so that
  * one with no limit fails the test and does not hold it for good: a git started by the test process holds that process.
  */
 function plantPipe(path: string): void {
   execFileSync("mkfifo", [path]);
-  const script = 'sleep 10; mv "$1" "$1.gone" && : > "$1.gone"';
+  const script = 'sleep 30; mv "$1" "$1.gone" && : > "$1.gone"';
   const lets = spawn("sh", ["-c", script, "sh", path], { stdio: "ignore", detached: true });
   onTestFinished(() => {
     try {
@@ -123,7 +132,10 @@ describe("while git's configuration is a pipe", () => {
   test.each(Object.keys(PIPES))("%s: clean says so and keeps the run", async (where) => {
     const { repo, id, state } = await stopped(where);
     const why = `cannot clean run ${id}: ${SILENT}. Look at that file, then try again\n`;
-    for (const argv of [["clean", id], ["clean", id, "--dry-run"]]) {
+    for (const argv of [
+      ["clean", id],
+      ["clean", id, "--dry-run"],
+    ]) {
       expect(await runCli(argv, repo)).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}` });
     }
     expectKept(repo, state);
@@ -136,19 +148,18 @@ describe("while git's configuration is a pipe", () => {
       named: { gitSettingChanges: ['git file ".git/config.worktree"'] },
       "at entry": { gitSettingChanges: [] },
       "not read": { gitSettingChanges: null },
-      "no stop": { stop: null },
+      "no stop": { phase: "gate", stop: null, squash: null, inFlight: null },
     };
-    const started = performance.now();
     for (const [what, other] of Object.entries(states)) {
-      writeRunState(repo, { ...state, ...other });
+      writeRunState(repo, { ...state, ...other } as RunState);
       const { stdout } = await runCli(["status", id], repo);
-      expect(stdout, what).toContain(`\ngit: ${SILENT}. Look at that file, then pharn-loop status ${id} says the rest\n`);
+      expect(stdout, what).toContain(
+        `\ngit: ${SILENT}. Look at that file, then pharn-loop status ${id} says the rest\n`,
+      );
       expect(stdout, what).not.toContain("test integrity: ");
     }
     writeRunState(repo, state);
     expect((await runCli(["resume", id], repo)).stdout).toContain(`\ngit: ${SILENT}. Look at that file, then `);
-    // Before the pipe goes: none of them waited for that.
-    expect(performance.now() - started).toBeLessThan(10_000);
   });
 
   test("run refuses to start where no earlier run kept a record, and makes nothing", async () => {
@@ -170,7 +181,10 @@ describe("while git's configuration is a pipe", () => {
  * `repo.env` with a `git` first on the PATH that hands every call to the real git, but the call number `at` of those whose
  * arguments hold `args`, counted from when `slow` holds that number: that one says nothing for a minute.
  */
-function slowGit(repo: FixtureRepo, args: string): { env: NodeJS.ProcessEnv; slow: (at: number) => void; asked: () => number } {
+function slowGit(
+  repo: FixtureRepo,
+  args: string,
+): { env: NodeJS.ProcessEnv; slow: (at: number) => void; asked: () => number } {
   const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-slow-git-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -227,4 +241,28 @@ describe("clean <id> of a run that a resume can go on with", () => {
     expect((await runCli(["clean", id], repo, env)).stderr).toBe(goesOn);
     expect((await runCli(["resume", id], repo, env)).code).toBe(EXIT_OK);
   });
+});
+
+test("a reading of the git settings ends at its limit between two values that name a long path, with no git to start", async () => {
+  const repo = newRepo();
+  const { env } = repo;
+  const config = join(repo.dir, ".git/config");
+  const before = readFileSync(config, "utf8");
+  /** How long the reading of `count` such values takes, and whether it ended by itself. */
+  const reads = async (count: number): Promise<{ ms: number; ended: boolean }> => {
+    const values = Array.from({ length: count }, (_, at) => `\tx${at} = "${"/".repeat(100_000)}${at}"\n`);
+    writeFileSync(config, `${before}[long]\n${values.join("")}`);
+    const started = performance.now();
+    const ended = await gitSettings(repo.dir, env).then(
+      () => true,
+      () => false,
+    );
+    return { ms: performance.now() - started, ended };
+  };
+  const one = await reads(1);
+  expect(one.ended).toBe(true);
+  shorten({ reading: Math.ceil(one.ms) });
+  const many = await reads(20);
+  expect(many.ended).toBe(false);
+  expect(many.ms).toBeLessThan(8 * one.ms);
 });

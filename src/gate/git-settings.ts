@@ -167,6 +167,12 @@ async function settingsOf(git: ReadGit, root: string, ...args: string[]): Promis
 
 const fromHome = (path: string, home: string): string => (path.startsWith("~/") ? `${home}${path.slice(1)}` : path);
 
+/** The words of `command` as a shell takes them, each quote and backslash that it reads out. */
+const shellWords = (command: string): string[] =>
+  (command.match(/(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\;&|()<>])+/gs) ?? []).map((word) =>
+    word.replace(/'([^']*)'|\\(.)|"/gs, (_, literal?: string, next?: string) => literal ?? next ?? ""),
+  );
+
 /**
  * The words of the command `value` that may name a file: as a shell takes them, and split at each quote and operator too,
  * for a command inside another; and `value` whole, for a program that no shell starts. A name alone at its start is one a
@@ -174,26 +180,30 @@ const fromHome = (path: string, home: string): string => (path.startsWith("~/") 
  */
 function wordsOf(value: string, home: string): string[] {
   const command = value.replace(/^\s*!/, "").replace(/\$(?:HOME\b|\{HOME\})/g, () => home);
-  const quoted = command.match(/(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\;&|()<>])+/gs) ?? [];
-  const lists = [
-    [command.trim()],
-    quoted.map((word) =>
-      word.replace(/'([^']*)'|\\(.)|"/gs, (_, literal?: string, next?: string) => literal ?? next ?? ""),
-    ),
-    command.split(/[\s'"`;&|(){}<>=]+/),
-  ];
+  const lists = [[command.trim()], shellWords(command), command.split(/[\s'"`;&|(){}<>=]+/)];
   const words = lists.flatMap((list) => list.filter((word, index) => word !== "" && (index > 0 || word.includes("/"))));
   return [...new Set(words.map((word) => fromHome(word, home)))];
 }
 
 /**
  * What follows a command or a variable in the words of `value`, as `/x.sh` in `"$(git rev-parse --git-common-dir)/x.sh"`:
- * as it is written, and with every quote and backslash out, as the shell reads `"$(...)"/'x.sh'` and `$(...)/x\.sh`.
+ * as it is written, and with every quote and backslash out, as the shell reads `"$(...)"/'x.sh'` and `$(...)/x\.sh`. Then
+ * the rest of each word of the shell, and of a shell that it starts, for a name with a space or a bracket in it.
  */
-const endsOf = (value: string): string[] =>
-  [value, value.replace(/\\(.)|['"]/gs, "$1")].flatMap((written) =>
+function endsOf(value: string): string[] {
+  const plain = [value, value.replace(/\\(.)|['"]/gs, "$1")].flatMap((written) =>
     [...written.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end),
   );
+  const words = shellWords(value);
+  const rests = [...words, ...words.flatMap(shellWords)].flatMap((word) =>
+    // A word that an unquoted command is part of ends and starts at its brackets.
+    [...word.matchAll(/(?:^|\)|`|\$\w+|\})(?=\/.)/gs)].map(({ index, 0: before }) => word.slice(index + before.length)),
+  );
+  return [...new Set([...plain, ...rests.filter((rest) => rest.length <= LONGEST_PATH)])];
+}
+
+/** The longest path a system here opens, in bytes: Linux's. */
+const LONGEST_PATH = 4096;
 
 /** How a reading takes what it cannot read, and whose hooks and settings it takes. */
 export interface ReadingOptions {
@@ -424,6 +434,8 @@ async function readSettings(
    * turn did not set it there: `comes`.
    */
   const take = async ({ file, key, value }: Setting, comes: Passes): Promise<void> => {
+    // No git runs for most of them, and a long path in one takes seconds.
+    inTime();
     if (!INCLUDE.test(key)) {
       follow(key, value, comes);
       return;
@@ -485,6 +497,7 @@ async function readSettings(
   /** Adds each of `files`, which are named, with what is there. */
   const addFiles = (): void => {
     for (const [path, comes] of files) {
+      inTime();
       const { kind, what, shows } = contentOf(path);
       if (kind === "unreadable") unread("file", path, shows);
       const place = placeOf(path);
