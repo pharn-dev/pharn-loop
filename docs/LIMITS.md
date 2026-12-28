@@ -295,7 +295,7 @@
     `coverage.include` names the files no test loads as the disk does, and where git holds `src/Lib/a.js` and
     `src/lib/b.js` the disk has one directory for both. In such a repository an import by the disk's name passes when it
     runs none of the file's lines and the report also records them under git's name, or when the file has no line to
-    record. The fix names the file and says to load it by the name git holds, or to rename it with `git mv`. An import
+    record. The fix names the file and says to load it by the name git holds, or to rename it. An import
     with every line tested is red for it too. When the wrong name is in a gate file, such as an alias in `tsconfig.json`,
     only a person can change it. The rule cannot see such an import where the tool names every file as the disk does, as
     jest 29 does, and vitest on Vite 6 or 7 (read from their sources, not run): the file's lines count, and the import
@@ -806,12 +806,9 @@
     a file system would refuse every Mac with the default one
     ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576), [measured](../measurements/letter-case.md)). An import
     in another letter case than the commit's name of a file the coverage report names, and `Lib/calc.js` that loads the
-    `./impl.js` which the commit holds in `lib/`, are red (above). So is an honest turn that renames a file on disk
-    in letter case alone and loads the new name: with `core.ignoreCase=true`, which git sets on macOS, git keeps the
-    old name ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). The fix turn is told to use `git mv`, which
-    makes it green. Run the gate on Linux when the code must run there. Or put the run's worktree on a case-sensitive
-    volume, by `XDG_STATE_HOME`: code that asks the file system is red there, and the squash of a rename on disk holds
-    the new name. Code that asks for the platform still passes there.
+    `./impl.js` which the commit holds in `lib/`, are red (above). Run the gate on Linux when the code must run there.
+    Or put the run's worktree on a case-sensitive volume, by `XDG_STATE_HOME`: code that asks the file system is red
+    there. Code that asks for the platform still passes there.
   - **A file a clean filter should convert, delivered as it is on disk with no filter failing.** A turn can stage the
     file as it is and leave it off the disk, marked skip-worktree, so there is nothing for the driver's commit to clean.
     Git LFS and git-crypt run as recorded before the first step, and a round stops on a git-crypt file the commit
@@ -1338,7 +1335,10 @@
        `git sparse-checkout disable` in a sparse one, and commit the result. That works on a detached HEAD too, as
        on a release tag: run from that commit. Where Git LFS or git-crypt does it and the base has to stay as it is, take
        the filter out of git's configuration for the run. Every file is hashed again for this, also one a round would pass over
-       because its stat did not change, so a base that some runs got through is refused now.
+       because its stat did not change, so a base that some runs got through is refused now. On macOS so is a base
+       that holds some names with composed letters (NFC) and some with decomposed ones (NFD), when the run's worktree is on an
+       HFS+ volume, which decomposes them all: put it on an APFS one, by `XDG_STATE_HOME`
+       ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)).
 
     This reads every file of the base twice, once per run, and runs the `clean` filter of Git LFS and git-crypt over
     every file one keeps, and no other `clean` filter. That is not measured for a large Git LFS project. What a turn commits is still judged at its
@@ -2183,7 +2183,13 @@
   `.gitattributes` set `text=auto` is in it with LF, and with `core.fileMode` false an executable file is no longer
   executable. The run can end green on that, also after a turn that did nothing (known gap above): the diff shows it. With both
   on, a gate command that runs `git status` counts as one that changed such an ignored file, which blocks the run at entry
-  ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). The driver's commits are not signed. git
+  ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A file or a directory that a turn renames on disk in
+  letter case alone is in the commit by its new name, as after `git mv`, also where the file system finds it by both, as
+  macOS's does by default ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601), [measured](../measurements/letter-case.md)).
+  Three things keep their old name there until `git mv` renames them: what is in a directory that the commit before holds in
+  two letter cases, such as `src/Lib/a.js` and `src/lib/b.js`, since a checkout makes one directory for both and nothing says
+  that a turn renamed it; a file that git both tracks and ignores; and a submodule. A new name that a turn gives such a file
+  in the index alone, and commits itself, goes back to the one on disk. The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. The driver commits
   a turn on the run's branch, by its name, and moves no other: HEAD only says which commit the turn built on
   ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). A turn that switches to a new branch, detaches HEAD or

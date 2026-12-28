@@ -186,6 +186,13 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- On macOS a file or a directory that a turn renamed on disk in letter case alone kept its old name in the run's commits
+  ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). The run was green on a squash without the rename, or stopped
+  at its cap when the turn changed nothing else. With `core.ignoreCase=false` in your configuration the squash held both
+  names. The commit now has the new name alone, as after `git mv`.
+- On macOS `run` refused a base that holds a file under a decomposed (NFD) name, such as an `é` of two characters in a file
+  committed on Linux, with advice that did not help ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). It now
+  takes such a base, and the file keeps its name.
 - The driver no longer commits a turn on a branch of yours ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). It
   committed on the branch HEAD named, so a turn or a clean filter that pointed HEAD at `main` had `main` move, and the run said green and
   could not be squashed. It now moves the run's branch alone, by its name. A turn that switched to a new branch,
@@ -204,10 +211,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   stops when git cannot read such a file, unless a partial clone lacks it.
 - On macOS, code that loads `impl.js` as `./Impl.js` passed ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)): the
   coverage report then names a file the commit does not hold, so its untested lines did not count, and the code fails on
-  Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it with
-  `git mv`. A file renamed on disk in letter case alone is red until then. The output of a round now also says why a
-  coverage report was not checked. Not covered yet: a file loaded by its whole path in another letter case, which node
-  leaves out of the report, a file no coverage report names, such as a JSON file, and an import under a tool that names
+  Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it. The output
+  of a round now also says why a coverage report was not checked. Not covered yet: a file loaded by its whole path in
+  another letter case, which node leaves out of the report, a file no coverage report names, such as a JSON file, and an import under a tool that names
   every file as the disk does, such as jest 29
   ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)); a base that sets `coverage.root` in `.pharn/ci.yml`
   ([CORE-1639](https://linear.app/pharn-dev/issue/CORE-1639)); and a file that a test loads through a link, with
