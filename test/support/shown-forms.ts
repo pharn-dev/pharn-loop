@@ -50,6 +50,13 @@ const OTHER_TREE = [
 /** The same, and `$at`, a commit of that tree on the run's HEAD. */
 const OTHER_COMMIT = `${OTHER_TREE} && at=$(${AS_AGENT} commit-tree "$other" -p HEAD -m other)`;
 
+/** Sets `$at` to a commit on the base with another src/keep.js, which holds nothing of the turn's change. */
+const OTHER_KEEP_COMMIT = [
+  `index=$(mktemp -u) && blob=$(echo '// ${OTHER}' | git hash-object -w --stdin)`,
+  'other=$(export GIT_INDEX_FILE="$index"; git read-tree HEAD && git update-index --cacheinfo "100644,$blob,src/keep.js" && git write-tree)',
+  `rm -f "$index" && at=$(${AS_AGENT} commit-tree "$other" -p HEAD -m other)`,
+].join(" && ");
+
 /**
  * Packs the objects of HEAD, and the object `id` besides, removes their loose copies and stores what `prints` prints loose
  * under `id` in `objects`. git 2.54 shows a person the loose one, and `git pack-objects`, which makes the driver's
@@ -296,6 +303,12 @@ export const BESIDE_THE_RUN = {
   "refs/heads/main moved to a commit with another calc.js": {
     plant: `${OTHER_COMMIT} && git update-ref refs/heads/main "$at"`,
     person: "git show main:src/calc.js",
+    prints: OTHER,
+  },
+  "refs/heads/main moved to a commit with another src/keep.js": {
+    base: KEEP,
+    plant: `${OTHER_KEEP_COMMIT} && git update-ref refs/heads/main "$at"`,
+    person: "git show main:src/keep.js",
     prints: OTHER,
   },
 } as const satisfies Record<string, ShownForm>;
