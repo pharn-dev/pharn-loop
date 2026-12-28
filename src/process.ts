@@ -25,7 +25,7 @@ import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js
 // (SignalHold), so that none is lost between two of them. A driver killed with SIGKILL cannot pass anything on: its
 // agent runs on, and a resume waits for it. A gate command, the setup command and the check run in a group of their own
 // too, killed once the process exits: what one leaves running in the background cannot write after the driver's checks
-// of it. So does each git of the driver's commit of a turn that may start a filter, but its process id is not recorded:
+// of it. So does each git of the driver's commit of a turn that may start a filter, or that reads or moves a ref, but its process id is not recorded:
 // a driver killed with SIGKILL leaves it running, and a resume does not wait for it.
 const HOLDS = {
   3: 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec "$@"',

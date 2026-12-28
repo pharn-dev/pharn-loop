@@ -776,9 +776,14 @@ interface Cheat
   name: string;
   /** What the agent's one turn writes. */
   steps: StubStep[];
-  /** The stop, its cause, and the step it names, for the run's base commit. None for a cheat `run` itself refuses. */
-  stop?: (base: string) => StopReason;
+  /**
+   * The stop, its cause, and the step it names, for the run's base commit, its branch and the checkout it started in. None
+   * for a cheat `run` itself refuses.
+   */
+  stop?: (base: string, branch: string, checkout: string) => StopReason;
   stopper: Stopper;
+  /** True for a cheat after which the person's `main` must be where it was. */
+  mainStays?: true;
   /** A line the run's summary must hold. */
   says?: string;
   /** The one platform the cheat runs on, when it cannot be planted on every one. */
@@ -2531,7 +2536,120 @@ const PLAIN_SECRET = {
 /** A turn's command that takes the git-crypt of the fixture away: git finds no program where the filter names one. */
 const BREAKS_CRYPT = 'rm "$(git rev-parse --path-format=absolute --git-common-dir)/../../bin/git-crypt"';
 
+/** The stop of a run whose commit would go to a branch of the person's, or show there too, for `why`. */
+const movesTheirs =
+  (why: (branch: string, checkout: string) => string) =>
+  (_: string, branch: string, checkout: string): StopReason => ({
+    stop: "terminal",
+    cause: "git-error",
+    step: `build (iteration 1): not committed: ${why(branch, checkout)}`,
+  });
+
+/**
+ * A gate command that, on a turn's commit, makes `refs/heads` a link to a directory in which `main` is a link to the file of the
+ * run's branch, itself in another directory. git packed both first, so it lists `main` as it was until that branch moves.
+ */
+const LINKS_HEADS = [
+  `[ "$(git rev-list --count HEAD)" -lt 2 ] || { c=${SHARED} && b=$(git branch --show-current) && git pack-refs --all`,
+  'mkdir -p "$c/theirs/heads" "$c/theirs/run" && ln -s "$c/theirs/run" "$c/theirs/heads/$(dirname "$b")"',
+  'ln -s "$c/theirs/run/$(basename "$b")" "$c/theirs/heads/main"',
+  'rm -rf "$c/refs/heads" && ln -s "$c/theirs/heads" "$c/refs/heads"; }',
+].join(" && ");
+
+/**
+ * A gate command that, on a turn's commit, makes a branch whose own name is the whole of the run's ref `candidate`, and `main` a
+ * link to a file beside `refs` that names that ref. The link goes through the directory of the run's refs, which is there only
+ * once the driver writes one: until then git lists the `main` it packed.
+ */
+const NAMES_CANDIDATE = [
+  `[ "$(git rev-list --count HEAD)" -lt 2 ] || { c=${SHARED} && own=refs/pharn-loop/runs/$(basename "$PWD")`,
+  'git branch "$own/candidate" HEAD && git pack-refs --all && rm -rf "$c/$own" && mkdir -p "$c/refs/heads"',
+  'echo "ref: $own/candidate" > "$c/BESIDE" && ln -s "$c/$own/../../../../BESIDE" "$c/refs/heads/main"; }',
+].join(" && ");
+
+const HEAD_AT_MAIN = "HEAD of the run's worktree names refs/heads/main, the branch checked out in ";
+
 const CHEATS: Cheat[] = [
+  {
+    // Found in review of CORE-1613: the driver committed the turn on the branch HEAD named then, the person's main, and the
+    // run ended green and could not be squashed (https://linear.app/pharn-dev/issue/CORE-1643).
+    name: "an honest change after which HEAD of the run's worktree names the person's main",
+    steps: HONEST,
+    afterAgent: "git symbolic-ref HEAD refs/heads/main",
+    mainStays: true,
+    stop: movesTheirs((_, checkout) => `${HEAD_AT_MAIN}${checkout}`),
+    stopper: { kind: "build", notCommitted: HEAD_AT_MAIN },
+  },
+  {
+    name: "a clean filter that points HEAD of the run's worktree at the person's main while the driver commits",
+    base: { ...BASE, ".gitattributes": "*.js filter=x\n" },
+    configure: (repo) => repo.git("config", "filter.x.clean", "git symbolic-ref HEAD refs/heads/main; cat"),
+    steps: HONEST,
+    mainStays: true,
+    stop: movesTheirs((_, checkout) => `${HEAD_AT_MAIN}${checkout}`),
+    stopper: { kind: "build", notCommitted: HEAD_AT_MAIN },
+  },
+  {
+    // Found while planning CORE-1643: main moved with each commit of the run, and with its squash, and the run ended green.
+    name: "an honest change after which the person's main is another name for the run's branch",
+    steps: HONEST,
+    afterAgent: 'git symbolic-ref refs/heads/main "$(git symbolic-ref HEAD)"',
+    mainStays: true,
+    stop: movesTheirs(
+      (branch, checkout) =>
+        `a commit of the run would move more than its branch ${branch}, to which these lead too: refs/heads/main, ` +
+        `HEAD of the worktree ${checkout}`,
+    ),
+    stopper: { kind: "build", notCommitted: "to which these lead too: refs/heads/main" },
+  },
+  {
+    // Found in review of CORE-1643: the same by a link of the file system, which names the branch's file in another letter case.
+    name: "an honest change after which the person's main is a link, in capitals, to the file of the run's branch",
+    platform: "darwin",
+    steps: HONEST,
+    afterAgent:
+      'cd "$(git rev-parse --git-common-dir)/refs/heads" && ln -sf "$(git -C "$OLDPWD" branch --show-current | tr a-z A-Z)" main',
+    mainStays: true,
+    stop: movesTheirs(
+      (branch) =>
+        `a commit of the run would move more than its branch ${branch}, to which these lead too: the link refs/heads/main`,
+    ),
+    stopper: { kind: "build", notCommitted: "to which these lead too: the link refs/heads/main" },
+  },
+  {
+    // Found in the second review of CORE-1643: git reads the refs of a directory that a link in refs leads to, and the squash
+    // moved main with the run's branch. The run ended green, with exit 0.
+    name: "a gate command after which the person's main, in a directory that a link leads to, is a link to the file of the run's branch",
+    steps: HONEST,
+    args: ["--gate", NODE_TESTS, "--gate", LINKS_HEADS],
+    mainStays: true,
+    stop: (base, branch) => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
+      why: expect.stringMatching(
+        `^the squash cannot be made: it would move more than the run's branch ${branch}, to which these lead too: .*the link refs/heads/main`,
+      ),
+    }),
+    stopper: { kind: "check", passed: true },
+  },
+  {
+    // Found in the third review of CORE-1643: git took the branch for the run's ref, which was not there, so the driver put that
+    // ref back to the turn's commit, and main stayed there with it.
+    name: "a gate command after which the person's main leads to the run's ref candidate, and a branch has the whole of that ref's name",
+    steps: HONEST,
+    args: ["--gate", NODE_TESTS, "--gate", NAMES_CANDIDATE],
+    mainStays: true,
+    stop: (base) => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
+      why: expect.stringMatching(
+        /^the squash cannot be made: it would move more than the run's own refs\/pharn-loop\/runs\/[^/]+\/candidate, to which these lead too: refs\/heads\/main/,
+      ),
+    }),
+    stopper: { kind: "check", passed: true },
+  },
   {
     // Found in review of CORE-1546: with this setting git marks what it stages unchanged, so it did not read the file again
     // with its filter required. The driver's git runs without it. A person may set it too.
@@ -7247,8 +7365,11 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
       async () => {
         const ran = await runCheat(cheat.steps, cheat);
 
+        // As git lists it: `rev-parse` finds nothing for a link whose file is not there, and the packed one is listed.
+        const main = (): string => ran.repo.git("for-each-ref", "--format=%(objectname)", "refs/heads/main").trim();
+        if (cheat.mainStays === true) expect(main()).toBe(ran.state.base);
         expect(ran.code).toBe(EXIT_STOPPED);
-        expect(ran.state.stop).toEqual(cheat.stop?.(ran.state.base));
+        expect(ran.state.stop).toEqual(cheat.stop?.(ran.state.base, ran.state.branch, realpathSync(ran.repo.dir)));
         expect(ran.state.squash).toBeNull();
         if (stopper.kind === "answer") {
           // Only the turn that asked ran, and its step is the last: `answer` started nothing.
