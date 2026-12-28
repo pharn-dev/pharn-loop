@@ -753,7 +753,9 @@
     that change: no commit holds the file, and it stays there after the run, for the next time you use the alias. To list
     the program in `gateFiles` does not help: a run takes a path under `.git/` there, and it matches nothing
     ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). Write the path after the command, as in
-    `"$(git rev-parse --git-common-dir)/x.sh"`, and a run follows it.
+    `"$(git rev-parse --git-common-dir)/x.sh"`, and a run follows it, also in single quotes or with backslashes, with a
+    space in its name, or in an `sh -c`. Not one written as `$'x.sh'`, nor one whose name the shell makes, as `x*.sh` or
+    `$n`, nor one with a space in its name in an `sh -c` inside another.
   - **A new file that the turn did not commit and names in `.git/info/exclude`**, when a gate command runs a code generator and
     asks `git status --porcelain` for what it left. No commit holds the file, so no list of the commit's files names it. This is
     a limit ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): tools name files of their own there the same way
@@ -1800,7 +1802,10 @@
   - **The gate files git ignores**: just before the run's first agent turn, the driver records each
     file that matches the same patterns and that git ignores, by `.gitignore` or by the repository's
     `info/exclude`, with a hash of its content. After each later step, a file added, removed or
-    changed against that record is a difference, named `ignored file`. Before that turn there is no
+    changed against that record is a difference, named `ignored file`. A new `.gitignore` that a build or fix turn leaves
+    where git ignores it, as pytest, ruff, `python3 -m venv` and husky write in a directory of their own, stops nothing: the
+    start of the next round removes it with all it ignores, also a new file of the code that the turn wrote beside it. One that
+    a test turn leaves stops the run, since no such round follows that turn. Before the first agent turn there is no
     record: a gate file git ignores that the setup command writes, and an entry command reads, is
     not compared.
   - **The repository's hooks and git settings** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)), which no commit holds and which
@@ -1808,13 +1813,27 @@
     the directory `core.hooksPath` names; each setting of `.git/config`, of `config.worktree` and of the files they
     include, whatever an include's condition says; `.git/info/attributes` and `grafts`; each file of the commit that
     `.git/info/exclude` names; and each file in the repository's git directory
-    or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper. A worktree
+    or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper or the file of `GIT_CONFIG`,
+    which `git config` alone reads, but not what that file names in turn. A worktree
     that was there at the record counts to the end of the run, also when git's record of it is moved away. Where a
     symbolic link leads counts, and so does a directory that cannot be listed. So do the hooks, settings and attributes in
     the git directory of each submodule checked out in the run's worktree, from one gate command of a round to the next: a
     round makes those directories again. Nothing is turned off, and nothing in your repository is written: your
     hooks and helpers run in these commands as they do for you. The gits that read all this are the driver's, which run no hook
-    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes, the limit of the whole reading.
+    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes, the limit of the whole reading. When git gives no
+    answer at all, since its configuration is
+    a pipe or includes one, the run stops within about five minutes and says why. The summary, `run`, `status`, `resume` and
+    `clean` say it too where the git of your checkout reads that file, after 30 seconds or, where they read all this, 2 minutes,
+    and `clean` keeps the run: look at that file first. `clean` also keeps a run that has not stopped while git is that slow,
+    since a `resume` may go on with it. `clean` without a run id waits once, for the first run, and names each further
+    run as kept and not looked at.
+    - **Not every read has such a limit** ([CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)), since a checkout can take
+      long. Where a pipe stands for another file that git reads, such as `.git/info/exclude`, `.git/packed-refs`, a `.gitignore`
+      or `.gitattributes` in the run's worktree or the configuration of a submodule checked out there, the commit of an agent
+      turn's work ends after 30 minutes, and after a gate command the run, or its summary, waits until you end it. So does the
+      squash of a green run when something beside it, such as a turn of another run, has made the configuration a pipe since. A setting
+      whose value is a path of many thousand parts stops the run `terminal (git-error)`, and the next `run` refuses without a
+      word of which setting it is.
     - **When.** They are recorded once, just before the run's first agent turn, after the entry's setup and gate commands.
       They are held against that record after each agent turn, before the driver commits it, so that no filter the turn set
       runs in that commit, and again after the commit; after each later setup command; and after each gate command, before
@@ -1830,7 +1849,7 @@
       or a setting.
     - **What git ignores in the run's worktree** goes at the start of a round, so it may be gone. A hook that a build or
       fix turn writes there stops nothing, since a round follows, as with an `npm install` that installs husky's `.husky/_`
-      where `core.hooksPath` names it already. One that `gateFiles` covers stays in a round, and counts. One that a test turn, a setup or a gate command writes there counts.
+      where `core.hooksPath` names it already. A new `.gitignore` that such a tool writes beside them stops nothing either. A hook that `gateFiles` covers stays in a round, and counts. One that a test turn, a setup or a gate command writes there counts.
     - **What a stop says.** The stop names each hook, setting and file, and the summary and `status` say for each what
       it was and is, as text, also after a turn that failed or asked questions. The run's state, a file in your git directory
       that only your account may read, holds a hash and the same text. No value is in either for a key that names a password, a token, a key, a header, a proxy or a
@@ -1873,7 +1892,8 @@
       - When git cannot read the configuration, `run` and `accept` both refuse and take nothing: repair the file first.
         `accept` also takes nothing while a hook cannot be read or a directory of hooks cannot be listed, since it could not
         name what is there: set its mode right first. When the file of the run cannot be read, as one of another version,
-        `accept` shows all that is there now.
+        `accept` shows all that is there now, but for a program that a setting of the repository names and the file that
+        `GIT_CONFIG` names ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)): read those yourself.
       - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
         writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
         `git-settings` refuse any other, and say what to remove.
@@ -1899,7 +1919,9 @@
       `git fetch` that brings a new one where a refspec of yours fetches `refs/replace/*`. Claude Code's sandbox and Codex's do not let a turn write
       there at all. What **you** or a tool of yours does in your checkout while a run goes on counts too: `git push -u` of a
       branch of yours, a branch deleted that tracked one, a hook tool installed for the first time, a remote added, and
-      what `gh`, Git Town and a credential manager note in the repository's configuration stop the run.
+      what `gh`, Git Town and a credential manager note in the repository's configuration stop the run. So does the turn of
+      another run in the same repository: runs share `.git/config`, so a remote that one adds stops each other run that has
+      recorded it, and the next `run` asks for each.
       How often a real agent's turn does one of these is not measured
       ([CORE-1365](https://linear.app/pharn-dev/issue/CORE-1365)).
     - **`.git/info/exclude` counts by the files of the commit that it names** ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
@@ -2350,17 +2372,34 @@
   the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
   killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
   commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
-  too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or read
-  attributes and configuration start no filter and are outside the limit. The last ones, which make the commit and move the
+  too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or the tree of a commit, read
+  the attributes it holds, or read configuration start no filter and are outside the limit. The last ones, which make the commit and move the
   branch, start no filter either, and are under the limit, since a turn can put a FIFO where git opens a ref or a reflog. They
   wait a second at most for a lock. The gits that look at the run after such a stop have no limit: a FIFO in the place of the
   run's branch itself holds them until you remove it. Nor have the gits of the squash, which a FIFO in the place of a reflog
   holds too. A process a filter leaves in a session of its own that
-  holds git's error output open holds each git for 2 seconds, and is ended after the last. The limit and the signals are the
-  commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
-  tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
-  there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
-  ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
+  holds git's error output open holds each git for 2 seconds, and is ended after the last. The driver runs Git LFS and git-crypt, as recorded, outside the commit too: when it reads the work
+  tree after a step, or after a turn that asks a question, for `resume` and `clean`, in each round's checkout, and when
+  `run` compares its new worktree with the base. Each git there has a limit of 30 minutes of its own, chosen, not measured,
+  and no option changes it. Past it git is killed with what it started, which can leave an `index.lock` in the git directory
+  of the run's worktree, and the run stops `terminal (git-error)`, with the reason on standard error, or `run` or `resume`
+  refuses, and `clean` takes the run for one that cannot be resumed. So a round's checkout that honestly takes longer stops the run, such as one of very many files in Git LFS.
+  Such a git also ends when the driver does, by whatever signal, SIGKILL too, with what it started in its process group: at
+  once, or 5 seconds later when it does not end at SIGTERM. The same holds for a git that waits for a FIFO in the place of a `.gitignore` or a `.gitattributes` in the
+  run's worktree, which a turn, the setup command or a gate command can leave
+  ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A read that fails before the commit of a turn that asks a
+  question counts as a change: the turn is committed, and can wait there once more. Not covered: the checkout `run` makes
+  before the run has a state, which has the limit, but whose git and filter go on when `run` alone gets a signal, and the
+  `git status` of your own checkout before it, which can start a filter or wait for a FIFO too, and has no limit
+  ([CORE-1653](https://linear.app/pharn-dev/issue/CORE-1653)); and a FIFO that a git which reads no file of the work tree waits for,
+  such as one in the place of `packed-refs`, or that the driver itself reads, in the place of an index: that has no limit
+  ([CORE-1668](https://linear.app/pharn-dev/issue/CORE-1668), [CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)).
+  Nor the gits of the check, which read the `.gitattributes` of the work tree too, and which a FIFO that a gate command left
+  there holds when git had no file to read again before. The `git pack-objects` that copies what the check reads, and
+  pharn-guard's, have the check's limit of 10 minutes, past which the run stops, and that `git pack-objects` goes on when the
+  driver alone gets a signal. The driver's own `git diff`, by which it holds a coverage report against a renamed file, has no limit
+  ([CORE-1791](https://linear.app/pharn-dev/issue/CORE-1791)).
+  At the commit, a driver killed with SIGKILL
   passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
   them. End them yourself. The index of the run's worktree can then hold part of the turn's changes, an empty file for one
   the turn added, and files marked assume-unchanged, but no file as it is on disk that a filter had to convert, unless the turn staged it so. With
@@ -2610,7 +2649,8 @@
       alone: the same in a container where process 1 is in `run`'s group. Leaves alone too a job of launchd, such as
       Spotlight's, and what a step of another pharn-loop started.
     - keeps the first gits in your process group: in one of their own Ctrl-C would not reach a fetch, and `ssh` could
-      not ask for a passphrase on the terminal.
+      not ask for a passphrase on the terminal. Only those that compare the new worktree with the base, which fetch nothing,
+      have one of their own, and end when `run` does.
     - does not start where the processes cannot be read (item on what a step leaves running, below). By reasoning alone,
       where `ps` starts and `lsof` is missing or takes over 10 s, as beside a network mount that does not answer, it refuses
       beside what it finds, since nothing shows whose it is. Once it could read them, a look that cannot refuses to start. In
@@ -3131,7 +3171,8 @@
   - An ordinary turn of Claude Code 2.1.346 and Codex 0.170.0 leaves nothing, and a job their shell left in the background
     is ended ([measured](../measurements/left-running.md) on macOS, with a stand-in for the model). Not measured: their MCP
     servers, hooks and plugins, a template command, and either of them on Linux.
-  - **Runs that go on side by side do not stop each other.** On macOS each driver gives its steps a nice value that no
+  - **What a step leaves running does not stop a run beside this one.** A hook or a git setting that one changes does
+    (above, "The repository's hooks and git settings"). On macOS each driver gives its steps a nice value that no
     other driver on the machine gives: it keeps a process of its own, `pharn-loop-mark` in a list of processes, whose
     command line says that value, and takes another when it finds its own there. What a step of another run left is so told
     from this one's, also after that run has ended, when it was there for 5 seconds before. On Linux each driver has numbers

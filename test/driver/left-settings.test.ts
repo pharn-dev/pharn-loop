@@ -142,7 +142,7 @@ describe("a turn that left a git setting", () => {
       '  git exclusion of "code.txt": was not there; is named in ".git/info/exclude", and tools that search or check the project can pass over it\n';
     const id = printedRunId(ran.stdout);
     for (const { stdout } of [ran, await runCli(["status", id], repo)]) {
-      expect(stdout).toContain(`changed since the run recorded them:\n${line}to go on: undo what you do not want, `);
+      expect(stdout).toContain(`by a tool of yours:\n${line}to go on: undo what you do not want, `);
     }
     expectRefused(repo, await run(repo), 1, REFUSED, `\nsince run ${id} found them (some may be yours):\n${line}`);
     writeFileSync(exclude, "/notes.md\n");

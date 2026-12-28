@@ -615,6 +615,9 @@ async function runMarked(
   // Before any git that could start a program an earlier run's turn left: those of this reading start none.
   const changed = await changedByRuns(repository, io, context);
   if (changed !== null) return refuse(io, changed);
+  // The gits that follow have no limit of their own.
+  const silent = noAnswer(git, context.cwd);
+  if (silent !== null) return refuse(io, `cannot start: ${lookAt(silent)}`);
   let root: string;
   try {
     root = git.toplevel(context.cwd);
@@ -1824,6 +1827,9 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       // Before its first turn it has no record of its own to hold them against, as `run` has none (CORE-1608).
       const changed = beforeTurns(store, id) ? await changedByRuns({ root, commonDir }, io, context, id) : null;
       if (changed !== null) return refuse(io, `cannot resume run ${id}: ${changed}`);
+      // The gits that squash a run have no limit of their own, and run where this one is asked.
+      const silent = awaitsSquash(store, id) ? noAnswer(createGit(worktreeEnv(context.env)), commonDir) : null;
+      if (silent !== null) return refuse(io, `cannot resume run ${id}: ${lookAt(silent)}`);
       const result = await resumeRun(id, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
         return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
@@ -1843,6 +1849,17 @@ function beforeTurns(store: Store, id: string): boolean {
   try {
     const { stop, gitSettings } = store.read(id);
     return stop === null && gitSettings === null;
+  } catch {
+    // resumeRun says why.
+    return false;
+  }
+}
+
+/** True for a run that has stopped, green or by the look, and that a resume looks at again and squashes. */
+function awaitsSquash(store: Store, id: string): boolean {
+  try {
+    const state = store.read(id);
+    return state.squash === null && (state.stop?.stop === "green" || stoppedByLook(state));
   } catch {
     // resumeRun says why.
     return false;
@@ -2124,7 +2141,9 @@ async function clean(rest: readonly string[], dryRun: boolean, io: Io, context: 
     io.stdout(`${outcome.line}\n`);
     return EXIT_OK;
   }
-  if (outcome.kind === "kept" || outcome.kind === "failed") return refuse(io, `cannot clean run ${id}: ${outcome.why}`);
+  if (outcome.kind === "kept" || outcome.kind === "failed" || outcome.kind === "silent") {
+    return refuse(io, `cannot clean run ${id}: ${outcome.why}`);
+  }
   return EXIT_OK;
 }
 
@@ -2143,6 +2162,8 @@ type CleanOutcome =
   | { kind: "would-remove"; line: string }
   | { kind: "kept"; why: string }
   | { kind: "unfinished"; unresumable: string }
+  /** git gives no answer in the repository (noAnswer), as it would not for any other run. */
+  | { kind: "silent"; why: string }
   | { kind: "failed"; why: string };
 
 /**
@@ -2186,6 +2207,8 @@ async function cleanOne(
       const oldGit = gitVersionProblem(context.env);
       if (oldGit !== null) return { kind: "failed", why: `${escapeControlCharacters(problem.why)}, and ${oldGit}` };
     }
+    const silent = noAnswer(git, root);
+    if (silent !== null) return { kind: "silent", why: lookAt(silent) };
     const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
@@ -2371,14 +2394,15 @@ export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string, root:
 /**
  * `clean` without an id: every run of the repository, oldest first, one at a time. Removes the runs that have stopped and
  * keeps and names every other. A run it cannot read or remove is named on the error output, and it goes on with the
- * next. Exits 1 when there was such a run.
+ * next, but not where git gives no answer: each would wait as long. Exits 1 when there was such a run.
  */
 async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context): Promise<number> {
   const keep = dryRun ? "would keep" : "kept";
   let removed = 0;
   let kept = 0;
   let failed = false;
-  for (const id of where.store.list()) {
+  const ids = where.store.list();
+  for (const [at, id] of ids.entries()) {
     let outcome: CleanOutcome;
     try {
       outcome = await cleanOne(id, where, { dryRun, removeUnfinished: false }, io, context);
@@ -2397,9 +2421,17 @@ async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Con
         `${keep} run ${id}: it has not stopped and ${outcome.unresumable}; pharn-loop clean ${id} removes it\n`,
       );
     }
-    if (outcome.kind === "failed") {
+    if (outcome.kind === "failed" || outcome.kind === "silent") {
       failed = true;
       io.stderr(`pharn-loop: cannot clean run ${id}: ${outcome.why}\n`);
+    }
+    if (outcome.kind === "silent") {
+      // One answer that did not come is enough: each further run would wait as long for the same git.
+      for (const next of ids.slice(at + 1)) {
+        kept++;
+        io.stdout(`${keep} run ${next}: not looked at, since git gave no answer for run ${id}\n`);
+      }
+      break;
     }
   }
   const runs = `${removed} ${removed === 1 ? "run" : "runs"}`;
@@ -2447,9 +2479,22 @@ async function whyUnfinished(
     const here = gitProblem.elsewhere === true ? " from this directory" : state.git === null ? " with a PATH" : "";
     return { ...result, unresumable: `cannot be resumed${here}: ${escapeControlCharacters(gitProblem.why)}` };
   }
+  // Where git gives no answer in time, nothing says that no resume can go on with it: it can be slow once. Kept at each of
+  // the reads that have such a limit, since the look before this one says nothing of the next.
+  const silent: string[] = [];
+  const noting = (error: unknown): never => {
+    if (error instanceof ReadTimeLimitError) silent.push(error.message);
+    throw error;
+  };
   const blocked = resumeBlocker(state, {
     isAlive,
-    head: git.head,
+    head: (root) => {
+      try {
+        return git.head(root);
+      } catch (error) {
+        return noting(error);
+      }
+    },
     tree: git.tree,
     treeWithout: git.treeWithout,
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
@@ -2458,9 +2503,17 @@ async function whyUnfinished(
   const why =
     blocked?.reason ??
     (await settingsRefusal(state, {
-      gitSettingChanges: gitSettingChangesPort(env),
-      hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
+      gitSettingChanges: (request) => gitSettingChangesPort(env)(request).catch(noting),
+      hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change).catch(noting),
     }));
+  if (silent[0] !== undefined) {
+    return {
+      ...result,
+      keep:
+        `nothing says whether a resume can go on with it: ${escapeControlCharacters(silent[0])}. Look for a pipe or a very ` +
+        "long value in what git reads there, such as .git/config and the files it includes, then try again",
+    };
+  }
   if (why === null) return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
   return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
 }
@@ -2586,9 +2639,17 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * stopped on the repository's hooks or git settings, what each was and is (`settingLines`), or on a ref that hides part of
  * the run's change, what it holds (`refLines`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
- * configuration came from, and whether its commits changed it (`configLines`).
+ * configuration came from, and whether its commits changed it (`configLines`). Where git gives no answer (`noAnswer`), only
+ * where the work is and why git says nothing.
  */
-function whereLines(state: RunState, git: Git, root: string): string {
+export function whereLines(state: RunState, git: Git, root: string): string {
+  const silent = noAnswer(git, root);
+  if (silent !== null) {
+    return (
+      `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}` +
+      `git: ${escapeControlCharacters(silent)}. Look at that file, then pharn-loop status ${state.id} says the rest\n`
+    );
+  }
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${uncommittedLine(state, git, root)}${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
@@ -2619,6 +2680,24 @@ function whereLines(state: RunState, git: Git, root: string): string {
     configLines(state, git, root) +
     testFirstLines(state, git, root)
   );
+}
+
+/** What a command that cannot go on without git's answer says of `silent`, which noAnswer gave. */
+const lookAt = (silent: string): string => `${escapeControlCharacters(silent)}. Look at that file, then try again`;
+
+/**
+ * Why git says nothing in the work tree at `root`, or null when it answers. Asked before the gits of a summary, of a clean
+ * and of a new run, which have no limit of their own: each would wait for good. Of a run it is asked whatever its state says:
+ * the stop can name the pipe, which only the git of another work tree reads, or come before any record, and a run whose driver
+ * was killed has none.
+ */
+function noAnswer(git: Git, root: string): string | null {
+  try {
+    git.head(root);
+    return null;
+  } catch (error) {
+    return error instanceof ReadTimeLimitError ? error.message : null;
+  }
 }
 
 /**
@@ -2823,7 +2902,8 @@ function settingLines(state: RunState): string {
   const asked = state.stop.cause === "task-unclear";
   return (
     "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
-    `commands, changed since the run recorded them:\n${fewLines(state.gitSettingChanges).join("\n")}\n` +
+    "commands, changed since the run recorded them, by the run, by you or by a tool of yours:\n" +
+    `${fewLines(state.gitSettingChanges).join("\n")}\n` +
     (asked
       ? "to go on: undo that before you answer, which is refused otherwise\n"
       : "to go on: undo what you do not want, with git config, git replace -d, in .git/info/exclude or by removing the hook, " +

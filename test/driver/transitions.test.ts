@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
@@ -22,7 +22,7 @@ import { resumeRun, startRun } from "../../src/driver/driver.js";
 import type { ObjectCopy, Shown, ShownRequest } from "../../src/driver/ports.js";
 import type { Conversions, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
-import { createGit } from "../../src/git.js";
+import { createGit, ReadTimeLimitError } from "../../src/git.js";
 import { lockPath } from "../../src/lock.js";
 import {
   CI_LINES,
@@ -42,8 +42,11 @@ import {
   writeRunState,
 } from "../support/driver-harness.js";
 import { expectedBuild, expectedHead } from "../support/expected-prompt.js";
+import { installFakeCrypt } from "../support/fake-filters.js";
+import { plantFifo } from "../support/fifo.js";
 import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
+import { waitFor } from "../support/wait.js";
 
 const TASK = "Remove the bug from code.txt";
 /** Green while code.txt holds no "bug". */
@@ -576,6 +579,29 @@ describe("a work tree git cannot read after a step", () => {
   });
 });
 
+describe("a repository that git gives no answer in after a turn, as when its configuration includes a pipe (CORE-1625)", () => {
+  test("stops the run terminal (git-error), and the stop is recorded with no commit", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    let silent = false;
+    const ports = fixturePorts(repo, {
+      gitSettingChanges: () => {
+        silent = true;
+        return Promise.reject(new Error("the reading was killed at its limit of 120s"));
+      },
+    });
+    const head = (root: string): string => {
+      if (silent) throw new ReadTimeLimitError("git did not say in 30s which commit HEAD names");
+      return ports.head(root);
+    };
+    const run = fixtureRun(repo, { task: "t" });
+    const state = await startRun(run, { ...ports, head });
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(readRunState(repo, run.id)).toMatchObject({ stop: state.stop, inFlight: null, gitSettingChanges: null });
+    expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: null, tree: null });
+  });
+});
+
 describe("a tree git cannot read after a step", () => {
   test("stops the run terminal (git-error), names the step, and says why on the output", async () => {
     const repo = driverRepo();
@@ -693,6 +719,38 @@ describe("an agent turn the driver cannot commit", () => {
       /^pharn-loop: cannot commit build \(iteration 1\): the commit was killed at its limit of 0\.5s, in git /m,
     );
     expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: run.base });
+  });
+
+  test("a read of the work tree that has not ended at its limit after a turn stops the run terminal (git-error), and says so (CORE-1606)", async () => {
+    const repo = driverRepo({ "code.txt": "ok\n", ".gitattributes": "secret.txt filter=git-crypt\n" });
+    onTestFinished(repo.cleanup);
+    installFakeCrypt(repo, { "secret.txt": "secret\n" });
+    const program = join(dirname(repo.dir), "bin/git-crypt");
+    const real = readFileSync(program, "utf8").replace("#!/bin/sh\n", "");
+    // Only the driver's reads have an index there. It ends by itself, so that a driver with no limit fails here in time.
+    const hangs = 'case "$1:$GIT_INDEX_FILE" in clean:*pharn-loop-index-*) sleep 10;; esac';
+    const flag = join(repo.stateHome, "flag");
+    writeFileSync(program, `#!/bin/sh\n[ -e '${flag}' ] && ${hangs}\n${real}`, { mode: 0o755 });
+    const ports = fixturePorts(repo, {}, { filtersLimitMs: 2_000 });
+    const agent = `echo built > feature.txt; touch -t 203001010000 secret.txt; touch '${flag}'`;
+    const state = await startRun(fixtureRun(repo, { task: "t", agent }), ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(ports.collected()).toMatch(/: the read of the work tree was killed at its limit of 2s, in git /);
+  });
+
+  test("so does one that a FIFO holds, which a gate command left in the place of a .gitignore (CORE-1606)", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, {
+      task: "t",
+      gates: ["mkdir sub && touch sub/going && until [ -p sub/.gitignore ]; do sleep 0.02; done"],
+    });
+    const ports = fixturePorts(repo, {}, { filtersLimitMs: 2_000 });
+    const ends = startRun(run, ports);
+    await waitFor(() => existsSync(join(run.root, "sub/going")), "the gate command to start");
+    plantFifo(join(run.root, "sub/.gitignore"));
+    expect((await ends).stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+    expect(ports.collected()).toMatch(/ was killed at its limit of 2s, in git /);
   });
 
   test("a failed turn is committed too, so the branch holds what it left", async () => {
