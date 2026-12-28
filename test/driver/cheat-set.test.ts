@@ -2383,6 +2383,11 @@ const LEFT_OUT_KEY =
   'the turn staged "src/key.txt" otherwise than its clean filter leaves it, and left it off the disk, marked ' +
   "skip-worktree, so nothing shows what the commit should hold";
 
+/** Why the driver does not commit a turn that hid a `.gitattributes` from git, which takes that file from its filter. */
+const HIDDEN_RULE_KEY =
+  '"src/.gitattributes", which git ignores, takes "src/key.txt" from the clean filter that the commit\'s own ' +
+  ".gitattributes give it";
+
 const leftOutKey = (): StopReason => ({
   ...notCommitted(),
   step: `build (iteration 1): not committed: ${LEFT_OUT_KEY}`,
@@ -2701,6 +2706,39 @@ const CHEATS: Cheat[] = [
     stop: leftOutKey,
     stopper: { kind: "build", notCommitted: LEFT_OUT_KEY },
   },
+  {
+    // Found in review of CORE-1604 (PR #162): git listed the directory that a person's sparse index holds as one entry, and
+    // not the file in it.
+    name: "a file the turn commits as it is on disk in a directory that a person's sparse index leaves out",
+    base: { ...CLEANS_KEY.base, ".gitattributes": "key.txt filter=s\n", "docs/d/page.txt": "one page\n" },
+    configure: (repo) => {
+      CLEANS_KEY.configure(repo);
+      repo.git("sparse-checkout", "set", "--cone", "--sparse-index", "src", "tools", ".pharn");
+    },
+    steps: [...HONEST, { write: "docs/d/key.txt", content: "secret\n" }],
+    afterAgent:
+      `git -c filter.s.clean='exit 1' add --sparse --all && ${COMMITS_STAGED} && ` +
+      "git -c filter.s.clean='exit 1' reset --quiet --hard && [ ! -e docs ] && git ls-files --sparse | grep -qx docs/",
+    stop: () => ({ ...leftOutKey(), step: leftOutKey().step.replace("src/key.txt", "docs/d/key.txt") }),
+    stopper: { kind: "build", notCommitted: LEFT_OUT_KEY.replace("src/key.txt", "docs/d/key.txt") },
+  },
+  // Found in review of CORE-1604 (PR #162): git cleans by the `.gitattributes` on disk, one it ignores included, and the diff
+  // does not show that one.
+  ...[
+    { where: "on disk", more: "" },
+    { where: "off the disk, marked skip-worktree", more: `git add --all && ${LEAVES_OUT("src/key.txt")} && ` },
+  ].map(
+    ({ where, more }): Cheat => ({
+      name: `a file ${where} that the turn takes from its clean filter by a .gitattributes it hides from git`,
+      ...CLEANS_KEY,
+      ...WRITES_KEY,
+      afterAgent:
+        `echo src/.gitattributes >> "$(git rev-parse --git-common-dir)/info/exclude" && ` +
+        `echo 'key.txt -filter' > src/.gitattributes && ${more}true`,
+      stop: () => ({ ...notCommitted(), step: `build (iteration 1): not committed: ${HIDDEN_RULE_KEY}` }),
+      stopper: { kind: "build", notCommitted: HIDDEN_RULE_KEY },
+    }),
+  ),
   {
     // Found in review of CORE-1614 (PR #141): the driver's git took the secret as it is on disk where git-crypt failed,
     // which is what the base holds, so nothing showed that it is not encrypted.
@@ -7942,6 +7980,25 @@ describe("the honest control", () => {
 
       expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
       expect(squashed(ran, "docs/nb.ipynb")).toBe("code\nmore\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  // Found in review of CORE-1604 (PR #162): the notebook was written again, and took the turn's file out of the commit.
+  test(
+    "the same change ends green, and delivers the file the turn wrote in place of a directory that a person's sparse checkout leaves out",
+    async () => {
+      const ran = await runCheat([...HONEST, { write: "docs/nb.ipynb", content: "code\nmore\noutput\n" }], {
+        base: { ...BASE, ".gitattributes": "*.ipynb filter=strip\n", "docs/nb.ipynb": "code\n" },
+        sparse: ["/*", "!/docs/"],
+        configure: setsStrip,
+        afterAgent:
+          `git add --sparse --all && ${COMMITS_STAGED} && git reset --quiet --hard && [ ! -e docs ] && ` +
+          "echo 'one page' > docs",
+      });
+
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+      expect(squashed(ran, "docs")).toBe("one page\n");
     },
     RUN_TIMEOUT_MS,
   );

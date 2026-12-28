@@ -396,7 +396,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   and names it. One the turn put under a filter and left off the disk, such as a secret put under git-crypt, is delivered
   converted, where it stayed in plaintext. Where the turn left a link that leads nowhere in the file's place, the run
   delivers the link. A file your agent's git took off the disk in a sparse checkout, staged converted, is delivered as
-  before.
+  before; one it merged there from a branch that holds it unconverted stops the run too. So does a changed file that a
+  `.gitattributes` git ignores takes from its filter, which was delivered as it was on disk and did not show in the diff.
 - A turn that does nothing no longer counts as a change because a clean filter writes a file, such as a log or a cache,
   while the driver commits the turn ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). The run could end green on an
   empty squash, or on what the filter had written. The driver now takes back what a filter wrote in the run's worktree before

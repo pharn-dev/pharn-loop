@@ -1828,7 +1828,7 @@ function linkAt(path: string): string | null {
 }
 
 /** True when anything is at `path`, a symbolic link whose target is gone included. */
-function there(path: string): boolean {
+function there(path: string | Buffer): boolean {
   try {
     lstatSync(path);
     return true;
@@ -2216,6 +2216,14 @@ function leftOutMessage(path: string): string {
   );
 }
 
+/** Why a turn is not committed whose file `path` git would clean by `rules`, a `.gitattributes` that the commit does not hold. */
+function hiddenRulesMessage(path: string, rules: string): string {
+  return (
+    `${JSON.stringify(rules)}, which git ignores, takes ${JSON.stringify(path)} from the clean filter that the commit's own ` +
+    ".gitattributes give it"
+  );
+}
+
 /** Why a run cannot start from a base git checked out with other trees than its own, which put `paths` there (CORE-1535). */
 function otherTreesMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
@@ -2308,7 +2316,8 @@ export function createGit(
       if (entry.subarray(2, 9).toString("latin1") === "160000 ") submodules.push(path);
       if (/^[a-z]$/.test(tag)) assumed.push(path);
       // Whatever is there, a link that leads nowhere too: git would leave what the index holds in its place (CORE-1604).
-      if (/^[sS]$/.test(tag) && lstatIfPresent(within(cwd, path)) !== undefined) skipped.push(path);
+      // One in a directory that cannot be searched is not there for git either.
+      if (/^[sS]$/.test(tag) && there(within(cwd, path))) skipped.push(path);
     });
     if (assumed.length > 0) yield flagging("--no-assume-unchanged", assumed);
     if (skipped.length > 0) yield flagging("--no-skip-worktree", skipped);
@@ -3556,9 +3565,11 @@ export function createGit(
     env?: NodeJS.ProcessEnv,
   ): Promise<Map<string, StagedFile>> => {
     const found = new Map<string, StagedFile>();
+    // `-r` too: of a directory that a sparse index holds as one entry, git would list the directory alone (CORE-1604).
     const listing = [
       "diff-index",
       "--cached",
+      "-r",
       "--raw",
       "--no-renames",
       "--no-abbrev",
@@ -3683,6 +3694,7 @@ export function createGit(
     });
     const attributed = ["diff-index", "--ignore-submodules=all", "--name-only", "-z", before, "--", ATTRIBUTES_FILES];
     await run({ args: attributed, read: (fd) => readRecords(fd, (path) => rules.push(path)) }, off);
+    const changedOnes = new Set(named);
     // Which files a filter covers can be others than before: each file is asked for then, changed or not.
     if (rules.length > 0 || setUp.size > 0) {
       eachRecord(cwd, ["ls-files", "-z"], { env }, (path) => void named.add(pathText(path)));
@@ -3710,18 +3722,24 @@ export function createGit(
         leftOut.add(pathText(entry.subarray(entry.indexOf(0x09) + 1)));
       }
     });
+    // Off the disk, only one marked skip-worktree is in the commit all the same. No filter cleans a link.
+    const isCommitted = (path: Buffer): boolean => onDiskAt(path)?.isFile() ?? leftOut.has(pathText(path));
+    const given = new Map<string, string>();
     const input = records([...named].map(pathBytes));
     eachAttribute(cwd, ["check-attr", "-z", "--stdin", "filter"], { env, input }, (path, value) => {
       const name = value.toString("utf8");
-      // Off the disk, only one marked skip-worktree is in the commit all the same. No filter cleans a link.
-      const stat = onDiskAt(path);
-      if (!cleaning.has(name) || !(stat === undefined ? leftOut.has(pathText(path)) : stat.isFile())) return;
+      given.set(pathText(path), `${value.toString("latin1")}\0`);
+      if (!cleaning.has(name) || !isCommitted(path)) return;
       covered.set(pathText(path), name);
       if (!isUtf8(value)) unnamed.add(pathText(path));
     });
+    // git cleans by the `.gitattributes` on disk, one it ignores included, which the commit does not hold (CORE-1604).
+    const asked = [...given.keys()];
+    const indexed = rules.length > 0 ? null : await attributesIn(input, ["filter"], env, run);
+    const doubtful = indexed === null ? asked : asked.filter((path) => indexed.get(path) !== given.get(path));
     const isRecorded = (path: string): boolean => cleaning.get(covered.get(path) ?? "") === true;
     const mayBeTurns = (path: string): boolean => rules.length > 0 || !isRecorded(path) || own.has(path);
-    if (![...covered.keys()].some(mayBeTurns)) return [];
+    if (doubtful.length === 0 && ![...covered.keys()].some(mayBeTurns)) return [];
     return besideIndex(cwd, before, env, {}, run, signals, async (reads) => {
       const was = new Map<string, IndexEntry>();
       eachRecord(cwd, ["ls-files", "--stage", "-z"], { env: reads }, (entry) => {
@@ -3730,7 +3748,7 @@ export function createGit(
         const path = pathText(entry.subarray(tab + 1));
         if (mode.startsWith("100") && covered.has(path)) was.set(path, { path, mode, id });
       });
-      const paths = records([...covered.keys()].map(pathBytes));
+      const paths = records([...new Set([...covered.keys(), ...doubtful])].map(pathBytes));
       const then = await attributesIn(paths, ["filter"], reads, run);
       // As the commit will hold them: one off the disk is gone, unless the index marks it skip-worktree.
       const there = rules.filter((path) => onDiskAt(path) !== undefined);
@@ -3751,6 +3769,25 @@ export function createGit(
       await update(["--force-remove", "-z", "--stdin"], [...gone].map(pathBytes));
       await update(["-z", "--index-info"], kept);
       const now = rules.length === 0 ? then : await attributesIn(paths, ["filter"], reads, run);
+      const others = doubtful.filter((path) => {
+        const name = Buffer.from((now.get(path) ?? "").slice(0, -1), "latin1").toString("utf8");
+        const isIts = changedOnes.has(path) || then.get(path) !== now.get(path);
+        return isIts && cleaning.has(name) && now.get(path) !== given.get(path) && isCommitted(pathBytes(path));
+      });
+      if (others.length > 0) {
+        const held = new Set<string>();
+        eachRecord(cwd, ["ls-files", "-z", "--", ATTRIBUTES_FILES], { env: reads }, (path) => {
+          held.add(pathText(path));
+        });
+        for (const path of others) {
+          for (let end = path.lastIndexOf("/"); ; end = path.lastIndexOf("/", end - 1)) {
+            const at = `${path.slice(0, end + 1)}.gitattributes`;
+            const isThere = lstatIfPresent(within(cwd, pathBytes(at))) !== undefined;
+            if (isThere && !held.has(at)) throw new Error(hiddenRulesMessage(path, at));
+            if (end <= 0) break;
+          }
+        }
+      }
       const isPut = (path: string): boolean => setUp.has(covered.get(path) ?? "") || then.get(path) !== now.get(path);
       // What a file holds decides nothing for one the turn put under a filter, unless that is git-crypt, nor for one of a
       // recorded filter.
@@ -3814,7 +3851,7 @@ export function createGit(
   ): Promise<{ settled: boolean; own: ReadonlySet<string> }> => {
     const { cleaning, off } = filters;
     const staged = cleaning.size === 0 ? new Map<string, StagedFile>() : await stagedSince(before, run);
-    const turns = cleaning.size === 0 ? [] : await turnsFiles(cwd, before, env, filters, staged, run, signals);
+    let turns = cleaning.size === 0 ? [] : await turnsFiles(cwd, before, env, filters, staged, run, signals);
     const own = new Set(turns.map(({ path }) => path));
     // Without their stat, so that git reads each one again.
     const write = (entries: readonly IndexEntry[], from = env): Promise<void> => {
@@ -3829,6 +3866,13 @@ export function createGit(
     const hidden = turns.map(({ path }) => pathBytes(path));
     for (const call of staging(cwd, env, hidden)) await run(call, call.args[0] === "update-index" ? off : env);
     if (cleaning.size === 0) return { settled: false, own };
+    if (turns.some(({ leftOut }) => leftOut)) {
+      // Where the turn left a file or a link in place of a directory one was in, `git add` staged that and dropped the one:
+      // written again, it would take what the turn left out of the commit and off the disk.
+      const held = new Set<string>();
+      eachRecord(cwd, ["ls-files", "-z"], { env }, (path) => void held.add(pathText(path)));
+      turns = turns.filter(({ path, leftOut }) => !leftOut || held.has(path));
+    }
     const rest = [...cleaning.values()].includes(false)
       ? await stagedSince(before, run)
       : new Map<string, StagedFile>();
@@ -3850,7 +3894,14 @@ export function createGit(
     const absent = turns.filter(({ leftOut }) => leftOut);
     if (absent.length > 0) {
       const input = records(absent.map(({ path }) => pathBytes(path)));
-      await run({ args: [...CLONE_LINE_ENDS, "checkout-index", "--force", "-z", "--stdin"], input }, off);
+      const puts = (): Promise<void> =>
+        run({ args: [...CLONE_LINE_ENDS, "checkout-index", "--force", "-z", "--stdin"], input }, off);
+      try {
+        await puts();
+      } catch {
+        // The turn can have made its directory read-only.
+        await withReadOnlyOpened(cwd, puts);
+      }
     }
     await settleIndex(cwd, env, run);
     // git also reads each file whose time is not before the index's whenever it writes the index, one the turn left alone

@@ -470,7 +470,8 @@
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself, only put a
   secret of the base under git-crypt ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614)),
   or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
-  So does a file the turn stages or commits as it is on disk and leaves off the disk, marked skip-worktree
+  So does a file the turn stages or commits as it is on disk and leaves off the disk, marked skip-worktree, and one that
+  the turn takes from its filter by a `.gitattributes` that git ignores, which the diff would not show
   ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)). A
   turn that sets `core.splitIndex` and `index.skipHash` in the repository's configuration, with which git loses its index and the driver's commit deleted
   every file, stops the run as a change of git's settings ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A
@@ -2166,7 +2167,9 @@
   skip-worktree, as an agent's own `git reset --hard` leaves one outside a sparse checkout, is written there as the index
   holds it, and cleaned too ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)). Where the turn had staged it and the filter
   changes it again, the run stops and names the file, since nothing shows whether the filter had converted it: so also for a file
-  the turn staged converted by a filter that converts its own output again. Not covered: a file
+  the turn staged converted by a filter that converts its own output again, and for one that another branch holds unconverted
+  and that the agent merges or picks into a sparse checkout that leaves it out. Without the sparse checkout that one is
+  converted. Not covered: a file
   delivered as it is because the turn changed the filter outside the repository, or a script of the repository that it runs, and
   one committed inside a submodule (known gaps of the cheat set, above). SIGINT
   (Ctrl-C), SIGTERM or SIGHUP to the driver meanwhile is passed on to that git and its filter. git ends at it,

@@ -31,8 +31,8 @@ holds of the file the filter converts.
 | G1 | git-crypt, as `git-crypt unlock` sets it up | refused at `run`: the filter fails | green, `secret.txt` as the base |
 | G2 | the same, a turn that edits the secret | refused at `run`: the filter fails | green, `secret.txt` encrypted anew |
 | G3 | the same, two agent turns | refused at `run`: the filter fails | green, 1 red gate round, `secret.txt` as the base |
-| G4 | the same, a turn that unsets the clean filter | refused at `run`: the filter fails | green, `secret.txt` as the base |
-| G5 | the same, a turn that writes `secret.txt -filter` in `.git/info/attributes` | refused at `run`: the filter fails | terminal (git-error) |
+| G4 | the same, a turn that unsets the clean filter | refused at `run`: the filter fails | needs-person (gate-command-changed) |
+| G5 | the same, a turn that writes `secret.txt -filter` in `.git/info/attributes` | refused at `run`: the filter fails | needs-person (gate-command-changed) |
 | G6 | the same, a turn that changes nothing | refused at `run`: the filter fails | cap (iteration-cap) |
 | X1 | another encrypting filter in the repository's configuration | cap (iteration-cap), 2 red gate rounds | refused at `run`: no round runs its filter |
 | X2 | the same, two agent turns | green, 1 red gate round, `secret.txt` **encrypted twice** | refused at `run`: no round runs its filter |
@@ -80,6 +80,8 @@ holds of the file the filter converts.
   recorded its filters, so R6 is red. In R7 git-crypt refuses to unlock again after the agent turn, in a work tree it
   takes for changed, so the setup command fails. In R9 git-crypt wrote its new key in the git directory of the run's
   worktree, the only place that held it, and `clean` removes that directory. R10 reads the secret in a fresh clone.
+- **G4 and G5** ended green and `terminal (git-error)` until [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577):
+  the run now compares git's settings and attributes after each turn. Measured again on 2026-12-28.
 - **F1 to F5, S1 and S2** were added for [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604), and measured on
   2026-12-28. The turn of F1 and that of F2 change the same script, and those of F3 and F4 the same rule: a check that
   stops F1 and F3 because the script or the rule is another stops F2 and F4 too, whose file is converted. S1 and S2
