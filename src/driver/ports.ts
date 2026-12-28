@@ -336,7 +336,9 @@ export interface Ports {
    * up, which `programs`, what the `cleanPrograms` port gave just before the turn, says. A filter that fails on a file the
    * turn changed since, or put under it, is a failure too. Rejects when it cannot, or when it has not ended at its limit: the
    * error's `cause`, when it is a text, is the one line that says why, which the stop shows. The commit goes to `branch`,
-   * the run's, whatever branch HEAD names then, and to no other: rejects when it would show on another one too.
+   * the run's, whatever branch HEAD names then, and to no other: rejects when it would show on another one too. A file that
+   * the turn renamed on disk in letter case alone is committed by its new name, unless `unlisted`, what the port of that name
+   * gave just before the turn, has it: a setup command or a person renamed it.
    */
   commit: (
     root: string,
@@ -345,12 +347,15 @@ export interface Ports {
     conversions: Conversions,
     before: string,
     programs: ReadonlyMap<string, string>,
+    unlisted: ReadonlySet<string>,
   ) => Promise<void>;
   /**
    * The program git's configuration cleans files with in the work tree at `root`, by the name of each filter that has one.
    * Throws when git cannot read it.
    */
   cleanPrograms: (root: string) => ReadonlyMap<string, string>;
+  /** The files on disk in the work tree at `root` that git does not list by their name there. Rejects when git cannot say. */
+  unlisted: (root: string) => Promise<ReadonlySet<string>>;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
    * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
