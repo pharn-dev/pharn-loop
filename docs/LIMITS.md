@@ -2194,9 +2194,11 @@
   before it made the squash stops the run `terminal (git-error)`. What only a later look sees, such as a `main` that leads to the
   run's branch by a file beside `.git/refs`, or by a name that HFS+ alone takes for the same, leaves the run green and not squashed,
   with exit 1: standard error names it, and the run's branch is back at its last commit, where that name leads until you remove
-  it. A driver killed
+  it. A later look that fails, as at a link it cannot read, ends the same way: standard error then says why, and may not name what
+  moved. A driver killed
   with SIGKILL between the move and the look, here or at a turn's commit, puts nothing back, and a `resume` that finds the squash
-  made does not look again. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
+  made does not look again. A gate command can hold the squash just there with a FIFO (above): remove the FIFO, and do not kill
+  the driver. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
   puts its HEAD back, and `rm` removes such a file or link under `.git/refs`. When git then finds no `main`,
   `git update-ref refs/heads/main <commit>` makes it again: `.git/logs/refs/heads/main` says where it was. A branch that the turn or a
   gate command moves itself is not put back (below). It stops the run `needs-person (gate-command-changed)` when it then holds part

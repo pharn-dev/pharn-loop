@@ -895,10 +895,10 @@ export interface Git {
   squashCommit: (repo: string, request: SquashRequest) => string | null;
   /**
    * Moves the branch from `tip` to `commit`, what `squashCommit` gave, and points `ref` at `tip`: throws, and moves nothing,
-   * when something else leads to `ref`. When something else moved with the branch, it moves the branch back and throws. Done
-   * again after it was done, it changes nothing; on a branch that is at neither, it points `ref` at `tip` all the same and
-   * throws. `repo` is any directory of the repository, its git directory included: it writes refs only, so it needs no
-   * worktree.
+   * when something else leads to `ref`. When something else moved with the branch, or it cannot tell, it moves the branch
+   * back and throws. Done again after it was done, it changes nothing; on a branch that is at neither, it points `ref` at
+   * `tip` all the same and throws. `repo` is any directory of the repository, its git directory included: it writes refs
+   * only, so it needs no worktree.
    */
   squash: (repo: string, request: SquashRequest & { commit: string | null }) => void;
   /**
@@ -2872,7 +2872,9 @@ export function createGit(
    * with the ref as it was, when something else leads there, as `main` can that a turn made a link to its file (CORE-1643).
    */
   const writeOwnRef = (root: string, quiet: NodeJS.ProcessEnv, ref: string, commit: string, why: string): void => {
-    const was = commitOf(root, ref);
+    // Of this ref alone: when it is not there, `rev-parse` takes a branch whose own name is the whole of this one for it.
+    const own = spawnGit(root, ["show-ref", "--verify", "--hash", ref], { env });
+    const was = own.status === 0 ? own.stdout.trim() : null;
     const alone = (others: string[]): void => {
       if (others.length === 0) return;
       const said = `it would move more than the run's own ${ref}, to which these lead too: ${others.join(", ")}`;
@@ -4812,10 +4814,17 @@ export function createGit(
         move("squash the iterations", commit, tip);
         // As after a turn's commit: only `candidate` named the squash before, so any other name there moved with the branch. One
         // that finds a branch git packed by its file alone, such as in another letter case, leads nowhere until this move.
-        const others = leadToRef(root, head, worktree, commit).filter((name) => name !== candidate);
-        if (others.length > 0) {
+        try {
+          const others = leadToRef(root, head, worktree, commit).filter((name) => name !== candidate);
+          if (others.length > 0) {
+            throw new Error(
+              `it moved more than the run's branch ${branch}, to which these lead too: ${others.join(", ")}`,
+            );
+          }
+        } catch (error) {
+          // Also when it cannot look: a resume that finds the branch at the squash does not look again.
           move("not squashed", tip, commit);
-          const why = `it moved more than the run's branch ${branch}, to which these lead too: ${others.join(", ")}`;
+          const why = error instanceof Error ? error.message.trimEnd() : String(error);
           throw new Error(`${why}; the branch is back at the run's last commit`, { cause: why });
         }
       }
