@@ -28,7 +28,7 @@ import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, ReadTimeLimitError, worktreeEnv } from "../../src/git.js";
 import { runStep } from "../../src/process.js";
-import { fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
+import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 import { letEndSoon } from "../support/let-end.js";
@@ -441,6 +441,7 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
   }
   const ROT = { "filter.rot.clean": "tr a-z b-za", "filter.rot.smudge": "tr b-za a-z", "filter.rot.required": "true" };
   const STRIP = { "filter.strip.clean": "sed 's/ out//'" };
+  const LIKE_NBSTRIPOUT = { "filter.strip.smudge": "cat", "filter.strip.required": "true" };
   const POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/;
 
   function newBase(): Base {
@@ -501,8 +502,23 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     /^git wrote "s\.key" with the filter rot: a run takes only what Git LFS and git-crypt convert, /;
   const NOT_AS_COMMITTED =
     /^git wrote "\S+" otherwise than the commit holds it: .* goes in a \.gitattributes the commit holds: /;
-  const RECORDED = /^git would record "a\.t" otherwise than the base holds it once checked out: /;
-  const RENORMALIZE = new RegExp(`${RECORDED.source}.* Run git add --renormalize :/ in the checkout, .* and run again`);
+  const RECORDED =
+    /^git would record "s\.key" otherwise than the base holds it once checked out: .* take the filter out /;
+  const PLAIN_SECRET =
+    /^the base holds "s\.key" in plaintext, and git would encrypt it with the filter git-crypt at the run's first commit, .* Run git add --renormalize :\/ in the checkout and commit the result, then set it up so .* or take that filter out /;
+  /** Commits `content` in plaintext, and then sets up git-crypt for it, whose command line starts with `prefix`. */
+  const plainSecret =
+    (scope: "global" | "local", prefix = "", content = "secret\n") =>
+    ({ repo, set, commit }: Base): void => {
+      commit({ "s.key": content });
+      commit({ ".gitattributes": "s.key filter=git-crypt\n" });
+      mkdirSync(dirname(cryptKey(repo)), { recursive: true });
+      writeFileSync(cryptKey(repo), "key\n");
+      const program = `${prefix}"${fakeCrypt(repo)}"`;
+      set(scope, { "filter.git-crypt.clean": `${program} clean`, "filter.git-crypt.smudge": `${program} smudge` });
+    };
+  const REFUSED =
+    /^git would record "docs\/a\.t" otherwise than the base holds it once checked out: .* Run git add --renormalize :\/ in the checkout, .* and run again/;
 
   test.each<[string, RegExp, (base: Base) => void]>([
     [
@@ -522,45 +538,6 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         info("s.key filter=rot");
       },
     ],
-    [
-      "a clean filter of git's global configuration over a file committed without it",
-      RECORDED,
-      ({ set, commit }) => {
-        commit({ "a.t": "a out\n" });
-        commit({ ".gitattributes": "*.t filter=strip\n" });
-        set("global", STRIP);
-      },
-    ],
-    // As nbstripout sets its filter up: `smudge = cat` writes the file at a checkout, unchanged.
-    [
-      "a clean filter of git's global configuration with a smudge that changes nothing",
-      RENORMALIZE,
-      ({ set, commit }) => {
-        commit({ "a.t": "a out\n" });
-        commit({ ".gitattributes": "*.t filter=strip\n" });
-        set("global", { ...STRIP, "filter.strip.smudge": "cat", "filter.strip.required": "true" });
-      },
-    ],
-    // As `nbstripout --install --global` does: the global attributes file names it, and the commit does not.
-    [
-      "a clean filter of git's global configuration that the global attributes file names",
-      RENORMALIZE,
-      ({ repo, set, commit }) => {
-        commit({ "a.t": "a out\n" });
-        const attributes = join(dirname(repo.dir), "attributes");
-        writeFileSync(attributes, "*.t filter=strip\n");
-        set("global", { ...STRIP, "core.attributesFile": attributes });
-      },
-    ],
-    [
-      "a clean filter of git's global configuration that only .git/info/attributes names",
-      RENORMALIZE,
-      ({ set, commit, info }) => {
-        commit({ "a.t": "a out\n" });
-        set("global", STRIP);
-        info("*.t filter=strip");
-      },
-    ],
     ...(["global", "local"] as const).map((scope): [string, RegExp, (base: Base) => void] => [
       `a filter of the ${scope} configuration that is not Git LFS or git-crypt, which the base's own .gitattributes name`,
       UNKNOWN_FILTER,
@@ -570,6 +547,38 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         commit({ "s.key": "secret\n" });
       },
     ]),
+    // The two filters a round runs. No other has git record a file of the base otherwise there (CORE-1616).
+    ...(["global", "local"] as const).flatMap((scope): [string, RegExp, (base: Base) => void][] => [
+      [
+        `Git LFS of the ${scope} configuration over a file committed without it`,
+        RECORDED,
+        ({ set, commit, lfs }) => {
+          commit({ "s.key": "secret\n" });
+          commit({ ".gitattributes": "s.key filter=lfs -text\n" });
+          set(scope, lfs);
+        },
+      ],
+      [`git-crypt of the ${scope} configuration over a secret in plaintext`, RECORDED, plainSecret(scope)],
+      [
+        `git-crypt of the ${scope} configuration, not as git-crypt unlock sets it up, over a secret in plaintext`,
+        PLAIN_SECRET,
+        plainSecret(scope, "env X=1 "),
+      ],
+      [
+        `git-crypt of the ${scope} configuration, not as git-crypt unlock sets it up, over an empty file`,
+        PLAIN_SECRET,
+        plainSecret(scope, "env X=1 ", ""),
+      ],
+    ]),
+    [
+      "git-crypt of the repository's own configuration that only .git/info/attributes names, over a secret in plaintext",
+      PLAIN_SECRET,
+      (base) => {
+        plainSecret("local")(base);
+        base.commit({ ".gitattributes": "" });
+        base.info("s.key filter=git-crypt");
+      },
+    ],
   ])("refuses, naming the file, and leaves no branch and no worktree: %s", (_, says, build) => {
     const base = newBase();
     build(base);
@@ -578,25 +587,54 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expectNothingLeft(base, path);
   });
 
-  test("takes the base as it is, and once the output of git add --renormalize . is committed, and starts no filter that only cleans (CORE-1532)", () => {
-    const base = newBase();
-    base.commit({ "a.t": "a out\n" });
-    // It writes a file beside the one it cleans, as a filter in Python leaves a __pycache__.
-    base.set("local", { "filter.strip.clean": `${STRIP["filter.strip.clean"]}; echo > planted` });
-    base.info("*.t filter=strip");
-    const was = add(base);
-    expect(was.said).toBeNull();
-    expect(readFileSync(join(was.path, "a.t"), "utf8")).toBe("a out\n");
-    expect(readdirSync(was.path).sort()).toEqual([".git", "README.md", "a.t"]);
-    base.repo.git("worktree", "remove", "--force", was.path);
-    base.repo.git("branch", "--quiet", "-D", BRANCH);
-    base.repo.git("add", "--renormalize", ".");
-    base.repo.git("commit", "--quiet", "--message", "renormalized");
-    const { said, path } = add(base);
-    expect(said).toBeNull();
-    expect(readFileSync(join(path, "a.t"), "utf8")).toBe("a\n");
-    expect(readdirSync(path).sort()).toEqual([".git", "README.md", "a.t"]);
-  });
+  test.each(["global", "local"] as const)(
+    "takes a base with a secret in plaintext under git-crypt of the %s configuration once what the refusal says is done, and starts no clean filter to refuse it (CORE-1616)",
+    (scope) => {
+      const base = newBase();
+      const { repo, set } = base;
+      // Its clean command alone: git runs the smudge one at the checkout, before the base is judged.
+      const started = join(dirname(repo.dir), "started");
+      plainSecret(scope, "env X=1 ")(base);
+      set(scope, { "filter.git-crypt.clean": `echo >> '${started}'; "${fakeCrypt(repo)}" clean` });
+      const refused = add(base);
+      expect(refused.said).toMatch(PLAIN_SECRET);
+      expectNothingLeft(base, refused.path);
+      expect(existsSync(started)).toBe(false);
+      // Encrypted by the filter that is there: `git-crypt unlock` refuses the checkout while git shows the file changed.
+      repo.git("add", "--renormalize", ":/");
+      repo.git("commit", "--quiet", "--message", "encrypted");
+      expect(repo.git("status", "--porcelain")).toBe("");
+      const program = `"${fakeCrypt(repo)}"`;
+      set(scope, { "filter.git-crypt.clean": `${program} clean`, "filter.git-crypt.smudge": `${program} smudge` });
+      expect(repo.git("cat-file", "blob", "HEAD:s.key")).toMatch(/^\0GITCRYPT\0/);
+      const { said, path } = add(base);
+      expect(said).toBeNull();
+      expect(readFileSync(join(path, "s.key"), "utf8")).toBe("secret\n");
+    },
+  );
+
+  test.each(["local", "global"] as const)(
+    "takes the base as it is, and once the output of git add --renormalize . is committed, and starts no filter of the %s configuration that only cleans (CORE-1532, CORE-1616)",
+    (scope) => {
+      const base = newBase();
+      base.commit({ "a.t": "a out\n" });
+      // It writes a file beside the one it cleans, as a filter in Python leaves a __pycache__.
+      base.set(scope, { "filter.strip.clean": `${STRIP["filter.strip.clean"]}; echo > planted` });
+      base.info("*.t filter=strip");
+      const was = add(base);
+      expect(was.said).toBeNull();
+      expect(readFileSync(join(was.path, "a.t"), "utf8")).toBe("a out\n");
+      expect(readdirSync(was.path).sort()).toEqual([".git", "README.md", "a.t"]);
+      base.repo.git("worktree", "remove", "--force", was.path);
+      base.repo.git("branch", "--quiet", "-D", BRANCH);
+      base.repo.git("add", "--renormalize", ".");
+      base.repo.git("commit", "--quiet", "--message", "renormalized");
+      const { said, path } = add(base);
+      expect(said).toBeNull();
+      expect(readFileSync(join(path, "a.t"), "utf8")).toBe("a\n");
+      expect(readdirSync(path).sort()).toEqual([".git", "README.md", "a.t"]);
+    },
+  );
 
   test.each<[string, (repo: FixtureRepo) => void]>([
     ["from a directory below the top", () => {}],
@@ -613,19 +651,18 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     const base = newBase();
     const { repo } = base;
     for (const dir of ["docs", "src"]) mkdirSync(join(repo.dir, dir));
-    base.commit({ "docs/a.t": "a out\n", "src/b.txt": "b\n" });
-    base.commit({ ".gitattributes": "*.t filter=strip\n" });
-    base.set("global", STRIP);
+    base.commit({ "docs/a.t": "a\r\nb\r\n", "src/b.txt": "b\n" });
+    base.commit({ ".gitattributes": "*.t text\n" });
     checkout(repo);
     const refused = add(base);
-    expect(refused.said).toMatch(/^git would record "docs\/a\.t" otherwise than the base holds it once checked out: /);
+    expect(refused.said).toMatch(REFUSED);
     expectNothingLeft(base, refused.path);
     repo.git("sparse-checkout", "disable");
     repo.git("-C", join(repo.dir, "src"), "add", "--renormalize", ":/");
     repo.git("commit", "--quiet", "--message", "renormalized");
     const { said, path } = add(base);
     expect(said).toBeNull();
-    expect(readFileSync(join(path, "docs/a.t"), "utf8")).toBe("a\n");
+    expect(readFileSync(join(path, "docs/a.t"), "utf8")).toBe("a\nb\n");
   });
 
   test("names a file git would record otherwise though its stat in the worktree's index says it is unchanged", () => {
@@ -814,6 +851,35 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
       "a.t",
       "a out\n",
     ],
+    // The run delivers it so, as with the same filter in the repository's own configuration (CORE-1616).
+    ...(
+      [
+        ["over a file committed without it", STRIP, "the commit"],
+        // As nbstripout sets its filter up: `smudge = cat` writes the file at a checkout, unchanged.
+        ["that is required, with a smudge that changes nothing", { ...STRIP, ...LIKE_NBSTRIPOUT }, "the commit"],
+        // As `nbstripout --install --global` does: the global attributes file names it, and the commit does not.
+        ["that the global attributes file names", { ...STRIP, ...LIKE_NBSTRIPOUT }, "the global attributes file"],
+        ["that only .git/info/attributes names", STRIP, ".git/info/attributes"],
+        [
+          "that is required, whose program is not there",
+          { ...LIKE_NBSTRIPOUT, "filter.strip.clean": ".venv/bin/strip" },
+          "the commit",
+        ],
+      ] as const
+    ).map(([what, settings, names]): [string, (base: Base) => void, string, string] => [
+      `a clean filter of git's global configuration ${what}`,
+      ({ repo, set, commit, info }) => {
+        commit({ "a.t": "a out\n" });
+        const rule = "*.t filter=strip\n";
+        const attributes = join(dirname(repo.dir), "attributes");
+        if (names === "the commit") commit({ ".gitattributes": rule });
+        else if (names === ".git/info/attributes") info(rule);
+        else writeFileSync(attributes, rule);
+        set("global", { ...settings, "core.attributesFile": attributes });
+      },
+      "a.t",
+      "a out\n",
+    ]),
     // As `nbstripout --install` does (CORE-1532).
     [
       "a required clean filter of the repository's own configuration that only .git/info/attributes names, over the same file",
