@@ -33,7 +33,17 @@ async function marked(): Promise<Mark> {
   return mark;
 }
 
-/** Starts `script` in a shell, as a marked git is started when `mark` is given, and waits until it writes a line. */
+/** What `ps` shows as the command of `pid`, or nothing once it is gone. */
+function commandOf(pid: number): string {
+  const { stdout } = spawnSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], { encoding: "utf8" });
+  return stdout ?? "";
+}
+
+/**
+ * Starts `script` in a shell, as a marked git is started when `mark` is given, and waits until it writes a line. When
+ * the script ends in an `exec`, it waits for that too: between the line and the `exec`, `ps` still shows the shell
+ * and its script as the command, and a test that reads the command then reads the wrong one.
+ */
 async function starts(script: string, mark?: Mark, detached = false): Promise<ChildProcess & { pid: number }> {
   const [program = "/bin/sh", ...args] = [...(mark?.prefix ?? []), "/bin/sh", "-c", script];
   const child = spawn(program, args, {
@@ -44,6 +54,10 @@ async function starts(script: string, mark?: Mark, detached = false): Promise<Ch
     child.kill("SIGKILL");
   });
   await new Promise((resolve) => child.stdout?.once("data", resolve));
+  const { pid } = child as ChildProcess & { pid: number };
+  if (/(^|; )exec [^;<>]+$/.test(script)) {
+    await waitFor(() => !commandOf(pid).includes(script), "the shell to become what its script ends in");
+  }
   return child as ChildProcess & { pid: number };
 }
 
