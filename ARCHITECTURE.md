@@ -296,7 +296,9 @@ interface, and a test checks the import boundary.
   the driver commits it, since the commit runs the filters they name, and one that changed them is
   not committed. A short list of settings that cannot change what a command does is left out, and so is a
   hook that a build or fix turn writes where git ignores it, which the round's start removes; every
-  other counts. When the
+  other counts. The refs are recorded at the same moment, since a gate command that checks only what changed compares with one: a ref
+  that then holds part of the run's change stops the run too, once the turn is committed, and one that `git fetch` moved to other
+  changes does not. When the
   setup command installs, the install scripts of every `package.json` are compared too, with the
   programs each links into `node_modules/.bin`: an install runs a workspace package's and a `file:`
   dependency's own. An

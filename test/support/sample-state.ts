@@ -37,6 +37,8 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     submoduleSettings: null,
     gitSettingChanges: [],
     replacedBeforeTurns: null,
+    refsBeforeTurns: null,
+    refChanges: [],
     baseCoverage: null,
     submodulesBeforeTurns: null,
     alteredSubmodulesBeforeTurns: null,
