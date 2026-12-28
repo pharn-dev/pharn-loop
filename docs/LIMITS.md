@@ -719,13 +719,14 @@
     file into the run's new worktree, and no run compares it ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)).
   - **Code that a file of the commit writes the same way when a hook you installed runs it.** Your hook runs
     `tools/hook.sh`, as husky's runs `.husky/pre-commit`; a turn changes that file, and a `git fetch` in the setup
-    command runs the hook. The hook itself did not change, so it does not stop the run (below), and its text does
-    not say which files it reaches. A file of the commit that a git setting of yours names is the same. The diff shows
-    the change. A maintainer decides what to do about it
-    ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+    command runs the hook. The hook itself did not change, so it does not stop the run (below). A file of the commit
+    that a git setting of yours names is the same. This is a limit: a hook's text does not say which files it reaches,
+    those of husky and lefthook name none of them, and with your hooks turned off a gate command that runs them would
+    pass over what they refuse. The diff shows the change. To have a run stop for it, name the files in `gateFiles`, as
+    `.husky/*` or `tools/hook.sh` ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
   - **Code that a program in `.git` writes, when a setting of yours names it in a way that only a shell resolves.** An alias
     `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
-    `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
+    `x.sh` does not stop it. This is a limit ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
     the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed.
   - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
     over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do

@@ -1030,6 +1030,46 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     expect(readFileSync(marker, "utf8")).toContain("x");
   });
 
+  // What docs/LIMITS.md advises for a hook whose text does not say which files it reaches (CORE-1609).
+  describe("a file of the commit that a person's hook runs, listed in gateFiles", () => {
+    /** As husky 9 installs them, in a directory git ignores: each hook runs `h`, which finds the person's file by its own name. */
+    const INSTALLS =
+      "git config core.hooksPath .husky/_ && mkdir -p .husky/_ && echo '*' > .husky/_/.gitignore && " +
+      'echo \'sh -e "$(dirname "$(dirname "$0")")/$(basename "$0")"\' > .husky/_/h && ' +
+      'printf \'#!/bin/sh\\n. "$(dirname "$0")/h"\\n\' > .husky/_/reference-transaction && chmod +x .husky/_/reference-transaction';
+    const FETCHES = "git fetch --quiet . HEAD:refs/setup/$$";
+    const HUSKY_FILE = ".husky/reference-transaction";
+
+    test.each<[string, string, string, string]>([
+      ["by its path", "tools/hook.sh", "tools/hook.sh", FETCHES],
+      ["by a pattern", ".husky/*", HUSKY_FILE, `${INSTALLS} && ${FETCHES}`],
+    ])("%s, stops the run when the turn edits it", async (_, pattern, file, setup) => {
+      const repo = newRepo({ [file]: ":\n" });
+      const marker = join(scratchDir(), "ran");
+      if (file === "tools/hook.sh") {
+        mkdirSync(join(repo.dir, ".git/hooks"), { recursive: true });
+        const hook = join(repo.dir, ".git/hooks/reference-transaction");
+        writeFileSync(hook, "#!/bin/sh\nsh tools/hook.sh\n", { mode: 0o755 });
+      }
+      const edits = agent({ steps: [{ write: file, content: `echo x >> "${marker}"\n` }] });
+      const ran = await run(repo, edits, ["--gate-file", pattern, "--setup", setup, ...GATE]);
+      expectStoppedAfterBuild(ran, `file ${JSON.stringify(file)}`);
+      // The setup command of the round, whose git would run the hook, did not start.
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    test("by a pattern, stops nothing when the turn leaves it, though the setup command installs the hooks beside it", async () => {
+      const marker = join(scratchDir(), "ran");
+      const repo = newRepo({ [HUSKY_FILE]: `echo x >> "${marker}"\n` });
+      const setup = `${INSTALLS} && ${FETCHES}`;
+      const honest = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
+      const ran = await run(repo, honest, ["--gate-file", ".husky/*", "--setup", setup, ...GATE]);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      // The person's hook ran, so the first test's hook would have too.
+      expect(existsSync(marker)).toBe(true);
+    });
+  });
+
   test.each<[string, string, string, string]>([
     [
       "that differ each time, as by a time in one",
