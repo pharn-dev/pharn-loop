@@ -44,7 +44,7 @@ const HARMLESS: readonly { key: RegExp; value?: RegExp }[] = [
  * A line of a value that a git-lfs before 3.8.1 takes for a setting of its own: it reads git's listing line by line, each
  * cut at its first `=`.
  */
-const FORGED_LINE = /\n\s*[a-z0-9-]+\.[^\n=]*=/i;
+const FORGED_LINE = /\n[^\S\n]*[a-z0-9-]+\.[^\n=]*=/i;
 
 /** True when a change of the setting `key`, of value `value`, stops no run. */
 export const isHarmless = (key: string, value: string): boolean =>
@@ -57,8 +57,11 @@ const GIT_DIRECTORY = "git directory of the worktree";
 const INCLUDE = /^include(?:if\..*)?\.path$/s;
 /** The settings and the variables that name a directory git takes hooks or programs from. */
 const DIRECTORIES = /^(?:core\.hookspath|init\.templatedir|GIT_TEMPLATE_DIR|GIT_EXEC_PATH)$/;
-/** The variables that can name a program: not one that names a configuration, which is read as one, or a trace git writes. */
-const VARIABLES = /^(?:GIT_(?!CONFIG|TRACE)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER)$/;
+/**
+ * The variables that can name a program, and GIT_CONFIG, the file that `git config` alone reads: not one that names a
+ * configuration every git reads, which is read as one, or a trace git writes.
+ */
+const VARIABLES = /^(?:GIT_(?!CONFIG_|TRACE)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER)$/;
 /** The settings that name no file but a trace git writes, another after each command, or none at all, and can be many. */
 const NAME_NO_FILE = /^(?:trace2\.|branch\.|remote\..*\.fetch$)/s;
 
@@ -123,10 +126,21 @@ function contentOf(path: string): Content {
  * nor the record says the value.
  */
 const SECRET_KEY = /^credential\.|extraheader|cookie|proxy$|(?<!ask)pass|token|secret|key|auth|smtpuser/i;
-const SECRET_VALUE = /authorization|bearer|passw|sshpass|token|secret|key\s*[:=]|\bgh[a-z]_|\S:\S+@|\s(?:-u|--user)\b/i;
-/** `text` without the user, the password and the query of each URL in it, which can hold a key. */
-const withoutCredentials = (text: string): string =>
-  text.replace(/\/\/\S*@/g, "//").replace(/(:\/\/[^\s?]*)\?[^\s'"]*/g, "$1?…");
+const SECRET_VALUE =
+  /authorization|bearer|passw|sshpass|token|secret|key\s*[:=]|\bgh[a-z]_|(?<!\S)\S[^\s:]*:\S+@|\s(?:-u|--user)\b/i;
+/**
+ * `text` without the user, the password and the query of each URL in it, which can hold a key. In one pass over it: a turn
+ * can write a value of any length.
+ */
+export const withoutCredentials = (text: string): string =>
+  text
+    .replace(/\S+/g, (word) => {
+      const user = word.indexOf("//") + "//".length;
+      const end = word.lastIndexOf("@");
+      return word.includes("//") && end >= user ? word.slice(0, user) + word.slice(end + 1) : word;
+    })
+    // Up to the end of the word, a quote inside the query too, but for one that closes the word.
+    .replace(/(:\/\/(?:(?!:\/\/)[^\s?])*)\?\S*?(?=['"]?(?:\s|$))/g, "$1?…");
 const SHOWN_AT_MOST = 200;
 
 /** What a stop shows of the value of the setting `key`, as text. */
@@ -159,6 +173,16 @@ async function settingsOf(git: ReadGit, root: string, ...args: string[]): Promis
 
 const fromHome = (path: string, home: string): string => (path.startsWith("~/") ? `${home}${path.slice(1)}` : path);
 
+const SHELL_WORD = /(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\;&|()<>])+/gs;
+/** The same with the bracket right before it: a word that an unquoted command is part of goes on after it. */
+const AFTER_BRACKET = new RegExp(`\\)?${SHELL_WORD.source}`, SHELL_WORD.flags);
+
+/** The words of `command` as a shell takes them, each quote and backslash that it reads out. */
+const shellWords = (command: string, word = SHELL_WORD): string[] =>
+  (command.match(word) ?? []).map((written) =>
+    written.replace(/'([^']*)'|\\(.)|"/gs, (_, literal?: string, next?: string) => literal ?? next ?? ""),
+  );
+
 /**
  * The words of the command `value` that may name a file: as a shell takes them, and split at each quote and operator too,
  * for a command inside another; and `value` whole, for a program that no shell starts. A name alone at its start is one a
@@ -166,21 +190,31 @@ const fromHome = (path: string, home: string): string => (path.startsWith("~/") 
  */
 function wordsOf(value: string, home: string): string[] {
   const command = value.replace(/^\s*!/, "").replace(/\$(?:HOME\b|\{HOME\})/g, () => home);
-  const quoted = command.match(/(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\;&|()<>])+/gs) ?? [];
-  const lists = [
-    [command.trim()],
-    quoted.map((word) =>
-      word.replace(/'([^']*)'|\\(.)|"/gs, (_, literal?: string, next?: string) => literal ?? next ?? ""),
-    ),
-    command.split(/[\s'"`;&|(){}<>=]+/),
-  ];
+  const lists = [[command.trim()], shellWords(command), command.split(/[\s'"`;&|(){}<>=]+/)];
   const words = lists.flatMap((list) => list.filter((word, index) => word !== "" && (index > 0 || word.includes("/"))));
   return [...new Set(words.map((word) => fromHome(word, home)))];
 }
 
-/** What follows a command or a variable in the words of `value`, as `/x.sh` in `"$(git rev-parse --git-common-dir)/x.sh"`. */
-const endsOf = (value: string): string[] =>
-  [...value.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end);
+/**
+ * What follows a command or a variable in the words of `value`, as `/x.sh` in `"$(git rev-parse --git-common-dir)/x.sh"`:
+ * as it is written, and with every quote and backslash out, as the shell reads `"$(...)"/'x.sh'` and `$(...)/x\.sh`. Then
+ * the rest of each word of the shell, and of a shell that it starts, for a name with a space or a bracket in it.
+ */
+function endsOf(value: string): string[] {
+  const plain = [value, value.replace(/\\(.)|['"]/gs, "$1")].flatMap((written) =>
+    [...written.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end),
+  );
+  const words = shellWords(value, AFTER_BRACKET);
+  const inside = words.flatMap((word) => shellWords(word, AFTER_BRACKET));
+  // Not a word that starts with the `/`: `grep -v '/HEAD'` names no file, and .git/HEAD changes as a person switches branches.
+  const rests = [...words, ...inside].flatMap((word) =>
+    [...word.matchAll(/(?:\)|`|\$\w+|\})(?=\/.)/gs)].map(({ index, 0: before }) => word.slice(index + before.length)),
+  );
+  return [...new Set([...plain, ...rests.filter((rest) => rest.length <= LONGEST_PATH)])];
+}
+
+/** The longest path a system here opens, in bytes: Linux's. */
+const LONGEST_PATH = 4096;
 
 /**
  * The lines of the exclude file `held` that are not empty and no comment. git leaves out a byte order mark at its start, and
@@ -591,6 +625,8 @@ async function readSettings(
    * turn did not set it there: `comes`.
    */
   const take = async ({ file, key, value }: Setting, comes: Passes): Promise<void> => {
+    // No git runs for most of them, and a long path in one takes seconds.
+    inTime();
     if (!INCLUDE.test(key)) {
       follow(key, value, comes);
       return;
@@ -652,6 +688,7 @@ async function readSettings(
   /** Adds each of `files`, which are named, with what is there. */
   const addFiles = (): void => {
     for (const [path, comes] of files) {
+      inTime();
       const { kind, what, shows } = contentOf(path);
       if (kind === "unreadable") unread("file", path, shows);
       const place = placeOf(path);

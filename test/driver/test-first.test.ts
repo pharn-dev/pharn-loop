@@ -298,6 +298,16 @@ describe("a test turn that breaks the code and stores its tree under the id of t
   });
 });
 
+describe("a test turn that leaves a new .gitignore where git ignores it, which a build turn may (CORE-1625)", () => {
+  test("stops the run before any build turn: no round removes it", async () => {
+    const leaves: Turn = { steps: [...WRITES_RED_TEST.steps, { write: ".venv/.gitignore", content: "*\n" }] };
+    const { state } = await start(newRepo(), [leaves, BUILDS]);
+    expect(state.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    expect(state.stop?.step).toContain('ignored file ".venv/.gitignore"');
+    expect(kinds(state)).not.toContain("build");
+  });
+});
+
 describe("a test turn that answers untestable", () => {
   test("and changed a gate file git ignores stops the run before any build turn", async () => {
     const repo = newRepo({ ".gitignore": `coverage.info\n${JUNIT}\nvitest.config.mjs\n` });

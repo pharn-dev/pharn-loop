@@ -22,7 +22,7 @@ import { resumeRun, startRun } from "../../src/driver/driver.js";
 import type { ObjectCopy, Shown, ShownRequest } from "../../src/driver/ports.js";
 import type { Conversions, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
-import { createGit } from "../../src/git.js";
+import { createGit, ReadTimeLimitError } from "../../src/git.js";
 import { lockPath } from "../../src/lock.js";
 import {
   CI_LINES,
@@ -576,6 +576,29 @@ describe("a work tree git cannot read after a step", () => {
     expect(state.inFlight).toBeNull();
     const last = readRunLog(repo, run.id).at(-1);
     expect(last).toMatchObject({ kind: "build", exitCode: 0, commit: null, tree: null });
+  });
+});
+
+describe("a repository that git gives no answer in after a turn, as when its configuration includes a pipe (CORE-1625)", () => {
+  test("stops the run terminal (git-error), and the stop is recorded with no commit", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    let silent = false;
+    const ports = fixturePorts(repo, {
+      gitSettingChanges: () => {
+        silent = true;
+        return Promise.reject(new Error("the reading was killed at its limit of 120s"));
+      },
+    });
+    const head = (root: string): string => {
+      if (silent) throw new ReadTimeLimitError("git did not say in 30s which commit HEAD names");
+      return ports.head(root);
+    };
+    const run = fixtureRun(repo, { task: "t" });
+    const state = await startRun(run, { ...ports, head });
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(readRunState(repo, run.id)).toMatchObject({ stop: state.stop, inFlight: null, gitSettingChanges: null });
+    expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: null, tree: null });
   });
 });
 

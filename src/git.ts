@@ -553,7 +553,10 @@ export function replacingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
-/** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
+/**
+ * The error of a read of a base's files (`filesOf`), of HEAD (`head`) or of what a git reads here (`readAsJudge`) that was
+ * ended at its time limit: it says nothing of them.
+ */
 export class ReadTimeLimitError extends Error {}
 
 /** The error of a read of files whose content the repository lacks, by a git that fetches nothing (`filesOf`). */
@@ -599,8 +602,11 @@ export interface Git {
   hasCommit: (cwd: string) => boolean;
   /** True when the repository git finds at `cwd` holds an object under the id `commit`, whatever it is. Fetches nothing. */
   holdsCommit: (cwd: string, commit: string) => boolean;
-  /** The commit HEAD points to. */
-  head: (cwd: string) => string;
+  /**
+   * The commit HEAD points to. Throws when git cannot read it, and a ReadTimeLimitError when git has not said after
+   * `limitMs`, HEAD_TIMEOUT_MS by default.
+   */
+  head: (cwd: string, limitMs?: number) => string;
   /** The full name of the branch a commit in the work tree at `cwd` would move, or null when HEAD names none. */
   headRef: (cwd: string) => string | null;
   /**
@@ -1325,7 +1331,8 @@ async function runGit(
     });
     if (ended.timedOut) {
       const cause = `${what} was killed at its limit of ${limitMs / 1000}s`;
-      throw new Error(`${cause}, in git ${args.join(" ")}: ${said.text().trim() || "git said nothing"}`, { cause });
+      const why = `${cause}, in git ${args.join(" ")}: ${said.text().trim() || "git said nothing"}`;
+      throw new ReadTimeLimitError(why, { cause });
     }
     if ("spawnError" in ended) throw new Error(ended.spawnError);
     if (ended.exitCode !== 0 && !(none && ended.exitCode === 1)) throw failure(args, said.text(), ended.exitCode);
@@ -1370,13 +1377,15 @@ export async function readAsJudge<T>(
   const signals = holdSignals();
   const deadline = performance.now() + limitMs;
   const inTime = (): void => {
-    if (performance.now() > deadline) throw new Error(`${what} was ended at its limit of ${limitMs / 1000}s`);
+    if (performance.now() > deadline)
+      throw new ReadTimeLimitError(`${what} was ended at its limit of ${limitMs / 1000}s`);
   };
   try {
-    const given = await read(
-      (args, input) => printedBy(cwd, { args, input }, { env: judged, deadline, limitMs, signals, what }),
-      inTime,
-    );
+    const given = await read(async (args, input) => {
+      // A reading that goes on without a git that the limit ended starts no other.
+      inTime();
+      return printedBy(cwd, { args, input }, { env: judged, deadline, limitMs, signals, what });
+    }, inTime);
     // Also when `read` went on without the git that the limit ended.
     inTime();
     return given;
@@ -4681,7 +4690,17 @@ export function createGit(
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     holdsCommit: (cwd, commit) =>
       spawnGit(cwd, ["cat-file", "-e", commit], { env: withoutFetch(env), stdout: "ignore" }).status === 0,
-    head: (cwd) => git(cwd, "rev-parse", "HEAD"),
+    head: (cwd, limitMs = HEAD_TIMEOUT_MS) => {
+      const args = ["rev-parse", "HEAD"];
+      const result = spawnGit(cwd, args, { env, timeout: limitMs });
+      if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+        throw new ReadTimeLimitError(
+          `git did not say in ${limitMs / 1000}s which commit HEAD names: a file it reads, such as .git/config or ` +
+            "one that includes, may be a pipe",
+        );
+      }
+      return outputOf(args, result).trim();
+    },
     headRef,
     treeId: (cwd, commit) => git(cwd, "rev-parse", "--verify", `${commit}^{tree}`),
     isClean: (cwd) => {
@@ -5939,6 +5958,9 @@ export function gitVersionOf(printed: string): string | null {
   }
   return null;
 }
+
+/** How long the read of the commit HEAD names may take: it reads the configuration and a ref, which a turn can make a pipe. */
+const HEAD_TIMEOUT_MS = 30_000;
 
 /** How long `git --version` may take before it is killed. */
 export const GIT_VERSION_TIMEOUT_MS = 30_000;
