@@ -1001,6 +1001,28 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
   );
 
   test(
+    "a file whose path is another in its bytes and the same as text",
+    inRepository(async () => {
+      const [was, is] = [0xff, 0xfe].map((last) => Buffer.from([...Buffer.from("odd/"), last])) as [Buffer, Buffer];
+      exclude("odd/\n");
+      track(was);
+      const recorded = await record();
+      expect(await since(recorded)).toEqual([]);
+      const input = Buffer.concat([was, Buffer.of(0)]);
+      const removed = spawnSync("git", ["update-index", "-z", "--force-remove", "--stdin"], { cwd: tree, env, input });
+      expect(removed.status).toBe(0);
+      track(is, Buffer.from("odd/\x1b[2J"));
+      const says = await changes(recorded);
+      expect(says.map(({ name }) => name)).toEqual([
+        'git exclusion of "odd/\\u001b[2J"',
+        'git exclusion of "odd/\ufffd"',
+      ]);
+      for (const { says: text } of says) expect(text).not.toMatch(/\p{Cc}/u);
+      expect(await since(await record())).toEqual([]);
+    }),
+  );
+
+  test(
     "a link in the place of info/exclude, as to a file that a build writes, whether that is there or not",
     inRepository(async () => {
       exclude("");

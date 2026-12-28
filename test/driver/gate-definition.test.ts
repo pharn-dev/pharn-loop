@@ -26,7 +26,7 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { type FakePharnGuard, fakePharnGuard } from "../support/fake-pharn-guard.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, findsAnyLetterCase } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 
 const TASK = "Make the feature";
@@ -139,6 +139,23 @@ describe("a test script the turn edits to always pass", () => {
     expectStoppedAfterBuild(ran, 'package.json script "test"');
     expect(ran.state.watch.scripts).toEqual(["posttest", "pretest", "test"]);
   });
+
+  // The disk still has package.json, and the commit the name the turn gave it. Where the two names are two files, git takes
+  // the one on disk for a new file, and the commit holds what the base does.
+  test.runIf(findsAnyLetterCase())(
+    "stops it too when the turn renames package.json in the index alone, and commits that (CORE-1601)",
+    async () => {
+      const renames =
+        "id=$(git rev-parse HEAD:package.json) && git update-index --force-remove package.json && " +
+        'git update-index --add --cacheinfo "100644,$id,Package.json" && ' +
+        "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message renamed";
+      const repo = newRepo();
+      const ran = await run(repo, renames);
+      expectStoppedAfterBuild(ran, 'package.json script "lint"', 'package.json script "test"');
+      const listed = repo.git("ls-tree", "--name-only", ran.state.branch).split("\n");
+      expect(listed.filter((name) => /^package/i.test(name))).toEqual(["Package.json"]);
+    },
+  );
 });
 
 // npm, pnpm and `node --run` read a package.json that starts with a byte order mark as if it were not there; the gate

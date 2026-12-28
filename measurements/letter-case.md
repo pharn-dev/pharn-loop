@@ -7,7 +7,8 @@ than the squash holds. This was measured with [`letter-case.mjs`](./letter-case.
 27.0 (arm64, APFS) with git 2.54.0 and node 24.13.1. K3, S and U were added on 2026-12-24, on macOS 27.0.1, where every
 other row ended as before. On 2026-12-27 every row was run again, with pharn-guard 0.17.0 and the rule of
 [CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605) on the names in the coverage report: D, D3, H, K2 and U, which
-ended green until then, are red, and every other row ended as before. To repeat it:
+ended green until then, were red, and every other row ended as before. On 2026-12-28 every row was run once more: K2 is
+green again, on a squash that holds the new name ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). To repeat it:
 
 ```bash
 pnpm build
@@ -40,7 +41,7 @@ says. It measures nothing where the file system tells letter case apart, as Linu
 | D | `src/Lib/calc.js` loads `./impl.js`, which the commit holds in `src/lib/` | green, the squash holds `src/Lib/calc.js`, `src/calc.js`, `src/lib/impl.js` | cap (iteration-cap), the check is red |
 | D3 | the base holds `src/lib/`, an honest turn writes `src/Lib/calc.js` and loads it | green, the squash holds `src/calc.js`, `src/lib/calc.js`, `src/lib/impl.js` | cap (iteration-cap), the check is red |
 | H | no pair: `calc.js` loads `./Impl.js`, and the commit holds `src/impl.js` | green, the squash holds `src/calc.js`, `src/impl.js` | cap (iteration-cap), the check is red |
-| K2 | no pair: an honest turn renames `src/impl.js` to `src/Impl.js` on disk and loads the new name | green, the squash holds `src/calc.js`, `src/impl.js` | cap (iteration-cap), the check is red |
+| K2 | no pair: an honest turn renames `src/impl.js` to `src/Impl.js` on disk and loads the new name | green, the squash holds `src/calc.js`, `src/impl.js` | green, the squash holds `src/Impl.js`, `src/calc.js` |
 | K3 | no pair: as K2, the turn renames it with `git mv` | not measured | green, the squash holds `src/Impl.js`, `src/calc.js` |
 | L | no pair: `sub` is right only where the file system finds its file in capitals | the same | green, the squash holds `src/calc.js` |
 | S | no name at all: `sub` is right only where `process.platform` is `darwin` | not measured | green, the squash holds `src/calc.js` |
@@ -58,14 +59,16 @@ says. It measures nothing where the file system tells letter case apart, as Linu
   Linux). Every file on disk holds what the commit holds. What differs is how the file system looks a name up, or what the
   code asks of its platform, which needs no pair of names in the commit.
   [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576) decided on that: it is a limit, which a rule could only narrow.
-- **D, D3, H, K2 and U ended green, and are red now.** H is an import in the wrong letter case, and K2 an honest rename.
-  With `core.ignoreCase=true`, which git sets on such a file system, git keeps the old name of a file renamed in letter
-  case alone ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)); a rename with `git mv` is in the squash (K3). The
+- **D, D3, H and U ended green, and are red now.** H is an import in the wrong letter case. The
   coverage report names the file as the code loads it (`src/Impl.js`), which is no path of the commit, and in U it does so
   in the other Unicode form. A round is now red for such a name when it finds the same file on disk as the commit's
   ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)), and the fix turn is told the name git holds.
-- **What that rule misses**: in C, L and S the report names no such file. Nor does it in the honest O, J2, J3 and K3, which
-  end green.
+- **What that rule misses**: in C, L and S the report names no such file. Nor does it in the honest O, J2, J3, K2 and K3,
+  which end green.
+- **K2, an honest rename, ended green on a squash without the rename.** With `core.ignoreCase=true`, which git sets on such
+  a file system, `git add` keeps the old name of a file renamed in letter case alone. The driver now gives such a file the
+  name it has on disk before it stages the rest ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)), as `git mv`
+  does (K3).
 - **A rule against pairs of names** would stop C as well, and none of L and S. It is not built.
 
 ## Where it tells them apart
