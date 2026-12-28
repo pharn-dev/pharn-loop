@@ -186,6 +186,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- Git LFS or git-crypt that did not end while the driver read the work tree, or checked a round's commit out, held the run
+  for good, and went on running after SIGTERM to the driver ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). So did a
+  git that waited for a FIFO which a gate command left in the place of a `.gitignore` or a `.gitattributes`. Each such git
+  now has a limit of 30 minutes, past which the run stops `terminal (git-error)`, and ends with what it started when the
+  driver does, by SIGKILL too. After a driver that was stopped in a round's checkout, `resume` goes on: it stopped at the
+  lock that git had left ([limits](./docs/LIMITS.md#the-driver-today)).
 - The driver no longer commits a turn on a branch of yours ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). It
   committed on the branch HEAD named, so a turn or a clean filter that pointed HEAD at `main` had `main` move, and the run said green and
   could not be squashed. It now moves the run's branch alone, by its name. A turn that switched to a new branch,
