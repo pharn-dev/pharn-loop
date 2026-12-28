@@ -26,7 +26,7 @@ import { sealsDir } from "./run-seal.js";
 // writes it again from memory before each step and at the run's end, so that helps only one that ends the driver too.
 
 /** The version of the file's form, and of what `gitSettings` gives: its names, and what each hash is of. */
-export const KEPT_VERSION = 1;
+export const KEPT_VERSION = 2;
 
 /** What a file of this kind has after the run's id. A run's seal has no such name, and the run store lists none of these. */
 const END = ".git-settings.json";

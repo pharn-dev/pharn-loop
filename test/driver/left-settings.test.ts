@@ -11,6 +11,7 @@ import { isAlive, processStart } from "../../src/command-ports.js";
 import { type RunOptions, resumeRun, startRun } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
+import { KEPT_VERSION } from "../../src/left-settings.js";
 import { acquireLock, lockPath } from "../../src/lock.js";
 import {
   BIN,
@@ -477,7 +478,7 @@ test("a file that cannot be read stops run, which names it, and accept shows all
   const dir = join(repo.home, ".local/state/pharn-loop/seals");
   const [seals = ""] = readdirSync(dir);
   const file = join(dir, seals, `${id}.git-settings.json`);
-  writeFileSync(file, readFileSync(file, "utf8").replace('"version":1', '"version":0'));
+  writeFileSync(file, readFileSync(file, "utf8").replace(`"version":${KEPT_VERSION}`, `"version":${KEPT_VERSION - 1}`));
   const why = `${file} is not one this pharn-loop writes`;
   const found = `cannot read what run ${id} found of the repository's hooks and git settings: ${why}. pharn-loop git-settings accept shows all that is there now`;
   expectRefused(repo, await run(repo), 1, found);

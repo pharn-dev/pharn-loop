@@ -236,6 +236,16 @@ describe("the directory", () => {
     await expect(kept.open("../x")).rejects.toThrow("not a run id");
   });
 
+  // One with nothing of `.git/info/exclude`, which would show that as new though nobody touched it (CORE-1621).
+  test("does not compare a file that a pharn-loop before this one wrote", async () => {
+    await kept.open(ID);
+    const { before } = JSON.parse(readFileSync(file, "utf8"));
+    expect(Object.keys(before)).toContain('git file ".git/info/exclude"');
+    delete before['git file ".git/info/exclude"'];
+    writeFileSync(file, JSON.stringify({ version: 1, run: ID, ended: true, before }));
+    expect(() => another().found(ID)).toThrow(/is not one this pharn-loop writes$/);
+  });
+
   const other = { version: KEPT_VERSION, run: ID, ended: true, before: {} };
   test.each<[string, () => void, RegExp]>([
     ["of another version", () => writeFileSync(file, JSON.stringify({ ...other, version: 0 })), /not one this/],
