@@ -133,6 +133,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   the attribute in `.gitattributes`. A base git would record otherwise after a new checkout, such as one with CRLF line
   ends under a `text` attribute, is refused the same way: run `git add --renormalize :/`, after
   `git sparse-checkout disable` in a sparse checkout, and commit the result.
+- `run` refuses a base that holds a secret in plaintext under git-crypt also when the repository's own configuration sets
+  git-crypt up another way than `git-crypt unlock` does, such as with `--key-file`, or when only `.git/info/attributes` or
+  your own attributes file gives it the secret
+  ([CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). Such a run started before: an honest one delivered the secret
+  encrypted beside its change, and one whose turn did nothing ended green on that alone. Run `git add --renormalize :/`,
+  commit the result with the attribute in `.gitattributes`, and then set git-crypt up with `git-crypt unlock`, which can
+  refuse the checkout before that. Or take the filter out of git's configuration for the run, which then delivers the
+  secret as the base holds it, in plaintext. An empty file counts too: git-crypt encrypts it. So does a git-crypt filter
+  turned off with `clean = cat`, though git encrypts nothing through it: take the filter out for the run.
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
 - A service that the setup command, a gate command or an agent turn starts in a session of its own, as `pg_ctl start`,
@@ -403,8 +412,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   a secret the turn puts under git-crypt is delivered encrypted. (A turn that sets the filter up itself stops the run
   before it is committed, CORE-1577 above.) A turn whose only work is `git add --renormalize`, with
   a filter that was there before it, leaves no change, and is red. The filter starts no more often than before: a commit
-  over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS. A
-  base that a filter of your global configuration would change is still refused at `run`.
+  over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS.
+- `run` no longer refuses a base that a clean filter of your global or system configuration would change, such as one with a
+  notebook committed with its outputs after `nbstripout --install --global`
+  ([CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). The run delivers that file as the base holds it unless a turn
+  changes it, as it does where the repository's own configuration sets the filter. `run` also starts no such filter in its new
+  worktree any more: one whose program the setup command makes stopped it, and one that did not end held it. A base that
+  holds a secret in plaintext under git-crypt is still refused, whichever configuration sets git-crypt up (above).
 - The stop of a turn that the driver cannot commit now says why, in `status` too, such as
   `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
