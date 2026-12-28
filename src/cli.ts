@@ -51,7 +51,7 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
-import { hidingRefs, refsLeft, refsOf } from "./gate/refs.js";
+import { hidingRefs, refsLeft, refsOf, withoutHeads } from "./gate/refs.js";
 import {
   directoriesAbove,
   directoryCountProblem,
@@ -331,7 +331,7 @@ one is not as that run found it, until you undo it or git-settings accept takes 
 branch, tag or remote-tracking ref that a step leaves holding part of the run's change stops the run
 too, since it hides that part from a gate command that checks only what changed, and the next run
 does not start while the ref still leads there; a git fetch stops nothing but when a file it brings
-is as the run changed it. A green run's summary names the other branches and tags that moved. The
+is as the run changed it. The summary names each branch and tag that moved, however the run ended. The
 gate files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
 git holds in a node_modules/.bin, and each --gate-file pattern: one without / matches the file name
@@ -1262,7 +1262,7 @@ async function changedByRuns(
     let refs: LeftRef[];
     try {
       changes = await kept.changes(found.before);
-      refs = await kept.refsThere(found.refs);
+      refs = withoutHeads(await kept.refsThere(found.refs));
     } catch (error) {
       return unreadable(commonDir, error);
     }
@@ -1290,6 +1290,8 @@ async function changedByRuns(
           "refs that hold part of an earlier run's change, and so hide it from a gate command that checks only what changed " +
             "since one, still lead where it left them:",
           ...hidden,
+          "git update-ref --no-deref <ref> <what it was> puts one back, and git update-ref --no-deref -d <ref> removes a " +
+            "new one",
         ]),
     ...(running.length === 0
       ? []
@@ -2568,6 +2570,9 @@ function whereLines(state: RunState, git: Git, root: string): string {
       lines += `not squashed: put right what the stop names, then pharn-loop resume ${state.id} looks again\n`;
       lines += notDeliveredLine(state, git, root);
       lines += replacedLine(state) + refsLine(state) + gitDirLine(state, git, root);
+    } else {
+      // A run that was red moved them too: the person's own `main` can be one.
+      lines += refsLine(state);
     }
     const last = state.steps.at(-1);
     if ((last?.kind === "check" || last?.kind === "check-tests") && last.report !== null) {
@@ -2627,8 +2632,8 @@ function replacedLine(state: RunState): string {
 
 /**
  * The line of a run's summary that names the branches and tags that moved between the run's first agent turn and its end, and
- * counts the other refs. None of them hid the change from a gate command, or the run had stopped; and a person moves them too
- * (CORE-1611). None when none did.
+ * counts the other refs, however the run ended. One that hid the change from a gate command stopped the run, and `refLines`
+ * says so; a person moves them too (CORE-1611). None when none did.
  */
 function refsLine(state: RunState): string {
   if (state.refsMoved.length === 0) return "";

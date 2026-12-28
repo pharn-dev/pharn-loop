@@ -249,16 +249,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   commit from the turn's own ([measured](./measurements/ref-writers.md)).
 - A replace ref that a turn, a later setup command or a gate command adds, changes or removes now stops the run by name, as a git
   setting does ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): `git replace origin/main HEAD` in a turn had a gate
-  command that checks only what changed pass over the change. **`git replace` and `git filter-repo` in a turn stop a run, and so
-  does a `git fetch` that brings a new replace ref.** The next `run` asks about one that a turn left, and about a branch, tag or
+  command that checks only what changed pass over the change. **`git replace` in a turn stops a run, and so does a
+  `git fetch` that brings a new replace ref.** The next `run` asks about one that a turn left, and about a branch, tag or
   remote-tracking ref that a run left holding part of its change, until you put it back or `pharn-loop git-settings accept` takes
   it as yours.
 - `run` refuses a base of which the repository stores another content under an id, in any copy, or shows other files by a
   commit-graph, before it makes anything ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): a turn of an earlier run can
   leave both, and the run paid its turns first and stopped at the end. The start takes about 0.1 s longer, 1 s with 80,000 files, and
   more where git has not packed the objects ([measured](./measurements/run-start.md)).
-- The summary of a green run and `status` name each branch and tag that moved while the run went on, and count the other refs, in a line
-  that starts `moved refs:` ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). The line that starts `git directory:`
+- The summary of a run, however it ended, and `status` name each branch and tag that moved while the run went on, and count the
+  other refs, in a line that starts `moved refs:` ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). The line that starts `git directory:`
   names the `.git` file of a linked worktree of yours that leads to another repository now, whose configuration any git you
   start there would follow.
 - The next run no longer takes for yours a hook or a git setting that an earlier run's turn left

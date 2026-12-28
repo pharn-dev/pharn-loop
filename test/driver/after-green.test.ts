@@ -109,6 +109,32 @@ describe("what moved in the repository beside a green run, and hides nothing of 
     expect((await runCli(["resume", id], repo)).stdout).toContain(line);
   });
 
+  test("the summary of a run that was red names them too: the person's own main can be one", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    const agent = `${WRITES_MUL} && git update-ref refs/heads/main "$(${OTHER_COMMIT})"`;
+    // Green at entry, and red once the turn wrote mul.
+    const gate = `${WRITES_COVERAGE} && ! grep -q mul src/calc.js`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", gate, "--max-iter", "1"], repo);
+    expect(readRunState(repo, printedRunId(ran.stdout)).stop).toMatchObject({ cause: "iteration-cap" });
+    expect(ran.stdout).toContain(
+      '\nmoved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: "refs/heads/main" (was ',
+    );
+  });
+
+  test("the summary of a run that a changed git setting stopped names them too, in run and in status", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    const agent = `${WRITES_MUL} && git update-ref refs/heads/main "$(${OTHER_COMMIT})" && git config core.fsmonitor x`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    const { id, stop } = readRunState(repo, printedRunId(ran.stdout));
+    expect(stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    const line = 'you or a tool of yours: "refs/heads/main" (was ';
+    expect(ran.stdout.split("\nmoved refs: ")).toHaveLength(2);
+    expect(ran.stdout).toContain(line);
+    expect((await runCli(["status", id], repo)).stdout).toContain(line);
+  });
+
   test("the summary says so when the refs cannot be read once the run has ended, which stays green", async () => {
     const repo = driverRepo({ "src/calc.js": CALC });
     onTestFinished(repo.cleanup);

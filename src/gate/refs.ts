@@ -174,14 +174,15 @@ export async function hidingRefs(
   if (base === commit) return [];
   return await readAsJudge(root, env, about(limitMs), async (git) => {
     const moved = movedIn(before, await readRefs(git, before));
-    return moved.length === 0 ? [] : await hidingOf(git, moved, base, commit);
+    return moved.length === 0 ? [] : withoutHeads(await hidingOf(git, moved, base, commit));
   });
 }
 
 /**
- * What the refs of the repository of the work tree at `root` are at a run's end, against `before`, what `refsOf` gave: those
- * that hide part of its change `base..commit`, as `hidingRefs` gives them, and `moved`, each one that leads elsewhere, in
- * words for people (CORE-1611). A person moves them too, so no run stops for those. A new branch or tag is named only where
+ * What the refs of the repository of the work tree at `root` are at a run's end, against `before`, what `refsOf` gave
+ * (CORE-1611). `hiding` are those that hide part of its change `base..commit`, as `hidingRefs` gives them, and beside them
+ * those that would once a person put others right (`behindIn`), and each remote's HEAD. `moved` is each one that leads
+ * elsewhere, in words for people. A person moves them too, so no run stops for those. A new branch or tag is named only where
  * git takes it for a name on record. The refs that are neither, remote-tracking ones most often, are counted: a fetch moves
  * them all at once.
  */
@@ -194,7 +195,8 @@ export async function refsLeft(
   return await readAsJudge(root, env, about(limitMs), async (git) => {
     const after = await readRefs(git, before);
     const elsewhere = movedIn(before, after);
-    const hiding = elsewhere.length === 0 || base === commit ? [] : await hidingOf(git, elsewhere, base, commit);
+    const all = base === commit ? [] : [...elsewhere, ...(await behindIn(git, before, after, elsewhere))];
+    const hiding = all.length === 0 ? [] : await hidingOf(git, all, base, commit);
     const now = leads(after);
     const moved: string[] = [];
     let others = 0;
@@ -255,6 +257,15 @@ export async function stillThere(
   });
 }
 
+/**
+ * `hiding` without a remote's HEAD that leads where another ref of them does, as to one of its branches: that one says it,
+ * and putting that one back most often puts the HEAD right. For what a person has to do, and not for what they accept.
+ */
+export const withoutHeads = (hiding: readonly LeftRef[]): LeftRef[] =>
+  hiding.filter(
+    ({ ref, is }) => !ref.endsWith("/HEAD") || !hiding.some((other) => !other.ref.endsWith("/HEAD") && other.is === is),
+  );
+
 function movedIn(before: Readonly<Refs>, after: Readonly<Refs>): Moved[] {
   // The same, as most often: nothing is looked up.
   const names = Object.keys(before);
@@ -279,6 +290,48 @@ function movedIn(before: Readonly<Refs>, after: Readonly<Refs>): Moved[] {
     }
   }
   return [...found.values()];
+}
+
+/**
+ * The refs that git would take for a name of `before`, or for one that a tool asks for, once those it takes first now were
+ * put right or removed: those are in `moved`. A turn can leave a branch `origin/main` behind a tag of that name. git is
+ * asked for each place it looks a name up in before the one that `before` found it at, so another letter case counts where the
+ * file system does not tell them apart. And each new HEAD of a remote that leads where no ref did: a tool asks for it only
+ * when it is there, and a fetch makes one, so no run stops for it (CORE-1658).
+ */
+async function behindIn(
+  git: ReadGit,
+  before: Readonly<Refs>,
+  after: Readonly<Refs>,
+  moved: readonly Moved[],
+): Promise<Moved[]> {
+  const fresh = Object.keys(after).filter((ref) => before[ref] === undefined);
+  if (fresh.length === 0) return [];
+  const known = leads(before);
+  const asked = new Map<string, string | null>();
+  // The first place is a file of the git directory, which nothing stands before.
+  const ask = (name: string, was: string | null, end?: number): void => {
+    if (MOVED_BY_GIT.includes(name)) return;
+    for (const start of PLACES.slice(1, end)) asked.set(`${start}${name}`, was);
+  };
+  for (const [ref, was] of Object.entries(before)) {
+    for (const [name, place] of namesOf(ref)) if (known.get(name) === ref) ask(name, was, place);
+  }
+  for (const name of ASKED_BY_DEFAULT) if (!known.has(name)) ask(name, null);
+  const names = [...asked.keys()];
+  const given = lines(await objects(git, names));
+  const held = new Set(Object.values(before));
+  // A new tag that no name leads to is held for its history alone: behind another ref, what files it holds counts too.
+  const taken = new Set(moved.flatMap(({ ref, inHistory }) => (inHistory === undefined ? [ref] : [])));
+  const found = names.flatMap((ref, at): Moved[] => {
+    const [was, is] = [asked.get(ref) ?? null, given[at]];
+    return isId(is) && is !== was && !taken.has(ref) ? [{ ref, was, is }] : [];
+  });
+  for (const ref of fresh) {
+    const is = after[ref] as string;
+    if (/^refs\/remotes\/.+\/HEAD$/.test(ref) && !held.has(is) && !taken.has(ref)) found.push({ ref, was: null, is });
+  }
+  return found;
 }
 
 async function hidingOf(git: ReadGit, moved: readonly Moved[], base: string, commit: string): Promise<LeftRef[]> {
@@ -345,11 +398,7 @@ async function hidingOf(git: ReadGit, moved: readonly Moved[], base: string, com
     const name = `git ref ${shownBytes(ref)}`;
     found.set(ref, { ref, name, is, says: `${name}: was ${was ?? "not there"}; is ${is}, which holds ${holds}` });
   }
-  // A remote's HEAD leads to one of its branches: that one says it.
-  const hiding = [...found.values()];
-  return hiding.filter(
-    ({ ref, is }) => !ref.endsWith("/HEAD") || !hiding.some((other) => !other.ref.endsWith("/HEAD") && other.is === is),
-  );
+  return [...found.values()];
 }
 
 /** A name kept as latin1, shown as the text its bytes are. */

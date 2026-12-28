@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-four, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-five, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -604,7 +604,8 @@
   holds a random part. A replace ref that the turn writes stops the run `needs-person (gate-command-changed)` right after
   the turn: one for each of those ids, and one on the commit of `origin/main`, which has a gate command that checks only
   what changed find the turn's files there. `run` refuses to start beside what an earlier run's turn left: a replace ref on
-  a file of the base, `origin/main` at the change this turn makes again, another file stored under the id of one of the
+  a file of the base, `origin/main` at the change this turn makes again, `origin/HEAD` there once a person put `origin/main`
+  back, a branch `origin/main` behind a tag of that name they removed, another file stored under the id of one of the
   base's in an alternate, and a commit-graph that gives the base another tree. `test/fixtures/shown.test.ts` holds the other
   forms, with no whole run: other trees, a
   multi-pack-index, an alternate, a commit-graph, grafts, replace refs, a tag with the branch's name and refs with the
@@ -756,7 +757,7 @@
     command that takes `origin/HEAD` when git finds it, and `origin/main` when it does not, compares with the turn's own commit
     once a turn makes `origin/HEAD` there. `actions/checkout` leaves a clone without one. A new ref of that name does not stop the
     run, since a `git fetch` of git 2.48 or later makes it by itself where it is missing
-    ([CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)). Where `origin/HEAD` was there before the run, moving it does.
+    ([CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)). The next `run` asks about it (below). Where `origin/HEAD` was there before the run, moving it does.
     Have the command name `origin/main` alone.
   - **A change that such a gate command does not look at, since git reads something else for the ref's commit.** No ref moves.
     Another tree stored under the id of that commit's tree does it, and a commit-graph file that gives the commit another one
@@ -766,6 +767,11 @@
     nothing, and the next one takes the ref for yours. A limit
     ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): to ask about every ref that led elsewhere since would refuse
     after each `git fetch` and each commit of yours. After a run that was killed, `git fetch` puts `origin/main` right.
+  - **The same, when the commits of the run whose turn left the ref there do not hold the change.** The turn commits the
+    change, moves `origin/main` to that commit and takes the change back from its branch. The run can then end red, on a
+    question or on a git setting the turn changed too. No ref hides what that run changed, so none is kept, and the next
+    run takes `origin/main` for yours ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). The summary of the run that
+    left it counts it (`moved refs:`, below), and names `main` or a tag. `git fetch` puts `origin/main` right.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -1749,7 +1755,8 @@
       `git branch --set-upstream-to`, `git switch -c <branch> <remote branch>`, and `git branch -d` of a branch that tracks
       one; `git remote add`, `set-url`, `rename` and `remove`; `git fetch --filter`; `git sparse-checkout set`;
       `git submodule add`, `deinit`, and the first `update --init`; `git worktree add --relative-paths`; and
-      `git maintenance register`; and, not measured, `git replace`, `git filter-repo`, which writes replace refs, and a
+      `git maintenance register`; and, not measured, `git replace`, `git filter-repo` before 2.45, which adds replace refs by
+      itself, and a
       `git fetch` that brings a new one where a refspec of yours fetches `refs/replace/*`. Claude Code's sandbox and Codex's do not let a turn write
       there at all. What **you** or a tool of yours does in your checkout while a run goes on counts too: `git push -u` of a
       branch of yours, a branch deleted that tracked one, a hook tool installed for the first time, a remote added, and
@@ -1796,23 +1803,28 @@
         that then hides part of its change, beside what it kept of the hooks and settings (above). The next `run` names it and
         refuses while git still finds that commit there, by the ref or by a shorter name of it. Put it back, or
         `pharn-loop git-settings accept` takes it as yours, as you do when the turn merged what it fetched, or you merged the
-        run's branch. One that leads elsewhere by then is asked about no more.
-      - **The summary names the rest.** A green run, and one that the look at the end stopped, says in a line that starts
+        run's branch. One that leads elsewhere by then is asked about no more. A ref that git would find once
+        another is gone is asked about too, such as a branch `origin/main` behind a tag of that name, and so is a new `origin/HEAD`:
+        neither stops the run that made it. A remote's `HEAD` on the same commit as another of them is named once that one is put
+        back.
+      - **The summary names the rest.** However a run ended, its summary says in a line that starts
         `moved refs:` which branches and tags lead elsewhere than before the first agent turn, or are gone, which new ref git
         takes first for a name that was there, and how many other refs moved, as remote-tracking ones do at each `git fetch`. A
-        turn, a command of the run, you or a tool of yours moved them, and nothing tells which. None of them hides the
-        change. The line is what a run found at its end: a later `status` prints the same. A new branch or tag of another
-        name is not named.
+        turn, a command of the run, you or a tool of yours moved them, and nothing tells which. After a green run none of them hides
+        the change. After another one a ref can, and the summary then says so of each that the last step left there. The line is what
+        a run found at its end: a later `status` prints the same. A new branch or tag of another name is not named.
       - Not covered: the known gaps above; a gate that asks for the commits on no remote branch (`--not --remotes`), which a push of
         the turn's branch answers, or that reads the reflog (`--fork-point`, `main@{1}`); a new tag, on a commit that is not in the
         run's history, that a gate finds by its version or its date; what the next run asks of a run that was killed (known gap
-        above), or of a turn whose work no commit held when the run ended, as one that asked a question or changed a setting too;
+        above), or of one whose commits do not hold what its turn left a ref at (known gap above); a packed ref behind a loose
+        one of the same name, when a person removes that file by hand and not with git;
         a replace ref that holds no id, on which a gate command's git fails; a new ref of another name than those four, which a gate asks for
         only when it is there, as some scripts do for `origin/HEAD` (known gap above,
         [CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)); a commit that a gate names by a short id, which git takes for a
         new branch of that name first; a ref that one gate command moves and puts back before it exits; and the refs of a submodule.
       - Each comparison takes about 0.1 s when nothing moved, and 0.5 s with 10,000 refs in `packed-refs`, as after a clone.
         Refs that are each a file of their own take longer, 5,000 of them about 1 s, until `git gc` packs them.
+        The one at the run's end takes about 1 s more with 10,000 refs when there is a new one.
     - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
       setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
       that only a shell resolves (known gap above); the replace refs of a submodule, which each round makes again; `.git/shallow`,
@@ -2529,7 +2541,8 @@
 
     It also names the `.git` file of a linked worktree of yours, of those that were there before the first agent turn, when
     it now leads to no worktree of your repository: any git you start there, `git status` too, starts what the other
-    repository's configuration names. Write the file again, or run `git worktree repair <path>` in your checkout.
+    repository's configuration names. Run `git worktree repair` in your checkout, with no path, which writes the file again.
+    Where git's record of the worktree is gone too, take your work out of it and add it anew.
 
     It does not name a file that a setting there names or includes, `info/exclude`, a ref, which the line `moved refs:` says
     (above), or what a turn of an earlier run left.

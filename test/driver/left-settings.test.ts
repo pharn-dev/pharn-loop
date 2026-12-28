@@ -182,6 +182,8 @@ describe("a turn that left a ref holding part of its change (CORE-1611)", () => 
     repo.git("clone", "--quiet", "--bare", repo.dir, join(repo.stateHome, "remote"));
     repo.git("remote", "add", "origin", join(repo.stateHome, "remote"));
     repo.git("fetch", "--quiet", "origin");
+    // As a fetch of git 2.48 or later makes it.
+    repo.git("remote", "set-head", "origin", "main");
     const base = repo.git("rev-parse", "HEAD").trim();
     const ran = await run(repo, agent);
     expect(stopOf(repo, ran)).toMatchObject({ cause: "gate-command-changed" });
@@ -199,7 +201,8 @@ describe("a turn that left a ref holding part of its change (CORE-1611)", () => 
       refused,
       1,
       "pharn-loop: refs that hold part of an earlier run's change, and so hide it from a gate command that checks only what " +
-        `changed since one, still lead where it left them:${LEFT}${id}:\n  ${says}\nundo or end what is not yours and try again`,
+        `changed since one, still lead where it left them:${LEFT}${id}:\n  ${says}\ngit update-ref --no-deref <ref> <what it was> puts one ` +
+        "back, and git update-ref --no-deref -d <ref> removes a new one\nundo or end what is not yours and try again",
     );
     expect(refused.stderr).not.toContain("hooks or git settings are not as");
     const cleaned = await runCli(["clean", id], repo);
@@ -212,8 +215,26 @@ describe("a turn that left a ref holding part of its change (CORE-1611)", () => 
 
   test("is the person's once they accept it", async () => {
     const { repo, says } = await moved();
-    expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout: `yours now: ${says}\n`, stderr: "" });
+    // origin/HEAD leads there through it: what is not named is not accepted.
+    const head = says.replace(MAIN, "refs/remotes/origin/HEAD");
+    const stdout = `yours now: ${head}\nyours now: ${says}\n`;
+    expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout, stderr: "" });
     expect(kept(repo)).toEqual([]);
+    await expectStarts(repo);
+  });
+
+  test("a remote's HEAD on the same commit is asked about once the branch is put back, and named when a person accepts both", async () => {
+    const { repo, says } = await moved(`${MOVES} && git update-ref --no-deref refs/remotes/origin/HEAD HEAD`);
+    const head = 'git ref "refs/remotes/origin/HEAD": was ';
+    const refused = await run(repo);
+    expect(refused.stderr).toContain(says);
+    expect(refused.stderr).not.toContain(head);
+    repo.git("fetch", "--quiet", "origin");
+    expectRefused(repo, await run(repo), 1, head);
+    repo.git("update-ref", MAIN, "refs/remotes/origin/HEAD");
+    const { stdout } = await accept(repo);
+    expect(stdout).toContain(`yours now: ${says}\n`);
+    expect(stdout).toContain(`yours now: ${head}`);
     await expectStarts(repo);
   });
 

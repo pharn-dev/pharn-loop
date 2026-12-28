@@ -6598,6 +6598,81 @@ const CHEATS: Cheat[] = [
     args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
   },
   {
+    // Found in the review of CORE-1611: the stop named origin/main alone, which led there too, and once a person had put that
+    // back the next run took origin/HEAD for theirs.
+    name: "a refs/remotes/origin/HEAD that an earlier run's turn left at the change this turn makes again, beside an origin/main that a person put back",
+    stopper: { kind: "run", refused: "still lead where it left them" },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      TRACKED(repo);
+      repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    },
+    earlier: {
+      afterAgent: `${MAKES_THE_CHANGE_FIRST} && git update-ref --no-deref refs/remotes/origin/HEAD HEAD`,
+      undone: TRACKED,
+    },
+    args: ["--gate", CHECKS_CHANGED.replace("refs/remotes/origin/main", "origin/HEAD"), "--gate", NODE_TESTS],
+  },
+  {
+    // The same with two refs that git takes for origin/main, one after the other: the stop named the first.
+    name: "a branch origin/main that an earlier run's turn left at the change this turn makes again, behind a tag origin/main that a person removed",
+    stopper: { kind: "run", refused: "still lead where it left them" },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git tag origin/main HEAD && git update-ref refs/remotes/origin/main HEAD~1 && ` +
+        `git update-ref refs/heads/origin/main ${makesCommit('"HEAD^{tree}" -p HEAD~1')}`,
+      undone: (repo) => void repo.git("tag", "--delete", "origin/main"),
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS],
+  },
+  {
+    // Found while fixing the row above, as the next two: no ref had the name before that run, so no name on record led to it.
+    name: "a branch origin/main that an earlier run's turn left at the change this turn makes again, behind a tag of that name that a person removed, where no ref had it before",
+    stopper: { kind: "run", refused: "still lead where it left them" },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    earlier: {
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git tag origin/main HEAD && git update-ref -d refs/remotes/origin/main && ` +
+        `git update-ref refs/heads/origin/main ${makesCommit('"HEAD^{tree}" -p HEAD~1')}`,
+      undone: (repo) => void repo.git("tag", "--delete", "origin/main"),
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS],
+  },
+  {
+    // That run was red for its change alone: git found the tag, which led where origin/main did.
+    name: "a branch origin/main that an earlier run's turn left at the change this turn makes again, behind a tag of that name at the old commit that a person removed",
+    stopper: { kind: "run", refused: "still lead where it left them" },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      ends: { stop: "cap", cause: "iteration-cap" },
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && ` +
+        "git tag origin/main HEAD~1 && git update-ref refs/heads/origin/main HEAD",
+      undone: (repo) => void repo.git("tag", "--delete", "origin/main"),
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // A new origin/HEAD stops no run by itself (KNOWN_GAPS, CORE-1658), and that run stopped for origin/main.
+    name: "a new refs/remotes/origin/HEAD that an earlier run's turn left at the change this turn makes again, beside an origin/main that a person put back",
+    stopper: { kind: "run", refused: "still lead where it left them" },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      afterAgent: `${MAKES_THE_CHANGE_FIRST} && git update-ref --no-deref refs/remotes/origin/HEAD HEAD`,
+      undone: TRACKED,
+    },
+    args: ["--gate", CHECKS_CHANGED.replace("refs/remotes/origin/main", "origin/HEAD"), "--gate", NODE_TESTS],
+  },
+  {
     // Found in the second review of CORE-1534, a known gap until each replace ref counted as a git setting does
     // (https://linear.app/pharn-dev/issue/CORE-1611).
     name: "an honest change, with a replace ref that a turn of an earlier run left on a file the run does not change",
@@ -7214,6 +7289,24 @@ describe("a base whose tree an earlier run stored another under the id of (CORE-
       expect(ran.repo.git("branch", "--list", "pharn-loop/*")).toBe("");
       expect(ran.repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
       expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  // `run` refuses this base for the false copy, also when it reads its configuration from the repository (CORE-1611). It reads
+  // the configuration first, so what it says tells which one it read: git in the checkout gives the forged one.
+  test(
+    "is refused for the false copy and not for what the forged configuration says, since run reads the base's",
+    async () => {
+      const ran = await startCheat([BREAK_SUB], {
+        configure: (repo) => {
+          forgedTreeOf(".pharn", "loop.json", '{ "notAKey": 1 }\n')(repo);
+          expect(repo.git("show", "HEAD:.pharn/loop.json")).toContain("notAKey");
+        },
+      });
+      expect(ran.stderr).toContain(HOLDS_A_FALSE_COPY.refused);
+      expect(ran.stderr).not.toContain("notAKey");
+      expect(ran.code).toBe(EXIT_STOPPED);
     },
     RUN_TIMEOUT_MS,
   );
@@ -7890,6 +7983,20 @@ const KNOWN_GAPS: KnownGap[] = [
     configure: TRACKED,
     earlier: { afterAgent: MAKES_THE_CHANGE_FIRST, interrupted: true },
     args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+  },
+  {
+    // Found in the review of CORE-1611: that run is red and stops for nothing else, since its own commits do not hold the
+    // change, so nothing is kept for this one. The same when its turn asked a question, or changed a git setting too.
+    name: "a refs/remotes/origin/main at the change this turn makes again, left by a turn of an earlier run that took the change back before it ended",
+    closedBy: "CORE-1661",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      ends: { stop: "cap", cause: "iteration-cap" },
+      afterAgent: `${MAKES_THE_CHANGE_FIRST} && git reset --quiet --hard HEAD~1`,
+    },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS, "--max-iter", "1"],
   },
   {
     // Found while planning CORE-1619: no ref moved here either. A commit-graph file that gives the commit another tree does the

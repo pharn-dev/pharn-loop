@@ -2,7 +2,15 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "vitest";
-import { hidingRefs, type LeftRef, type Refs, refsLeft, refsOf, stillThere } from "../../src/gate/refs.js";
+import {
+  hidingRefs,
+  type LeftRef,
+  type Refs,
+  refsLeft,
+  refsOf,
+  stillThere,
+  withoutHeads,
+} from "../../src/gate/refs.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 // Which refs hide the run's change from a gate command that compares with them (CORE-1619), with no run. One repository
@@ -458,7 +466,7 @@ describe("the refs at a run's end (CORE-1611)", () => {
     move(MAIN, own);
     const { hiding } = await left();
     const there = async (refs: readonly LeftRef[] = hiding): Promise<string[]> =>
-      (await stillThere(git, repo.env, refs)).map(({ says }) => says);
+      withoutHeads(await stillThere(git, repo.env, refs)).map(({ says }) => says);
     expect(await there([])).toEqual([]);
     expect(await there()).toEqual([holdsCommit(MAIN, base, own)]);
     // The run could not tell the file from the ref: both led to one commit.
@@ -471,6 +479,111 @@ describe("the refs at a run's end (CORE-1611)", () => {
     expect(await there()).toEqual([]);
     repo.git("update-ref", "-d", MAIN);
     expect(await there()).toEqual([]);
+  });
+
+  test("what a person's repair of one uncovers is given too: a remote's HEAD on the same commit, and the next ref of the name", async () => {
+    move(MAIN, own);
+    repo.git("update-ref", "--no-deref", "refs/remotes/origin/HEAD", own);
+    const heads = (await left()).hiding;
+    expect(heads.map(({ ref }) => ref).sort()).toEqual(["refs/remotes/origin/HEAD", MAIN]);
+    const there = async (refs: readonly LeftRef[]) => (await stillThere(git, repo.env, refs)).map(({ ref }) => ref);
+    // Both, since what a person accepts is named. What they have to put back is one of them.
+    expect((await there(heads)).sort()).toEqual(["refs/remotes/origin/HEAD", MAIN]);
+    expect(withoutHeads(heads).map(({ ref }) => ref)).toEqual([MAIN]);
+    move(MAIN, base);
+    expect(await there(heads)).toEqual(["refs/remotes/origin/HEAD"]);
+
+    // git takes the tag for origin/main, then the branch, then the remote-tracking ref.
+    const again = repo.git("commit-tree", `${own}^{tree}`, "-p", base, "-m", "again").trim();
+    move("refs/tags/origin/main", own);
+    move("refs/heads/origin/main", again);
+    const { hiding } = await left();
+    expect(hiding.map(({ ref }) => ref).sort()).toEqual([
+      "refs/heads/origin/main",
+      "refs/remotes/origin/HEAD",
+      "refs/tags/origin/main",
+    ]);
+    repo.git("tag", "--delete", "origin/main");
+    expect((await there(hiding)).sort()).toEqual(["refs/heads/origin/main", "refs/remotes/origin/HEAD"]);
+  });
+
+  /** Another commit with the files of the run's, so that no id tells the two are one. */
+  const twin = (): string => repo.git("commit-tree", `${own}^{tree}`, "-p", base, "-m", "twin").trim();
+  const untag = (name: string): void => void repo.git("tag", "--delete", name);
+
+  test.each<[string, () => void, () => void, string]>([
+    [
+      "a branch behind a tag, of a name that no ref had and that tools ask for",
+      () => {
+        move("refs/tags/master", own);
+        move("refs/heads/master", twin());
+      },
+      () => untag("master"),
+      "refs/heads/master",
+    ],
+    [
+      "a branch behind a tag at the commit the name led to, which hides nothing itself",
+      () => {
+        move("refs/tags/origin/main", base);
+        move("refs/heads/origin/main", own);
+      },
+      () => untag("origin/main"),
+      "refs/heads/origin/main",
+    ],
+    [
+      "a tag behind a file of the git directory",
+      () => {
+        inGit("origin/main", `${base}\n`);
+        move("refs/tags/origin/main", own);
+      },
+      () => rmSync(join(git, "origin"), { recursive: true }),
+      "refs/tags/origin/main",
+    ],
+    [
+      "a tag that holds the run's files alone, behind refs/origin/main",
+      () => {
+        move("refs/origin/main", own);
+        move("refs/tags/origin/main", twin());
+      },
+      () => repo.git("update-ref", "-d", "refs/origin/main"),
+      "refs/tags/origin/main",
+    ],
+    [
+      "a branch of a remote's name behind a tag of it, before the remote's HEAD",
+      () => {
+        move("refs/tags/origin", own);
+        move("refs/heads/origin", twin());
+      },
+      () => untag("origin"),
+      "refs/heads/origin",
+    ],
+  ])("one that git finds next is given too: %s", async (_, plant, repair, ref) => {
+    plant();
+    const { hiding } = await left();
+    repair();
+    expect((await stillThere(git, repo.env, hiding)).map((one) => one.ref)).toEqual([ref]);
+  });
+
+  test.runIf(FOLDS)(
+    "one that git finds next is given too: a branch in another letter case behind such a tag",
+    async () => {
+      move("refs/tags/origin/MAIN", own);
+      move("refs/heads/origin/MAIN", twin());
+      const { hiding } = await left();
+      untag("origin/MAIN");
+      expect((await stillThere(git, repo.env, hiding)).map(({ ref }) => ref)).toEqual(["refs/heads/origin/main"]);
+    },
+  );
+
+  test("a remote's HEAD that was not there is given when it holds part of the change, and not when it leads where a ref did", async () => {
+    repo.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+    const were = await refsOf(tree, repo.env);
+    const now = async () => (await refsLeft(tree, repo.env, { before: were, base: zero, commit: own })).hiding;
+    // As a fetch makes it. The run merged the commit that origin/main led to.
+    repo.git("symbolic-ref", "refs/remotes/origin/HEAD", MAIN);
+    expect(await now()).toEqual([]);
+    repo.git("update-ref", "--no-deref", "refs/remotes/origin/HEAD", own);
+    expect((await now()).map(({ ref }) => ref)).toEqual(["refs/remotes/origin/HEAD"]);
   });
 
   test("a file of the git directory that a run left counts though no ref has its name any more", async () => {
