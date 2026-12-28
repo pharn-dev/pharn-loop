@@ -158,7 +158,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   outside such a sandbox, or end its profile with `(allow system-sched)`.
   They refuse too on macOS in a sandbox that hides from the driver what a step there can start, where a run started before
   ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)): start it outside that sandbox, or end its profile with
-  `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. And on macOS `resume` refuses in
+  `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. A program that such a profile starts
+  outside the sandbox (`with no-sandbox`) stays hidden from the driver, and a run beside one can end green
+  ([limits](./docs/LIMITS.md#the-driver-today)). And on macOS `resume` refuses in
   every sandbox where `ps` does not start, when a step was cut off or the run stopped on what a turn left running: that can
   run outside the sandbox and be hidden there. Resume the run outside it. When the step cut off was an agent turn, the run
   stops for good, as anywhere: start a new one outside the sandbox. After such a run the next `run`, and `clean` of that
