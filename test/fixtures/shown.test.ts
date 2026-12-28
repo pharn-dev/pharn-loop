@@ -15,6 +15,7 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -596,6 +597,15 @@ test("the .git of a linked worktree is named when it leads to another repository
   other.git("clone", "--quiet", other.dir, join(own, "clone"));
   renameSync(join(own, "clone", ".git"), join(own, ".git"));
   expect(ledAway(gitDir, [plain, ...paths])).toEqual([elsewhere, nowhere, own].map((path) => join(path, ".git")));
+  // The same as a symbolic link in place of the file, which git follows too.
+  const leads = (path: string, to: string): void => {
+    rmSync(join(path, ".git"));
+    symlinkSync(to, join(path, ".git"));
+  };
+  leads(plain, join(gitDir, "worktrees", "plain"));
+  leads(elsewhere, join(other.dir, ".git"));
+  leads(nowhere, "gone");
+  expect(ledAway(gitDir, [plain, elsewhere, nowhere])).toEqual([elsewhere, nowhere].map((path) => join(path, ".git")));
 });
 
 describe("a copy that git finds, however it is stored, is found", () => {

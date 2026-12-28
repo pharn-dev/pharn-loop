@@ -109,6 +109,19 @@ describe("what moved in the repository beside a green run, and hides nothing of 
     expect((await runCli(["resume", id], repo)).stdout).toContain(line);
   });
 
+  test("the summary names at most 20 branches and tags, and still counts the other refs", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    for (let n = 10; n < 31; n++) repo.git("branch", `b${n}`);
+    for (const name of ["one", "two"]) repo.git("update-ref", `refs/remotes/origin/${name}`, "HEAD");
+    const each = "git for-each-ref --format='%(refname)' refs/heads/b* refs/remotes";
+    const agent = `at=$(${OTHER_COMMIT}) && for ref in $(${each}); do git update-ref "$ref" "$at"; done && ${WRITES_MUL}`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code, ran.stderr).toBe(EXIT_OK);
+    expect(ran.stdout.match(/"refs\/heads\/b[0-9]+" \(was /g)).toHaveLength(20);
+    expect(ran.stdout).toContain("), and 1 more, 2 other refs, as git fetch moves remote-tracking ones: look at");
+  });
+
   test("the summary of a run that was red names them too: the person's own main can be one", async () => {
     const repo = driverRepo({ "src/calc.js": CALC });
     onTestFinished(repo.cleanup);
