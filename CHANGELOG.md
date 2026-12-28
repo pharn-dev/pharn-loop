@@ -404,8 +404,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   file it covers, and goes on while none does. A file the agent changed and staged or committed itself is cleaned again
   whatever its filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
   is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. Not
-  covered: a filter the turn unsets, makes print what it reads or takes off the file, a staged file it leaves off the
-  disk, and a file it commits inside a submodule ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+  covered: a file the turn commits inside a submodule, and a filter it changes outside the repository or whose script of the
+  repository it changes ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604), `docs/LIMITS.md`).
+- A file that a turn staged or committed as it is on disk, and then left off the disk marked skip-worktree, no longer
+  reaches a green run unconverted ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)): the run stops `terminal (git-error)`
+  and names it. One the turn put under a filter and left off the disk, such as a secret put under git-crypt, is delivered
+  converted, where it stayed in plaintext. Where the turn left a link that leads nowhere in the file's place, the run
+  delivers the link. A file your agent's git took off the disk in a sparse checkout, staged converted, is delivered as
+  before; one it merged there from a branch that holds it unconverted stops the run too. So does a changed file that a
+  `.gitattributes` git ignores takes from its filter, which was delivered as it was on disk and did not show in the diff.
 - A turn that does nothing no longer counts as a change because a clean filter writes a file, such as a log or a cache,
   while the driver commits the turn ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)). The run could end green on an
   empty squash, or on what the filter had written. The driver now takes back what a filter wrote in the run's worktree before

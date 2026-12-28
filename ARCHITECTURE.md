@@ -87,7 +87,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    file the turn left as it was stays in the commit as it was, though a filter would change it, unless the turn put it
    under that filter or set the filter up. A filter that fails on a file the run changed, or that a turn put under it,
    stops the run, whether it is `required` or not; one that fails on a file the turn left alone stops nothing, but for Git
-   LFS and git-crypt as recorded.
+   LFS and git-crypt as recorded. A file of the turn's that is off the disk, marked skip-worktree, is written there and
+   cleaned too, and stops the run when its filter changes what the turn had staged.
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
    every other file from the worktree, those git ignores included, checks out every file of the
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
