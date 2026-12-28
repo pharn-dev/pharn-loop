@@ -1069,6 +1069,18 @@ describe("what stops no run", () => {
   );
 
   test(
+    "a pattern of an alias that a file of the git directory has the name of, as a person switches the branch of their checkout",
+    inRepository(async () => {
+      const filters = ["grep -v '/HEAD'", 'grep -v "/HEAD"', "grep -v /HEAD", `sh -c 'grep -v "/HEAD"'`];
+      const aliases = filters.map((filter, at) => `\tx${at} = "!git branch -r | ${filter.replaceAll('"', '\\"')}"\n`);
+      globally(`[alias]\n${aliases.join("")}`);
+      const recorded = await record();
+      repo.git("symbolic-ref", "HEAD", "refs/heads/other");
+      expect(await since(recorded)).toEqual([]);
+    }),
+  );
+
+  test(
     "an empty core.hooksPath, with which git runs no hook, is read",
     inRepository(async () => {
       globally("[core]\n\thooksPath =\n");

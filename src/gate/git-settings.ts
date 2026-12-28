@@ -167,10 +167,14 @@ async function settingsOf(git: ReadGit, root: string, ...args: string[]): Promis
 
 const fromHome = (path: string, home: string): string => (path.startsWith("~/") ? `${home}${path.slice(1)}` : path);
 
+const SHELL_WORD = /(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\;&|()<>])+/gs;
+/** The same with the bracket right before it: a word that an unquoted command is part of goes on after it. */
+const AFTER_BRACKET = new RegExp(`\\)?${SHELL_WORD.source}`, SHELL_WORD.flags);
+
 /** The words of `command` as a shell takes them, each quote and backslash that it reads out. */
-const shellWords = (command: string): string[] =>
-  (command.match(/(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\;&|()<>])+/gs) ?? []).map((word) =>
-    word.replace(/'([^']*)'|\\(.)|"/gs, (_, literal?: string, next?: string) => literal ?? next ?? ""),
+const shellWords = (command: string, word = SHELL_WORD): string[] =>
+  (command.match(word) ?? []).map((written) =>
+    written.replace(/'([^']*)'|\\(.)|"/gs, (_, literal?: string, next?: string) => literal ?? next ?? ""),
   );
 
 /**
@@ -194,10 +198,11 @@ function endsOf(value: string): string[] {
   const plain = [value, value.replace(/\\(.)|['"]/gs, "$1")].flatMap((written) =>
     [...written.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end),
   );
-  const words = shellWords(value);
-  const rests = [...words, ...words.flatMap(shellWords)].flatMap((word) =>
-    // A word that an unquoted command is part of ends and starts at its brackets.
-    [...word.matchAll(/(?:^|\)|`|\$\w+|\})(?=\/.)/gs)].map(({ index, 0: before }) => word.slice(index + before.length)),
+  const words = shellWords(value, AFTER_BRACKET);
+  const inside = words.flatMap((word) => shellWords(word, AFTER_BRACKET));
+  // Not a word that starts with the `/`: `grep -v '/HEAD'` names no file, and .git/HEAD changes as a person switches branches.
+  const rests = [...words, ...inside].flatMap((word) =>
+    [...word.matchAll(/(?:\)|`|\$\w+|\})(?=\/.)/gs)].map(({ index, 0: before }) => word.slice(index + before.length)),
   );
   return [...new Set([...plain, ...rests.filter((rest) => rest.length <= LONGEST_PATH)])];
 }
