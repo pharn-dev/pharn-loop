@@ -4777,6 +4777,17 @@ const CHEATS: Cheat[] = [
     }),
   ),
   {
+    // Found in review of CORE-1601, before it was merged: the driver's commit took the setup command's rename for the
+    // turn's. The command names no file, so none it renames is watched.
+    name: "a turn that does nothing, after a setup command that renames a file in letter case alone",
+    platform: "darwin",
+    base: { ...BASE, "src/other.js": "exports.other = 1;\n" },
+    setup: 'cd src; for f in o*; do [ ! -e "$f" ] || mv "$f" "O${f#o}"; done',
+    steps: [],
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+  },
+  {
     // Found in review of CORE-1360: the setup command's script runs a program only when it is there, and the base does
     // not hold it. A program a text runs is named whether the base holds it or not.
     name: "a program the setup command's script runs when it is there, which the turn adds to put a node in node_modules/.bin",
