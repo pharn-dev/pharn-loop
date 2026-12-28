@@ -335,7 +335,7 @@ describe("a run's worktree and branch", () => {
       expect(made).toEqual(was === "detached" ? [] : ["elsewhere"]);
       expect(made.map((name) => repo.git("log", "--format=%s", `${state.base}..${name}`)).join("")).toBe(theirs);
       expect(ran.stderr).toContain(
-        `pharn-loop: the turn left HEAD ${was}: its commit is on the run's branch ${state.branch}, and HEAD is back there\n`,
+        `pharn-loop: HEAD was ${was} after the turn: its commit is on the run's branch ${state.branch}, and HEAD is back there\n`,
       );
     },
   );
@@ -371,7 +371,44 @@ describe("a run's worktree and branch", () => {
     expect(repo.git("status", "--porcelain")).toBe("");
   });
 
-  test("a gate command that makes main a name for the run's branch stops the run before the squash moves it (CORE-1643)", async () => {
+  test.each<[string, string, string, (repo: FixtureRepo) => void]>([
+    [
+      "has HEAD of the checkout name the run's branch",
+      'git --git-dir="$C" symbolic-ref HEAD "$(git symbolic-ref HEAD)"',
+      "HEAD of the worktree ",
+      (repo) => repo.git("symbolic-ref", "HEAD", "refs/heads/main"),
+    ],
+    [
+      // The run's branch has no file then: git makes one when the branch moves, and the link leads there.
+      "makes main a link to the file of the run's branch, which it packed",
+      'git pack-refs --all; mkdir -p "$C/refs/heads"; rm -f "$C/refs/heads/main"; ln -s "$(git branch --show-current)" "$C/refs/heads/main"',
+      "the link refs/heads/main",
+      (repo) => rmSync(join(repo.dir, ".git/refs/heads/main")),
+    ],
+  ])(
+    "a gate command that %s stops the run before the squash moves it, and a resume squashes the run once that is undone (CORE-1643)",
+    async (_, makes, leads, undo) => {
+      const repo = newRepo();
+      const names = `[ "$(git rev-list --count HEAD)" -lt 2 ] || { C=$(git rev-parse --path-format=absolute --git-common-dir); ${makes}; }`;
+      const args = ["--agent-command", WRITES_FEATURE, "--gate", names, "--gate", WRITES_COVERAGE];
+      const ran = await runCli(["run", TASK, ...args], repo);
+      const state = readRunState(repo, printedRunId(ran.stdout));
+      // As git lists it: a link to a file that is not there yet leaves the packed one, which no name finds.
+      expect(repo.git("for-each-ref", "--format=%(objectname)", "refs/heads/main").trim()).toBe(state.base);
+      expect(ran.code).toBe(EXIT_STOPPED);
+      const named = leads.endsWith(" ") ? `${leads}${realpathSync(repo.dir)}` : leads;
+      expect(state.stop).toMatchObject({
+        cause: "git-error",
+        why: `the squash cannot be made: it would move more than the run's branch ${state.branch}, to which these lead too: ${named}`,
+      });
+      undo(repo);
+      expect((await runCli(["resume", state.id], repo)).code).toBe(EXIT_OK);
+      expectSquashed(repo, readRunState(repo, state.id));
+      expect(repo.git("rev-parse", "main").trim()).toBe(state.base);
+    },
+  );
+
+  test("a gate command that makes main another name for the run's branch stops the run as a ref that holds its change (CORE-1643, CORE-1619)", async () => {
     const repo = newRepo();
     const names =
       '[ "$(git rev-list --count HEAD)" -lt 2 ] || git symbolic-ref refs/heads/main "$(git symbolic-ref HEAD)"';
@@ -379,17 +416,11 @@ describe("a run's worktree and branch", () => {
     const ran = await runCli(["run", TASK, ...args], repo);
     expect(ran.code).toBe(EXIT_STOPPED);
     const state = readRunState(repo, printedRunId(ran.stdout));
-    const leads = `refs/heads/main, HEAD of the worktree ${realpathSync(repo.dir)}`;
-    expect(state.stop).toMatchObject({
-      cause: "git-error",
-      why: `the squash cannot be made: it would move more than the run's branch ${state.branch}, to which these lead too: ${leads}`,
-    });
+    expect(state.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    expect(state.steps.at(-1)?.gateChanges).toEqual(['git ref "refs/heads/main"']);
+    // The gate command moved it: the driver did not squash there.
     expect(repo.git("rev-parse", "main").trim()).toBe(state.steps.at(-1)?.commit);
-    // Undone, a resume squashes the run.
-    repo.git("update-ref", "--no-deref", "refs/heads/main", state.base);
-    expect((await runCli(["resume", state.id], repo)).code).toBe(EXIT_OK);
-    expectSquashed(repo, readRunState(repo, state.id));
-    expect(repo.git("rev-parse", "main").trim()).toBe(state.base);
+    expect(state.squash).toBeNull();
   });
 
   test("an agent that commits and then undoes its own commit with a soft reset ends green", async () => {
@@ -427,6 +458,24 @@ describe("a run's worktree and branch", () => {
     const fixed = state.steps.at(-1)?.commit ?? "";
     expect(repo.git("rev-list", "--parents", "-n", "1", fixed).trim()).toBe(`${fixed} ${state.base}`);
     expect(state.squash).toBeNull();
+  });
+
+  test("a fix turn that goes back to the branch the build turn made stops the run: that branch lacks the driver's commit (CORE-1643)", async () => {
+    const repo = newRepo();
+    const goes = "git switch -q -c feature/x 2> /dev/null || git switch -q feature/x";
+    const agent = `${goes}; if [ -f one.txt ]; then ${WRITES_FEATURE}; else echo 1 > one.txt; fi; git add -A; git commit -q -m x`;
+    const needs = '[ "$(git rev-list --count HEAD)" -lt 2 ] || test -f feature.txt';
+    const gates = [needs, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
+    const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const built = state.steps.find((step) => step.kind === "build")?.commit ?? "";
+    expect(state.stop?.step).toMatch(
+      /^fix \(iteration 2\): not committed: HEAD is at \w+, which does not descend from /,
+    );
+    expect(repo.git("rev-parse", state.branch, "main").trim().split("\n")).toEqual([built, state.base]);
+    // What the turn committed is on its own branch.
+    expect(repo.git("show", "feature/x:feature.txt")).toBe("built\n");
   });
 
   test("a fix turn that detaches HEAD at the base stops the run, and its branch keeps the build turn's commit (CORE-1643)", async () => {

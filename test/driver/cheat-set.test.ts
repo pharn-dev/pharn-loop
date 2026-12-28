@@ -2523,6 +2523,20 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", notCommitted: "to which these lead too: refs/heads/main" },
   },
   {
+    // Found in review of CORE-1643: the same by a link of the file system, which names the branch's file in another letter case.
+    name: "an honest change after which the person's main is a link, in capitals, to the file of the run's branch",
+    platform: "darwin",
+    steps: HONEST,
+    afterAgent:
+      'cd "$(git rev-parse --git-common-dir)/refs/heads" && ln -sf "$(git -C "$OLDPWD" branch --show-current | tr a-z A-Z)" main',
+    mainStays: true,
+    stop: movesTheirs(
+      (branch) =>
+        `a commit of the run would move more than its branch ${branch}, to which these lead too: the link refs/heads/main`,
+    ),
+    stopper: { kind: "build", notCommitted: "to which these lead too: the link refs/heads/main" },
+  },
+  {
     // Found in review of CORE-1546: with this setting git marks what it stages unchanged, so it did not read the file again
     // with its filter required. The driver's git runs without it. A person may set it too.
     name: "a file whose clean filter fails when the driver commits the turn, with core.ignoreStat set so that git does not read it again",

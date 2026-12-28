@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
@@ -2628,16 +2628,164 @@ describe("the branch a turn's commit goes to (CORE-1643)", () => {
     expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([base, base]);
   });
 
+  test.each<[string, (setup: ReturnType<typeof turned>) => void, string]>([
+    [
+      "a link to the file of the run's, which git packed, leads there",
+      ({ repo }) => {
+        repo.git("pack-refs", "--all");
+        mkdirSync(join(repo.dir, ".git/refs/heads"), { recursive: true });
+        rmSync(join(repo.dir, ".git/refs/heads/main"), { force: true });
+        symlinkSync(BRANCH, join(repo.dir, ".git/refs/heads/main"));
+      },
+      "the link refs/heads/main",
+    ],
+    [
+      "a symbolic ref names the run's, which is gone",
+      ({ repo, inPath }) => {
+        repo.git("checkout", "--quiet", "--detach");
+        inPath("branch", "-m", "elsewhere");
+        repo.git("symbolic-ref", "refs/heads/main", `refs/heads/${BRANCH}`);
+      },
+      "refs/heads/main",
+    ],
+    [
+      "a link to the directory of the run's gives it another name",
+      ({ repo }) => symlinkSync(dirname(BRANCH), join(repo.dir, ".git/refs/heads/theirs")),
+      "the link refs/heads/theirs",
+    ],
+    [
+      // The system follows `l` first, and takes the directory above where it leads.
+      "a link leads to the file of the run's, which git packed, by a `..` after another link",
+      ({ repo }) => {
+        const elsewhere = join(repo.stateHome, "elsewhere");
+        mkdirSync(join(elsewhere, "sub"), { recursive: true });
+        symlinkSync(join(elsewhere, "sub"), join(repo.stateHome, "l"));
+        symlinkSync(join(repo.dir, ".git/refs/heads", dirname(BRANCH)), join(elsewhere, "up"));
+        repo.git("pack-refs", "--all");
+        mkdirSync(join(repo.dir, ".git/refs/heads"), { recursive: true });
+        rmSync(join(repo.dir, ".git/refs/heads/main"), { force: true });
+        symlinkSync(`${repo.stateHome}/l/../up/${basename(BRANCH)}`, join(repo.dir, ".git/refs/heads/main"));
+      },
+      "the link refs/heads/main",
+    ],
+    [
+      "a symbolic ref names the run's, which is gone, with HEAD detached",
+      ({ repo, inPath }) => {
+        repo.git("checkout", "--quiet", "--detach");
+        inPath("checkout", "--quiet", "--detach");
+        inPath("branch", "--quiet", "-D", BRANCH);
+        repo.git("symbolic-ref", "refs/heads/main", `refs/heads/${BRANCH}`);
+      },
+      "refs/heads/main",
+    ],
+    ...(process.platform === "darwin"
+      ? [
+          [
+            "a link names the file of the run's in capitals",
+            ({ repo }: ReturnType<typeof turned>) => {
+              rmSync(join(repo.dir, ".git/refs/heads/main"), { force: true });
+              symlinkSync(BRANCH.toUpperCase(), join(repo.dir, ".git/refs/heads/main"));
+            },
+            "the link refs/heads/main",
+          ] as [string, (setup: ReturnType<typeof turned>) => void, string],
+        ]
+      : []),
+  ])("is not made when %s, and nothing moves", async (_, moves, named) => {
+    const setup = turned();
+    const { repo, git, base, path, inPath, commit } = setup;
+    moves(setup);
+    const refs = () => [
+      repo.git("for-each-ref", "--format=%(refname) %(objectname)"),
+      ...[repo.dir, path].map((dir) => git.headRef(dir)),
+    ];
+    const before = refs();
+    await expect(commit()).rejects.toThrow(`to which these lead too: ${named}`);
+    expect(refs()).toEqual(before);
+    expect(inPath("rev-parse", "HEAD")).toBe(base);
+    // The index is as the turn left it.
+    expect(inPath("diff", "--cached", "--name-only")).toBe("");
+  });
+
+  test("moves the run's branch alone when main shares its file by a hard link: git writes another file", async () => {
+    const { repo, base, inPath, commit } = turned();
+    const [theirs, ours] = ["main", BRANCH].map((name) => join(repo.dir, ".git/refs/heads", name)) as [string, string];
+    rmSync(theirs);
+    linkSync(ours, theirs);
+    await commit();
+    expect(inPath("rev-parse", "main", `${BRANCH}~1`).split("\n")).toEqual([base, base]);
+  });
+
+  test("is not made when HEAD left what the turn committed on the run's: the run's branch keeps that commit", async () => {
+    const { base, inPath, commit } = turned();
+    inPath("add", "a.txt");
+    inPath("commit", "--quiet", "-m", "theirs");
+    const theirs = inPath("rev-parse", "HEAD");
+    inPath("checkout", "--quiet", "--detach", base);
+    await expect(commit()).rejects.toThrow(
+      `HEAD is at ${base.slice(0, 7)}, which does not descend from ${theirs.slice(0, 7)}, where the turn left the run's branch`,
+    );
+    expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([theirs, base]);
+  });
+
+  test("is not made when HEAD is on a branch with no commit, and says so", async () => {
+    const { base, inPath, commit } = turned();
+    inPath("checkout", "--quiet", "--orphan", "fresh");
+    await expect(commit()).rejects.toThrow(
+      "HEAD of the run's worktree names no commit: it is on refs/heads/fresh, which has none",
+    );
+    expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([base, base]);
+  });
+
+  test.each<[string, (setup: ReturnType<typeof turned>) => string, boolean]>([
+    ["HEAD", ({ own }) => join(own, "logs/HEAD"), true],
+    ["HEAD, once the branch moved", ({ own }) => join(own, "logs/HEAD"), false],
+    ["the run's branch", ({ repo }) => join(repo.dir, ".git/logs/refs/heads", BRANCH), true],
+  ])(
+    "is given up, with no lock left, when a FIFO is in the place of the reflog of %s",
+    { timeout: 60_000 },
+    async (_, at, on) => {
+      const setup = turned();
+      const { repo, git, base, path, inPath, own } = setup;
+      if (!on) inPath("checkout", "--quiet", "--detach");
+      const fifo = at(setup);
+      rmSync(fifo, { force: true });
+      execFileSync("mkfifo", [fifo]);
+      // Read in the end, so that a git with no limit fails the test and does not hold it for ever.
+      const reader = spawn("sh", ["-c", 'sleep 15; exec cat "$0"', fifo], { stdio: "ignore" });
+      onTestFinished(() => void reader.kill("SIGKILL"));
+      const place = { root: join(repo.dir, ".git"), branch: BRANCH };
+      await expect(git.commitAll(path, "turn", undefined, undefined, 2_000, undefined, place)).rejects.toThrow(
+        "was killed at its limit of 2s",
+      );
+      expect(inPath("rev-parse", BRANCH, "HEAD", "main").split("\n")).toEqual([base, base, base]);
+      expect(existsSync(join(own, "HEAD.lock"))).toBe(false);
+      expect(existsSync(join(repo.dir, ".git/refs/heads", `${BRANCH}.lock`))).toBe(false);
+    },
+  );
+
   test("ends a merge the turn left open with one parent, the commit the turn started from", async () => {
     const { repo, base, path, inPath, commit } = turned();
     const theirs = repo.git("commit-tree", `${base}^{tree}`, "-p", base, "-m", "theirs").trim();
     inPath("merge", "--quiet", "--no-ff", "--no-commit", theirs);
+    expect(inPath("status")).toContain("merging");
     await commit();
     expect(inPath("rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([base]);
-    // As a round does.
-    inPath("reset", "--quiet", "--hard");
+    // With no reset, which a round does: the next turn can start before one.
     expect(inPath("status")).not.toContain("merging");
+    expect(inPath("status", "--porcelain")).toBe("");
     expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("a\n");
+  });
+
+  test.each([
+    ["cherry-pick", "CHERRY_PICK_HEAD", "cherry-picking"],
+    ["revert", "REVERT_HEAD", "reverting"],
+  ])("ends a %s the turn left open", async (_, name, says) => {
+    const { base, inPath, commit } = turned();
+    inPath("update-ref", name, base);
+    expect(inPath("status")).toContain(says);
+    await commit();
+    expect(inPath("status")).not.toContain(says);
+    expect(inPath("diff", "--name-only", base, "HEAD")).toBe("a.txt");
   });
 
   test("takes no hook that a filter sets meanwhile", async () => {
@@ -2704,6 +2852,36 @@ describe("squash", () => {
     const squashed = squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
     expect(repo.git("rev-parse", "theirs").trim()).toBe(tip);
     expect(repo.git("for-each-ref", "--format=%(objectname)%(symref)", `refs/heads/${BRANCH}`).trim()).toBe(squashed);
+  });
+
+  test.each<[string, string, (own: string, theirs: string, repo: FixtureRepo) => void]>([
+    ["a link to the ref that keeps the squash", "candidate", (own, theirs) => symlinkSync(own, theirs)],
+    ["a link to the ref that keeps the iterations", "iterations", (own, theirs) => symlinkSync(own, theirs)],
+    [
+      "a name for the ref that keeps the squash, not there yet",
+      "candidate",
+      (own, _, repo) => repo.git("symbolic-ref", "refs/heads/theirs", own.slice(own.indexOf("refs/"))),
+    ],
+    [
+      "a name for the ref that keeps the iterations, not there yet",
+      "iterations",
+      (own, _, repo) => repo.git("symbolic-ref", "refs/heads/theirs", own.slice(own.indexOf("refs/"))),
+    ],
+  ])("is not made when a branch of the person's is %s: it does not move (CORE-1643)", async (_, own, makes) => {
+    const { repo, git, base, path, tip } = await iterated();
+    repo.git("branch", "theirs", base);
+    repo.git("pack-refs", "--all");
+    mkdirSync(join(repo.dir, ".git/refs/heads"), { recursive: true });
+    rmSync(join(repo.dir, ".git/refs/heads/theirs"), { force: true });
+    makes(join(repo.dir, ".git", dirname(REF), own), join(repo.dir, ".git/refs/heads/theirs"), repo);
+    const branches = (): string => repo.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+    const before = branches();
+    expect(() => squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" })).toThrow(
+      `it would move more than the run's own ${dirname(REF)}/${own}, to which these lead too: `,
+    );
+    expect(branches()).toBe(before);
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
+    expect(repo.git("for-each-ref", `${dirname(REF)}/${own}`)).toBe("");
   });
 
   test("has another id each time it is made, by a random trailer after those it is given", async () => {
