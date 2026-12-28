@@ -27,3 +27,23 @@ runs of 300 files without and with them, at a load of 10 to 18: 1.41 s (1.36–2
 
 It is paid once a run. A round after an agent turn already makes the same copy and checkout
 ([copy](./object-copy.md), [checkout](./clean-rounds.md)).
+
+## Every stored copy of the base's objects
+
+Before it makes anything, `run` hashes each copy the repository stores of an object of the base, and reads the base's files once
+as your git does ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). Measured on 2026-12-28 on the same laptop, with
+other work on it, on the same generated files, five times each; this part alone, with no run around it:
+
+```bash
+node measurements/run-start.mjs <files> <times> base
+```
+
+| Files | In one pack | Each object a file of its own |
+| ---: | ---: | ---: |
+| 300 | 0.12 s (0.09–0.13) | 0.20 s (0.18–0.21) |
+| 12,000 | 0.25 s (0.18–0.34) | 3.19 s (2.53–3.96) |
+| 80,000 | 0.98 s (0.95–1.10) | 34.07 s (33.19–38.66) |
+
+A clone has its objects in packs. So does a repository that git packs by itself: `git commit` and others start that once there are
+about 6,700 objects that are files of their own, so the last column's two larger rows need `gc.auto` or `maintenance.auto` turned
+off, as the script does. `git gc` ends it.

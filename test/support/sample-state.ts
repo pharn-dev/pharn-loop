@@ -39,6 +39,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     replacedBeforeTurns: null,
     refsBeforeTurns: null,
     refChanges: [],
+    refsMoved: [],
     baseCoverage: null,
     submodulesBeforeTurns: null,
     alteredSubmodulesBeforeTurns: null,

@@ -55,6 +55,13 @@ export function isAncestor(cwd: string, env: NodeJS.ProcessEnv, ancestor: string
   return result.status === 0 ? true : result.status === 1 ? false : null;
 }
 
+/** What lists the repository's replace refs, each name with the object it leads to, for a git that runs with `env`. */
+export const listsReplaceRefs = (env: NodeJS.ProcessEnv): string[] => [
+  "for-each-ref",
+  "--format=%(refname) %(objectname)",
+  env.GIT_REPLACE_REF_BASE ?? "refs/replace/",
+];
+
 /** The fields of a listing git wrote with `-z`, each ended by a NUL. An empty one counts: an attribute can have no value. */
 export function nulFields(listing: Buffer): Buffer[] {
   const fields: Buffer[] = [];

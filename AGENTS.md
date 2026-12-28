@@ -76,8 +76,9 @@ and reads `status`.
   account's home directory, for `host accept`, `host revoke`, `host status` and `run`;
   `run-seal.ts` says where the seal of each run's state goes, in the same home directory, outside
   the repository: the store refuses a state whose bytes its seal does not match;
-  `left-settings.ts` keeps beside the seal the hooks and git settings a run found before its first agent turn, for the
-  next `run`, which refuses while one is not as it was then, and for `git-settings accept`;
+  `left-settings.ts` keeps beside the seal the hooks and git settings a run found before its first agent turn, and the refs it
+  left hiding part of its change, for the next `run`, which refuses while one is not as it was then or such a ref is still there,
+  and for `git-settings accept`;
   `lock.ts` lets one process at
   a time act on a run.
 - `src/init/`: `pharn-loop init`. `skill.ts` holds the one skill body and the table of each agent's
@@ -100,16 +101,18 @@ and reads `status`.
   them, a run compares with its base after each step, and builds the port that compares them,
   and the one that adds what the entry's setup command reaches in the submodules it checked out; `writes.ts` takes the stat of the files
   git does not ignore before each gate command and
-  names those it wrote and the directories it moved away and back; `git-settings.ts` records the hooks and the git
-  settings that no commit holds, says which settings are harmless and why, and what changed since; `refs.ts` records where
-  each ref leads, and says which then hides the run's change from a gate command that compares with it; `stale-coverage.ts` says whether a
+  names those it wrote and the directories it moved away and back; `git-settings.ts` records the hooks, the git
+  settings and the replace refs that no commit holds, says which settings are harmless and why, and what changed since; `refs.ts` records where
+  each ref leads, and says which then hides the run's change from a gate command that compares with it, which else moved by the run's end, and which of
+  those that an earlier run left hiding its change are still there; `stale-coverage.ts` says whether a
   round's coverage report was written for the run's change, against the base round's report, and names files as the
   commit does, before pharn-guard starts; `hidden-text.ts` names the changed files whose text git did not show pharn-guard,
   when it passes; `git-dir.ts` makes the git directory pharn-guard and both of these read the run
   through, so nothing an agent turn wrote to the repository's shapes what they read; `git-read.ts` is
   how the two read git; `shown.ts` says, before a run's branch moves to its squash, whether git in the person's
   repository shows that commit as it is recorded, says which objects of the base a person's own replace refs stand in
-  for before the first agent turn, names the settings, attributes and hooks written there since that turn, and writes
+  for before the first agent turn, says before a run is made whether the repository holds or shows its base otherwise, names the
+  settings, attributes and hooks written there since that turn and the linked worktrees led to another repository, and writes
   nothing there.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
