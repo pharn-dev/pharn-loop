@@ -179,10 +179,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - The driver no longer commits a turn on a branch of yours ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). It
   committed on the branch HEAD named, so a turn or a clean filter that pointed HEAD at `main` had `main` move, and the run said green and
-  could not be squashed. It now moves the run's branch alone, by its name. A turn that switched to a branch of its own,
+  could not be squashed. It now moves the run's branch alone, by its name. A turn that switched to a new branch,
   or detached HEAD, is squashed like any other. A run stops when HEAD names a branch that another worktree has checked out,
-  or when something else, such as `main` made another name for the run's branch, would move with it: such a run could
-  end green with the change on your `main`.
+  or when something else, such as `main` made another name for the run's branch or a link to its file, would move with it: such a
+  run could end green with the change on your `main`. **A later turn that goes back to a branch an earlier turn made stops the
+  run too**, since that branch lacks the driver's commit ([limits](./docs/LIMITS.md#the-driver-today)).
 - On macOS, code that loads `impl.js` as `./Impl.js` passed ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)): the
   coverage report then names a file the commit does not hold, so its untested lines did not count, and the code fails on
   Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it with

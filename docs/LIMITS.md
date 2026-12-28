@@ -2124,8 +2124,10 @@
   killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
   commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
   too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or read
-  attributes and configuration start no filter and are outside the limit, and so are the last ones, which make the commit
-  and move the branch: they wait a second at most for a lock. A process a filter leaves in a session of its own that
+  attributes and configuration start no filter and are outside the limit. The last ones, which make the commit and move the
+  branch, start no filter either, and are under the limit, since a turn can put a FIFO where git opens a ref or a reflog. They
+  wait a second at most for a lock. The gits that look at the run after such a stop have no limit: a FIFO in the place of the
+  run's branch itself holds them until you remove it. A process a filter leaves in a session of its own that
   holds git's error output open holds each git for 2 seconds, and is ended after the last. The limit and the signals are the
   commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
   tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
@@ -2147,15 +2149,27 @@
   a turn on the run's branch, by its name, and moves no other: HEAD only says which commit the turn built on
   ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). A turn that switches to a new branch, detaches HEAD or
   renames the run's branch goes on: its commit is on the run's branch, HEAD is put back there, standard error says so, and
-  the branch it made stays in your repository. Four things stop the run `terminal (git-error)`, `not committed`, and leave the
-  turn's work in the run's worktree alone: HEAD that names a branch another worktree has checked out, such as `main` in your
-  checkout, which `git switch` refuses; something else that leads to the run's branch and would move with it, such as `main`
-  made another name for it, or HEAD of your checkout; HEAD off the run's branch at a commit that does not descend from the
-  one the step before left; and a `.git` in the run's worktree that names another git directory
-  than its own. The squash asks for the second again: such a run is not squashed, and
-  `pharn-loop resume` looks again once you undid it: `git update-ref --no-deref refs/heads/main <commit>` for `main` as another
-  name, and `git symbolic-ref HEAD refs/heads/<the branch you had>` in your checkout for its HEAD. A branch that the turn or a
-  gate command moves itself is not put back (below). A turn after which the turn's commit does
+  the branch it made stays in your repository, without the driver's commit. Five things stop the run `terminal (git-error)`,
+  `not committed`, and leave the turn's work in the run's worktree alone:
+  - HEAD that names a branch another worktree has checked out, such as `main` in your checkout, which `git switch` refuses.
+  - Something else that leads to the run's branch and would move with it, such as `main` made another name for it or a link to its
+    file, or HEAD of your checkout. The driver looks for it before the commit, and once more after it: when something moved
+    all the same, it puts the run's branch and HEAD back.
+  - HEAD off the run's branch, at a commit that does not descend from the one the step before left, or from what the turn itself
+    committed on the run's branch. **So a turn that goes back to a branch an earlier turn made stops the run**, as an agent does that is
+    told to work on `feature/x`: that branch lacks the driver's commit. When the earlier turn had committed everything there
+    itself, nothing would be lost, and the run could go on ([CORE-1660](https://linear.app/pharn-dev/issue/CORE-1660)). Tell
+    the agent to stay on the branch it is on.
+  - HEAD on a branch with no commit, as after `git checkout --orphan`.
+  - A `.git` in the run's worktree that names another git directory than its own.
+
+  The squash asks for the second again, and for the run's own refs too, `refs/pharn-loop/runs/<id>/`: such a run is not squashed, and
+  `pharn-loop resume` looks again once you undid it. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
+  puts its HEAD back, and `rm` removes a link under `.git/refs`. A branch that the turn or a
+  gate command moves itself is not put back (below). It stops the run `needs-person (gate-command-changed)` when it then holds part
+  of the run's change (above), as `main` does once a gate command makes it another name for the run's branch. Not seen: a branch of
+  another repository of yours that a turn made a link to the file of the run's branch, and `.git/refs` itself made a link to
+  another repository's, where the driver then writes the run's branch. A turn after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
   or a rebase of an earlier turn's commit, stops the run `terminal (git-error)` (below). A gate
   command that leaves HEAD at another commit stops the run (above).
