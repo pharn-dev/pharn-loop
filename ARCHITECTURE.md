@@ -62,7 +62,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    says. The driver records the base commit, creates a git worktree and a branch for the run,
    reads the checkout back, and records the settings of Git LFS and git-crypt, when the base's own
    `.gitattributes` name them or git's global or system configuration defines them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
-   there, is refused with what to do, and nothing is left of the run. Up to here git ran the programs its
+   there with no other filter than those two, or that holds a file in plaintext under git-crypt, is refused with what to do, and nothing is left of the run. Up to here git ran the programs its
    configuration names, which a turn of an earlier run can have written. So the driver ends what it can show they
    left running and refuses on what it cannot tell from it, copies the base again, refuses to start
    when the configuration it read is not what that copy holds, when what the setup command reaches there is not what it

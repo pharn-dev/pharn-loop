@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-nine, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -854,6 +854,10 @@
     refuses such a base and says how to commit the secret encrypted. The secret stays in the history in plaintext either
     way, so replace it
     ([CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620)).
+  - **A turn that does nothing, when a clean filter covers `.gitattributes` itself and what it writes there gives another
+    file of the base other attributes**, such as another `text`: the driver's commit takes that file for one whose
+    conversion the turn asked for, so the run ends green on it, cleaned, whichever configuration sets the filter up
+    ([CORE-1664](https://linear.app/pharn-dev/issue/CORE-1664)). No real filter that does so is known.
   - **A turn that does nothing but split git's index, where your configuration sets `feature.manyFiles`, on a base that
     tracks a file git ignores.** git loses that index, so the driver's commit lacks the file (below), and the run ends green
     on a squash that deletes it. This is a limit: a turn can delete the file by itself, and one that only runs
@@ -1308,15 +1312,27 @@
     1. when a filter other than Git LFS and git-crypt, or one of these two set up another way, such as
        git-crypt with `--key-file`, converts a file. Such a project, one that uses transcrypt for
        example, cannot run. Nor can a base with files in Git LFS while any configuration sets a Git LFS extension.
-       A filter that only cleans, such as nbstripout's, converts nothing at a checkout. Set up in the
-       repository's own configuration, as `nbstripout --install` does, it is not refused, also when the base
+       A filter that only cleans, such as nbstripout's, converts nothing at a checkout. Whichever configuration sets it
+       up, the repository's own, as `nbstripout --install` does, or your global or system one, as with `--global`, and
+       whichever attributes file names it, it is not refused, also when the base
        holds a file it would change, such as a notebook with its outputs: the run delivers that file as the base
        holds it unless a turn changes it, puts it under the filter or sets the filter up
-       ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). So a turn that only runs
-       `git add --renormalize` leaves no change. Set up in your global or system configuration, as with
-       `--global`, it is refused on such a base (3 below), whichever attributes file names it, your own
-       included, though the commit of a turn would now leave that file alone too. A filter of the
-       repository's own configuration that does not work in the run's worktree, `required` or not, stops the run only
+       ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532),
+       [CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)), but for the known gap where the filter covers
+       `.gitattributes` too (above, [CORE-1664](https://linear.app/pharn-dev/issue/CORE-1664)). So a turn that only runs
+       `git add --renormalize` leaves no change. git that a gate command starts, as `git diff --exit-code`, still runs the
+       filter and can name such a file, depending on the second the file was written in: that gate is then red, at entry
+       too, and the run stops there. Commit the file as the filter writes it, with `git add --renormalize :/`, or take the
+       filter out of git's configuration for the run. git-crypt is another matter, since the commit of a turn encrypts each
+       file it covers: a base that holds one in plaintext, an empty one too, is refused, whichever configuration sets
+       git-crypt up. Where it is set up as `git-crypt unlock` does, 3 below does it. Where it is set up another way, or in the
+       repository's own configuration with no `.gitattributes` of the base that names it, run `git add --renormalize :/`,
+       commit the result with the attribute in `.gitattributes`, and then set it up so: `git-crypt unlock` refuses a checkout
+       where git shows a change, as it can for that file before. Or take the filter out of git's configuration for the run.
+       A git-crypt filter turned off with `clean = cat`, as some use such a repository without the key, is refused the
+       same way, though git encrypts nothing through it: the refusal's message says that git would, which is not so
+       there. What `cat` is depends on the `PATH`, where a turn can put another one. Take the filter out for the run.
+       A filter that does not work in the run's worktree, `required` or not, stops the run only
        when a turn changes a file it covers or puts one under it, but for one that is `required` and has neither
        a `clean` nor a `process` (below, [CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
@@ -1330,12 +1346,12 @@
     3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a
        `text` attribute: run `git add --renormalize :/` anywhere in the checkout, after
        `git sparse-checkout disable` in a sparse one, and commit the result. That works on a detached HEAD too, as
-       on a release tag: run from that commit. A file a filter still changes after that is named again: take
-       that filter out of git's configuration for the run, which leaves the base as it is. Every file is hashed again for this, also one a round would pass over
+       on a release tag: run from that commit. Where Git LFS or git-crypt does it and the base has to stay as it is, take
+       the filter out of git's configuration for the run. Every file is hashed again for this, also one a round would pass over
        because its stat did not change, so a base that some runs got through is refused now.
 
-    This reads every file of the base twice, once per run, and runs the `clean` filter over every file one
-    keeps, which is not measured for a large Git LFS project. What a turn commits is still judged at its
+    This reads every file of the base twice, once per run, and runs the `clean` filter of Git LFS and git-crypt over
+    every file one keeps, and no other `clean` filter. That is not measured for a large Git LFS project. What a turn commits is still judged at its
     round, and stops it there, though honest: a file a run moves into Git LFS under a pattern the base lacks,
     and what this list names when a turn brings it.
 
