@@ -2186,11 +2186,15 @@
   - HEAD on a branch with no commit, as after `git checkout --orphan`.
   - A `.git` in the run's worktree that names another git directory than its own.
 
+  A merge, cherry-pick or revert that the turn left open ends with the commit. What git had stashed for a `git merge --autostash`
+  is then in your stash list, `git stash list`.
+
   The squash asks for the second again, before and after it moves the branch, and for the run's own refs too,
   `refs/pharn-loop/runs/<id>/`: such a run is not squashed, and `pharn-loop resume` looks again once you undid it. What it sees
-  before the move stops the run `terminal (git-error)`. What only the look after it sees, such as a `main` that leads to the run's
-  branch by a file beside `.git/refs`, or by a name that HFS+ alone takes for the same, has the branch put back: the run is green,
-  not squashed, exits 1, and standard error names it. Such a name leads to the run's branch until you remove it. A driver killed
+  before it made the squash stops the run `terminal (git-error)`. What only a later look sees, such as a `main` that leads to the
+  run's branch by a file beside `.git/refs`, or by a name that HFS+ alone takes for the same, leaves the run green and not squashed,
+  with exit 1: standard error names it, and the run's branch is back at its last commit, where that name leads until you remove
+  it. A driver killed
   with SIGKILL between the move and the look, here or at a turn's commit, puts nothing back, and a `resume` that finds the squash
   made does not look again. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
   puts its HEAD back, and `rm` removes such a file or link under `.git/refs`. When git then finds no `main`,
