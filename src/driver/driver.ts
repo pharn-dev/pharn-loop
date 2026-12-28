@@ -63,6 +63,8 @@ import { tailText } from "./tail.js";
 // on the gate files git ignores, against the record taken just before that turn. A change stops the run before any
 // later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
 // (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
+// Once the entry's setup command has exited 0, the `watchAfterSetup` port adds to what is compared what that command
+// reaches in the submodules it checked out, which the checkout `run` was started in may not hold (CORE-1603).
 // The same holds for the repository's hooks and git settings, which no commit holds (CORE-1577): the `gitSettings` port
 // records them once, just before the first agent turn, when the entry's setup and gate commands have run, and
 // `gitSettingChanges` names what is not as that right after each agent turn, each later setup command, which installs what
@@ -912,7 +914,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const notCopied = copy !== null && "stop" in copy ? copy.stop : null;
     const objects = copy !== null && !("stop" in copy) ? copy.objects : undefined;
     const compared = objects !== undefined && workTree !== null;
-    const definition = compared ? readGateChanges(ports, state, step, workTree.tree, objects) : null;
+    // What the entry's setup command reaches in a submodule it has just checked out counts too, from here on (CORE-1603).
+    const widened =
+      compared && step.kind === "setup" && step.iteration === 0 && exitCode === 0
+        ? readWatchAfterSetup(ports, state, step, workTree.tree, objects)
+        : state.watch;
+    const definition = !compared
+      ? null
+      : widened === "unreadable"
+        ? widened
+        : readGateChanges(ports, { ...state, watch: widened }, step, workTree.tree, objects);
     // After the commit of a turn, which may have run a script of the turn's by a filter that was there, once more.
     const settingChanges =
       held || asked
@@ -1085,6 +1096,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     state = {
       ...ended,
       ...kept,
+      ...(widened === "unreadable" ? {} : { watch: widened }),
       gitSettingChanges: settingChanges === "unreadable" ? null : settingChanges.map(({ says }) => says),
       refChanges: refChanges === "unreadable" ? [] : refChanges.map(({ says }) => says),
       inFlight: null,
@@ -1101,6 +1113,26 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
   const done = state.stop?.stop === "green" ? squashTo(seen, state, ports) : state;
   if (!othersFiles) ports.markIdle({ root: state.root });
   return done;
+}
+
+/**
+ * What the run compares with its base from the entry's setup command on, `step`, which left the tree id `tree`, or
+ * "unreadable" when the port could not say: why is written to the output.
+ */
+function readWatchAfterSetup(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  tree: string,
+  objects: string,
+): GateWatch | "unreadable" {
+  try {
+    const { root, base, watch } = state;
+    return ports.watchAfterSetup({ root, base, tree, setup: step.command, watch, objects });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot tell what the setup command reaches in the submodules: ${message(error)}\n`);
+    return "unreadable";
+  }
 }
 
 /**

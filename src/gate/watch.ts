@@ -6,6 +6,7 @@ import type { Conversions, GateWatch } from "../driver/state.js";
 import {
   byteText,
   type Git,
+  LackedObjectError,
   pathBytes,
   pathText,
   ReadTimeLimitError,
@@ -14,6 +15,8 @@ import {
   UnreadableObjectError,
 } from "../git.js";
 import { foldedPath, unicodePath } from "../letter-case.js";
+import { escapeControlCharacters, shown } from "../text.js";
+import { foldsLetterCase, programsFoldLetterCase } from "../worktree-path.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -45,7 +48,8 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   (setupReach: one its text, a script it runs or a package manager's settings name, then one such a file names, and
 //   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
 //   inside each checked-out submodule, in its own work tree against the commit the base records for it. A name the setup
-//   command gives finds a file as the file system does, in another letter case too where that one folds it (CORE-1600). The
+//   command gives finds a file as the file system does, in another letter case too where that one folds it (CORE-1600). In a
+//   submodule the checkout does not hold it is looked up once the entry's setup command has checked that out (CORE-1603). The
 //   patterns are matched here and not by git, whose `icase` folds ASCII letters alone (gateFileMatcher). A program that
 //   git holds in a node_modules/.bin at any depth is one too (LOCAL_PROGRAM), and so is the file a link there leads to.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
@@ -53,7 +57,8 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   node_modules among them, is not read.
 // What is not followed: a file a command executes or reads that no pattern lists and no word names, a path a script
 // computes, a file inside a directory git ignores as a whole, a workspace's own package.json but its install scripts and
-// the programs it links, a script the base does not define, the text of a file inside a submodule, a dependency from a registry or a git
+// the programs it links, a script the base does not define, the text of a file inside a submodule that neither the checkout
+// nor the entry's setup command has at the commit the base records, a dependency from a registry or a git
 // remote, and configuration from outside the repository. docs/LIMITS.md says so.
 
 /**
@@ -366,6 +371,26 @@ export function manifestRepeats(
 }
 
 /**
+ * What a run says of `manifest`, the package.json of the base commit `base`, when that writes twice a script or key of
+ * `watch` (manifestRepeats), or null when it writes each once. npm, pnpm and the comparison read the last value,
+ * `node --run` the first, and the tools' own readers were not all measured, so what runs cannot be told. A name is text
+ * from outside, shown as text.
+ */
+export function repeatsProblem(
+  base: string,
+  manifest: string | null,
+  watch: Pick<GateWatch, "scripts" | "keys">,
+): string | null {
+  const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
+  if (repeated.length === 0) return null;
+  return (
+    `package.json at ${base} writes twice a script or key the run compares with the base, in ${escapeControlCharacters(repeated.join(", "))}: ` +
+    "readers of package.json do not agree on which value counts (npm and pnpm read the last, node --run the first); " +
+    "keep one and commit it"
+  );
+}
+
+/**
  * `scripts` written twice at the top: the watched scripts are found in the last, and `node --run` reads the first, which
  * can hold others. Named whatever the run watches, so a base that holds it is refused (cli.ts).
  */
@@ -675,8 +700,9 @@ export function setupBaseOf(
       try {
         held = git.filesOf(startablePath(dir), link.commit);
       } catch (error) {
-        // Its repository lacks the commit, or git cannot be started in it. A listing killed at its time limit says neither.
-        if (error instanceof ReadTimeLimitError) throw error;
+        // Its repository lacks the commit, or its path is one git cannot be started in. A listing killed at its time limit
+        // says neither, nor does an error of the system, which has a code: git did not start, or its output was not read.
+        if (error instanceof ReadTimeLimitError || (error as NodeJS.ErrnoException).code !== undefined) throw error;
         // The commit is there, so a tree of it is gone, or is not what its id names.
         if (objects !== undefined && git.holdsCommit(dir, link.commit)) {
           const said = error instanceof Error ? error.message : String(error);
@@ -735,6 +761,73 @@ export function setupBaseOf(
         for (const [at, text] of of.texts(names.keys(), largest)) read.set(names.get(at) ?? at, text);
       }
     },
+  };
+}
+
+/**
+ * `base`, with a file whose content the repository lacks named and not followed, as one of a submodule that is not there,
+ * when it is not on disk under `root` either: a sparse checkout of a partial clone leaves it out. One that is on disk the
+ * setup command can run, so what it reaches cannot be told, and that throws. Any other failure to read one throws too:
+ * git can have checked out a file that it cannot read here, such as one whose object says another size than it holds,
+ * which an earlier run's turn can have stored where the setup command clones from.
+ */
+function passingOver(base: SetupBase, root: string): SetupBase {
+  // Without what `ahead` read, `read` asks for each file on its own, and says which one is lacked.
+  const { ahead } = base;
+  return {
+    ...base,
+    read: (path) => {
+      try {
+        return base.read(path);
+      } catch (error) {
+        if (!(error instanceof LackedObjectError)) throw error;
+        const name = base.nameOf?.(path) ?? path;
+        if (lstatSync(join(root, name), { throwIfNoEntry: false }) === undefined) return undefined;
+        throw new Error(
+          `${shown(name)} is on disk, where the setup command can run it, and its content cannot be read, so what ` +
+            `it reaches cannot be told: ${error.message}`,
+        );
+      }
+    },
+    ...(ahead && {
+      ahead: (paths, largest) => {
+        try {
+          ahead(paths, largest);
+        } catch (error) {
+          if (!(error instanceof LackedObjectError)) throw error;
+        }
+      },
+    }),
+  };
+}
+
+/**
+ * The driver's `watchAfterSetup` port. `run` follows what the setup command reaches in a submodule as the checkout it is
+ * started in has it, and that one can lack the submodule, or the commit the base records for it: an agent turn of an
+ * earlier run can have removed it, and so does a clone that has not fetched it yet (CORE-1603). The entry's setup command
+ * has checked it out in the run's worktree, so what it reaches is read there again, at the commits the base records, by the
+ * same rule (setupBaseOf, setupReach). A file whose content the submodule's repository lacks, as a sparse checkout of a
+ * partial clone does, is named and not followed when it is not on disk: nothing is fetched here. One that is on disk, and
+ * any other one git cannot read, throws. So does a package.json that writes twice a script that is watched from here on: `run`
+ * refuses that base where it can read the submodule.
+ */
+export function createWatchAfterSetupPort(
+  git: Pick<Git, "showFile" | "filesOf" | "gitlinks" | "holdTrees" | "holdsCommit">,
+): Ports["watchAfterSetup"] {
+  return ({ root, base, tree, setup, watch, objects }) => {
+    // A tree with no "+" has no checked-out submodule: `run` read all there is.
+    if (!tree.includes("+")) return watch;
+    const manifest = git.showFile(root, base, "package.json", objects);
+    const held = setupBaseOf(git, root, base, objects, [], foldsLetterCase(root));
+    const { files, commands } = setupReach(setup, manifest, passingOver(held, root), programsFoldLetterCase());
+    const wider = {
+      scripts: [...new Set([...watch.scripts, ...watchedScripts(manifest, [], commands)])].sort(),
+      keys: watch.keys,
+      files: [...new Set([...watch.files, ...files])],
+    };
+    const twice = repeatsProblem(base, manifest, wider);
+    if (twice !== null) throw new Error(twice);
+    return wider;
   };
 }
 
