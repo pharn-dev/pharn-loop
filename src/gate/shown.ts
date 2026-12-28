@@ -12,6 +12,7 @@ import {
   openSync,
   readdirSync,
   readSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -35,8 +36,8 @@ import {
   worktreeEnv,
 } from "../git.js";
 import { holdSignals } from "../process.js";
-import { commonDirNamed } from "../repository.js";
-import { nulFields } from "./git-read.js";
+import { commonDirNamed, followed } from "../repository.js";
+import { listsReplaceRefs, nulFields } from "./git-read.js";
 
 // What git in the person's repository shows of the run's change, once the last check has passed (CORE-1534). The commit
 // is what the gate judged, but the turns could write to the git directory: other content under the id of a file the
@@ -270,13 +271,6 @@ function* entriesOf(listing: Buffer): Generator<{ type: string; object: string; 
   }
 }
 
-/** What lists the repository's replace refs, each name with the object it leads to. */
-const listsReplaceRefs = (env: NodeJS.ProcessEnv): string[] => [
-  "for-each-ref",
-  "--format=%(refname) %(objectname)",
-  env.GIT_REPLACE_REF_BASE ?? "refs/replace/",
-];
-
 /** How often git looks for a replace ref on the object that the last one led to, before it gives up with an error. */
 const MAX_LOOKUPS = 5;
 
@@ -362,14 +356,60 @@ export async function replacedObjects(
   return await underLimit(limitMs, message, async (reading, scratch) => {
     const { given } = readOnly(inherited, scratch);
     const env = withoutFetch(judgeEnv(given));
-    const tree = (await read(repository, env, ["rev-parse", `${base}^{tree}`], reading)).toString().trim();
-    const ids = new Set([base, tree]);
-    for (const { type, object } of entriesOf(await read(repository, env, listsTree(base), reading))) {
-      if (type !== "commit") ids.add(object);
-    }
+    const [, ids] = await objectsOf(repository, env, base, reading);
     const shownFor = await replacements(repository, given, [...ids], reading);
     return Object.fromEntries([...ids].map((id) => [id, shownFor(id)] as const).filter(([id, to]) => id !== to));
   });
+}
+
+/** What a person's git can find of a base that is not what the base holds: nothing when both are empty. */
+export interface FalseInBase {
+  /** The ids of its objects that a copy the repository stores holds with other content. */
+  mismatched: string[];
+  /** The files that git there shows otherwise than the base's own tree holds them, by a commit-graph. */
+  files: string[];
+}
+
+/**
+ * What the repository whose git directory is `repository` holds or shows otherwise of the commit `base`, whose commit and
+ * trees the copy `objects` holds as they are recorded (CORE-1611). Every copy the repository stores is hashed, as the look
+ * at the end does: which one git reads depends on what it read before, so a run could read the true one, pay its turns, and
+ * stop there. Objects that a partial clone lacks are passed over. Throws when git cannot say, and past `limitMs`.
+ */
+export async function falseInBase(
+  inherited: NodeJS.ProcessEnv,
+  repository: string,
+  { base, objects }: { base: string; objects: string },
+  limitMs: number = CHECK_TIMEOUT_MS,
+): Promise<FalseInBase> {
+  const message = `hashing the objects of the base was ended at its limit of ${limitMs / 1000}s`;
+  return await underLimit(limitMs, message, async (reading, scratch) => {
+    const { reads, given } = readOnly(inherited, scratch);
+    const copy = dirname(objects);
+    const own = { ...ownGitEnv(judgeEnv(given)), ...NO_FETCH, ...reads, GIT_DIR: copy };
+    const [tree, ids] = await objectsOf(copy, own, base, reading);
+    const mismatched = await falseCopies(repository, own, scratch, ids, reading);
+    if (mismatched.length > 0) return { mismatched, files: [] };
+    // Against its own tree, as shownOtherwise reads the two commits: a commit-graph can give the base another one.
+    const person = withoutFetch(shownEnv(given));
+    const shown = changeOf(await read(repository, person, [...CHANGE, base, tree, "--"], reading));
+    return { mismatched, files: [...shown.keys()].map((path) => pathText(Buffer.from(path, "latin1"))) };
+  });
+}
+
+/** The id of the tree of the commit `base`, and the ids of all its objects, as git with `env` reads them in `cwd`. */
+async function objectsOf(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  base: string,
+  reading: Reading,
+): Promise<[tree: string, ids: Set<string>]> {
+  const tree = (await read(cwd, env, ["rev-parse", `${base}^{tree}`], reading)).toString().trim();
+  const ids = new Set([base, tree]);
+  for (const { type, object } of entriesOf(await read(cwd, env, listsTree(base), reading))) {
+    if (type !== "commit") ids.add(object);
+  }
+  return [tree, ids];
 }
 
 /** The copies found in one object directory: the ids of all, and of those with other content or that cannot be read. */
@@ -810,6 +850,22 @@ export function otherGitDir(repository: string): string | null {
     if (dev !== own.dev || ino !== own.ino) return named;
   }
   return null;
+}
+
+/**
+ * The `.git` of each of `worktrees`, linked worktrees of the repository whose git directory is `gitDir`, that leads to no
+ * worktree of it (CORE-1611): any git a person starts there, `git status` too, runs what another repository's configuration
+ * names. One that is not there is passed over: the worktree was removed.
+ */
+export function ledAway(gitDir: string, worktrees: readonly string[]): string[] {
+  const own = join(realpathSync(gitDir), "worktrees");
+  return worktrees
+    .map((path) => join(path, ".git"))
+    .filter((at) => {
+      if (lstatSync(at, { throwIfNoEntry: false }) === undefined) return false;
+      const leads = followed(at);
+      return leads === null || dirname(leads) !== own;
+    });
 }
 
 /** The files of a git directory that shape what git there does, but the hooks: each by its path in it. */

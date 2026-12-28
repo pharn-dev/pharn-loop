@@ -56,6 +56,27 @@ test("a base with a tree whose content is not its id's is refused, naming it, an
   expect(readdirSync(temporary)).toEqual([]);
 });
 
+test("a base with a file of which the repository holds another content beside the true one is refused, and nothing is made (CORE-1611)", async () => {
+  const repo = newRepo();
+  const temporary = ownTemporary(repo);
+  // git reads the packed one: a run would check the base out, pay its turns and stop at the end.
+  repo.git("repack", "--quiet", "-a", "-d");
+  const id = repo.git("rev-parse", "HEAD:src/deep/a.txt").trim();
+  forgeObject(repo, id, "b\n");
+  const base = repo.git("rev-parse", "HEAD").trim();
+
+  const ran = await runCli(ARGV, repo);
+
+  expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+  expect(ran.stderr).toContain(
+    `cannot start from the base ${base}: git's objects ${id} do not hold what their ids name; an agent turn of an earlier`,
+  );
+  expect(existsSync(join(repo.dir, ".git/pharn-loop"))).toBe(false);
+  expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+  expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+  expect(readdirSync(temporary)).toEqual([]);
+});
+
 test("a file the setup command reaches whose content is not its id's is refused too, saying what to do", async () => {
   const repo = newRepo();
   const id = repo.git("rev-parse", "HEAD:src/deep/a.txt").trim();
