@@ -297,7 +297,8 @@ interface, and a test checks the import boundary.
   against a record taken before the first agent turn, but for a new `.gitignore` that a build or fix turn leaves there,
   which the round's start removes. The repository's
   hooks, git settings and replace refs, which no commit holds, are held against a record too, taken once,
-  just before the first agent turn: a turn, a later setup command or a gate command that changes one
+  just before the first agent turn: a turn, a later setup command or a gate command that changes one,
+  or names a file of the commit in `.git/info/exclude`, which a search or a linter then passes over,
   stops the run, and nothing in the repository is turned off or written. A turn is compared before
   the driver commits it, since the commit runs the filters they name, and one that changed them is
   not committed. A short list of settings that cannot change what a command does is left out, and so is a

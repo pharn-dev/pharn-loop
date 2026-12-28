@@ -19,6 +19,11 @@ after a build turn.
 It exits 1 when a command stops a run otherwise than its row says. Husky's row does what its install writes; husky, lefthook and
 pre-commit themselves were not run.
 
+The seven rows on `.git/info/exclude` were added on 2026-12-28 ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)), when the
+script ran again with git 2.54.0. git-lfs was not installed then: the five rows that use it were not run again and stand as
+they were, and every other row came out as before. What Claude Code writes there was read in the text of its program, version 2.1.358, not
+seen in a session.
+
 **This is not how often a real agent's turn does one of these.** No session was run for it. What is known:
 Claude Code's sandbox refuses a write to `.git/config` ([measured](./claude-code-state-reach.md)) and, as its
 documentation says, to the hooks beside it, and Codex CLI's sandbox writes nothing in the git directory. What is left is an agent started with
@@ -28,7 +33,7 @@ a turn did.
 
 ## Results
 
-70 commands: 41 stop a run.
+77 commands: 43 stop a run.
 
 | A turn runs | The run | What it names |
 | --- | --- | --- |
@@ -83,6 +88,12 @@ a turn did.
 | `git maintenance register` | stops | `git setting "maintenance.auto"`, `git setting "maintenance.strategy"` |
 | `git update-index --assume-unchanged a.txt` | - |  |
 | `echo tmp >> $(git rev-parse --git-common-dir)/info/exclude` | - |  |
+| a scratch file of the turn, which it names in `info/exclude` | - |  |
+| what Claude Code 2.1 writes in `info/exclude` for its own files | - |  |
+| a directory of worktrees in the project, which an agent's script names in `info/exclude` | - |  |
+| `git init` where `info/exclude` is not there | - |  |
+| a file git tracks, named in `info/exclude`, as some do for a change of their own | stops | `git exclusion of "a.txt"` |
+| a list of build outputs in `info/exclude`, in a project that tracks `.env.example` | stops | `git exclusion of ".env.example"` |
 | husky's install, the first in the repository | stops | `git setting "core.hookspath"` |
 | husky's install, which the setup command ran before | - |  |
 | the same, once the turn removed `.husky/_` | - |  |
@@ -105,6 +116,7 @@ a turn did.
 | `gh`'s note of a pull request's base | - |  |
 | `gh`'s note of the repository a remote stands for | stops | `git setting "remote.origin.gh-resolved"` |
 | husky's install, the first in the repository | stops | `git setting "core.hookspath"` |
+| an editor's "add to `.git/info/exclude`" for a new file | - |  |
 
 ## What the numbers led to
 
@@ -115,5 +127,8 @@ a turn did.
 - A remote counts, on another machine too. A URL names a place code is taken from, and a `fetch` line can write
   the ref a gate command compares with.
 - The four hooks of Git LFS count. A project that uses Git LFS has them before the run.
+- `.git/info/exclude` counts by the files of the commit that it names, and not by its content. Claude Code writes a block of
+  its own there, so by content the first run in each repository would stop. Two of the eight rows stop, and both name a file
+  that git tracks, which a search or a linter of the gate then passes over.
 - A hook tool's install counts once, the first time in the repository: a person who runs it before the first run has none of
   these stops.

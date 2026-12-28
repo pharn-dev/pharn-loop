@@ -112,6 +112,8 @@ export const DEFAULT_GATE_FILES: readonly string[] = [
   "stylelint.config.*",
   ".stylelintignore",
   ".gitignore",
+  ".ignore",
+  ".rgignore",
   "tsconfig*.json",
   "jsconfig*.json",
   "ruff.toml",

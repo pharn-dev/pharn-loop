@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import type { GitSetting } from "../../src/driver/state.js";
 import { gitSettings, type SettingChange, settingChanges, withoutCommandUrls } from "../../src/gate/git-settings.js";
 import { readAsJudge } from "../../src/git.js";
@@ -739,6 +739,416 @@ test(
     rmSync(join(top, "other"), { recursive: true });
   }),
 );
+
+describe("the files of the commit that info/exclude names (CORE-1621)", () => {
+  const NAMED = 'git exclusion of "cfg/a.cfg"';
+  /** Has the repository's info/exclude hold `text`. */
+  const exclude = (text: string | Buffer): void => {
+    mkdirSync(join(git, "info"), { recursive: true });
+    writeFileSync(join(git, "info/exclude"), text);
+  };
+  /** Adds an empty file to the worktree's index under each of `paths`, and none to the disk. */
+  const track = (...paths: Buffer[]): void => {
+    const id = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: tree, env, input: "" })
+      .stdout.toString()
+      .trim();
+    const input = Buffer.concat(
+      paths.map((path) => Buffer.concat([Buffer.from(`100644 ${id}\t`), path, Buffer.of(0)])),
+    );
+    expect(spawnSync("git", ["update-index", "-z", "--index-info"], { cwd: tree, env, input }).status).toBe(0);
+  };
+
+  test.each([
+    ["its path", "cfg/a.cfg\n"],
+    ["its path from the root, with no line break", "/cfg/a.cfg"],
+    ["its name", "a.cfg\n"],
+    ["its directory", "cfg/\n"],
+    ["a pattern for every file", "*\n"],
+    ["a class", "*.[cx]fg\n"],
+    ["a byte order mark first", "\ufeffcfg/a.cfg\n"],
+    // The rest hide the file from ripgrep 14.1.1 and Biome 2.6.11, or by its letter case from a tool that does not tell it apart, and git does not say so.
+    ["a brace", "cfg/a.{cfg,x}\n"],
+    // ripgrep from 15.0.0 on leaves out each byte order mark at the start (played with 15.0.0 and 16.0.0).
+    ["a brace after a byte order mark", "\ufeffcfg/a.{cfg,x}\n"],
+    ["two byte order marks first", "\ufeff\ufeffcfg/a.cfg\n"],
+    ["an escaped slash at its end", "cfg\\/\n"],
+    ["two slashes at its end", "**//\n"],
+    ["a class that also stands for a slash", "cfg[!x]a.cfg\n"],
+    ["a tab at its end", "cfg/a.cfg\t\n"],
+    ["two carriage returns at its end", "cfg/a.cfg\r\r\n"],
+    ["a blank of another alphabet at its end", "cfg/a.cfg\u2003\n"],
+    ["a next-line character at its end", "cfg/a.cfg\u0085\n"],
+    ["another letter case", "cfg/A.cfg\n"],
+    ["a line that takes it back for git alone", "cfg/a.cfg\n!cfg/a.[[:alpha:]]fg\n"],
+  ])("one is named by %s", async (_, text) => {
+    await inRepository(async () => {
+      exclude("# a comment\n/notes.md\n");
+      const recorded = await record();
+      exclude(`${text}`);
+      expect(await since(recorded)).toContain(NAMED);
+    })();
+  });
+
+  test(
+    "what a stop says of one, as text",
+    inRepository(async () => {
+      const recorded = await record();
+      exclude("a.cfg\n");
+      expect((await changes(recorded)).map(({ says }) => says)).toEqual([
+        `${NAMED}: was not there; is named in ".git/info/exclude", and tools that search or check the project can pass over it`,
+      ]);
+    }),
+  );
+
+  test(
+    "no line that names none: a file that git does not track, a comment, and nothing at all",
+    inRepository(async () => {
+      const recorded = await record();
+      writeFileSync(join(tree, "cfg/new.cfg"), "x\n");
+      for (const text of [
+        "cfg/new.cfg\n**/.claude/worktrees/\n*.py[cod]\n[Bb]in/\n",
+        "# cfg/a.cfg\n",
+        "",
+        " \n\n",
+        "!a.txt\n",
+      ]) {
+        exclude(text);
+        expect(await since(recorded), text).toEqual([]);
+      }
+    }),
+  );
+
+  test(
+    "nor one that was named before: with lines for other files, once its line is out again, and once it is gone",
+    inRepository(async () => {
+      exclude("a.cfg\n");
+      const recorded = await record();
+      expect(Object.keys(recorded)).toContain(NAMED);
+      exclude("# mine\na.cfg\n/notes.md\n");
+      expect(await since(recorded)).toEqual([]);
+      exclude("");
+      expect(await since(recorded)).toEqual([]);
+      exclude("a.cfg\n");
+      repo.git("-C", tree, "rm", "--quiet", "--cached", "cfg/a.cfg");
+      expect(await since(recorded)).toEqual([]);
+    }),
+  );
+
+  test.each([
+    ["the line that takes it back goes", "*.cfg\n!a.cfg\n", "*.cfg\n"],
+    ["a line comes after the one that takes it back", "*.cfg\n!a.cfg\n", "*.cfg\n!a.cfg\ncfg/\n"],
+    ["the line that names it comes again after", "a.cfg\n!a.cfg\n", "a.cfg\n!a.cfg\na.cfg\n"],
+    ["a line comes before the one that takes its directory back", "/*\n!/cfg/\n", "/*\na.cfg\n!/cfg/\n"],
+    ["only some tools take it back, for its letter case", "a.cfg\n!a.cfg\n", "a.cfg\n!A.cfg\n"],
+  ])("one that a line names and another took back is new when %s", async (_, before, after) => {
+    await inRepository(async () => {
+      exclude(before);
+      const recorded = await record();
+      exclude(after);
+      const { says } = (await changes(recorded)).find(({ name }) => name === NAMED) as SettingChange;
+      expect(says).toMatch(/: was not there; is named in /);
+    })();
+  });
+
+  test(
+    "a file that a line with three stars takes back for git, and that ripgrep and Biome pass over",
+    inRepository(async () => {
+      track(Buffer.from("cfg/deep/b.cfg"));
+      exclude("");
+      const recorded = await record();
+      for (const line of ["!cfg/***", "!/***"]) {
+        exclude(`*.cfg\n${line}\n`);
+        expect(await since(recorded)).toContain('git exclusion of "cfg/deep/b.cfg"');
+      }
+      exclude("*.cfg\n!cfg/**\n");
+      expect(await since(recorded)).toEqual([]);
+    }),
+  );
+
+  test(
+    "a file further down than a line with a slash says, and one that a line ending with a dot takes back: ripgrep 14",
+    inRepository(async () => {
+      track(Buffer.from("cfg/deep/b.cfg"), Buffer.from("cfg/deep/more/c.cfg"), Buffer.from("cfg/dot."));
+      exclude("");
+      const recorded = await record();
+      for (const [text, name] of [
+        // Told to search cfg/, it takes cfg/deep/b.cfg for cfg/b.cfg (played with 14.1.1).
+        ["cfg/b.cfg\n", "cfg/deep/b.cfg"],
+        ["/cfg/more\n", "cfg/deep/more/c.cfg"],
+        ["cfg/*\n!cfg/deep\n", "cfg/deep/b.cfg"],
+        ["*.cfg\n!cfg/deep/b.cfg\n", "cfg/deep/b.cfg"],
+        ["*.cfg\n!**/deep/*\n", "cfg/deep/b.cfg"],
+        ["dot*\n!dot.\n", "cfg/dot."],
+        ["cfg/*\n!cfg/*.\n", "cfg/dot."],
+      ] as const) {
+        exclude(text);
+        expect(await since(recorded), text).toContain(`git exclusion of "${name}"`);
+      }
+      for (const text of ["*.cfg\n!cfg/**\n!/cfg/deep/\n!*.cfg\n", "cfg/b/a.cfg\n/b.cfg\ndeep/b.cfg\n"]) {
+        exclude(text);
+        expect(await since(recorded), text).toEqual([]);
+      }
+    }),
+  );
+
+  test.each([
+    ["the line that takes it back has a brace, which git does not follow", "*.cfg\n!a.{cfg,x}\n", "*.cfg\n"],
+    ["a line in another letter case was there", "A.CFG\n", "A.CFG\na.cfg\n"],
+    ["a line that git reads otherwise was there", "a.{cfg,x}\n", "a.{cfg,x}\na.cfg\n"],
+    ["one that git follows comes beside one with a brace", "a.{cfg,x}\n!a.{cfg,y}\n", "a.{cfg,x}\na.cfg\n!a.{cfg,y}\n"],
+    [
+      "a line comes after one that git cannot be asked about",
+      "a.cfg\n!a.[[:alpha:]]*\n",
+      "a.cfg\n!a.[[:alpha:]]*\ncfg/\n",
+    ],
+  ])("but one that some tool may still have shown is, when %s", async (_, before, after) => {
+    await inRepository(async () => {
+      exclude(before);
+      const recorded = await record();
+      exclude(`# a comment\n\n${before}`);
+      expect(await since(recorded)).toEqual([]);
+      exclude(after);
+      expect(await since(recorded)).toContain(NAMED);
+      const { says } = (await changes(recorded)).find(({ name }) => name === NAMED) as SettingChange;
+      const [, was, is] = /: was (named in ".*); is (named in ".*)$/.exec(says) ?? [];
+      expect(was).toMatch(/taken back by "!|not all of them$|\(its lines: sha256 [0-9a-f]{12}\)/);
+      // What a person is shown says that something changed.
+      expect(is).not.toBe(was);
+    })();
+  });
+
+  test(
+    "with the line that took it back, so that a person sees what to undo",
+    inRepository(async () => {
+      exclude("*.cfg\n!a.{cfg,x}\n");
+      const recorded = await record();
+      exclude("*.cfg\n");
+      const where = 'named in ".git/info/exclude"';
+      const id = "(its lines: sha256 8f2288bd94e6)";
+      const why = "and tools that search or check the project can pass over it";
+      expect((await changes(recorded)).map(({ says }) => says)).toEqual([
+        `${NAMED}: was ${where} ${id}, but for what is taken back by "!a.{cfg,x}", ${why}, though not all of them; is ${where}, ${why}`,
+      ]);
+      const long = `!${"x".repeat(300)}`;
+      exclude(`*.cfg\n${long}\n`);
+      expect((await changes(recorded))[0]?.says).toContain(`taken back by "${long.slice(0, 200)}" (sha256 `);
+    }),
+  );
+
+  test(
+    "none that a turn adds and a line takes back, unless a tool may read that line otherwise than git",
+    inRepository(async () => {
+      const taken = ".env.*\n!.env.example\nout/*\n!out/.gitkeep\n";
+      exclude(taken);
+      const recorded = await record();
+      track(Buffer.from(".env.example"), Buffer.from("out/.gitkeep"));
+      expect(await since(recorded)).toEqual([]);
+      const withThem = await record();
+      exclude(`${taken}*.log\n!keep.log\n`);
+      expect(await since(withThem)).toEqual([]);
+      exclude("*.cfg\n!*.[c]fg\n");
+      const withClass = await record();
+      track(Buffer.from("new.cfg"));
+      expect(await since(withClass)).toEqual(['git exclusion of "new.cfg"']);
+    }),
+  );
+
+  test(
+    "none for what an honest turn does where such lines were there: a file it adds, and the block of an agent",
+    inRepository(async () => {
+      for (const text of ["[._]*.sw[a-p]\n", "*.{log,tmp}\n", "a[[:punct:]]\n}\n", "*.cfg\n!a.cfg\n"]) {
+        exclude(text);
+        const recorded = await record();
+        track(Buffer.from(`new-${text.length}.txt`));
+        exclude(`${text}# claude-code-runtime\n**/.claude/worktrees/\n`);
+        expect(await since(recorded), text).toEqual([]);
+      }
+    }),
+  );
+
+  test(
+    "a line that git cannot be asked about, by its text, and a change of what may take back what it names",
+    inRepository(async () => {
+      const LINES = 'git exclusion lines of ".git/info/exclude"';
+      const recorded = await record();
+      exclude("cfg/a.[[:alpha:]]fg\n}\n!x\n");
+      expect((await changes(recorded)).map(({ says }) => says)).toEqual([
+        `${LINES}: was not there; is "cfg/a.[[:alpha:]]fg" and 1 more (sha256 2f79888f32ff), but for what is taken back by "!x", which tools that search or check the project can read otherwise than git`,
+      ]);
+      const with2 = await record();
+      exclude("cfg/a.[[:alpha:]]fg\n}\n");
+      expect(await since(with2)).toEqual([LINES]);
+      exclude("");
+      expect(await since(with2)).toEqual([]);
+    }),
+  );
+
+  test(
+    "a line that is not UTF-8, after which ripgrep up to 15 reads none, and the place of a line among those with `!`",
+    inRepository(async () => {
+      const LINES = ['git exclusion lines of ".git/info/exclude"'];
+      exclude("*.cfg\n!a.cfg\n");
+      const recorded = await record();
+      exclude(Buffer.concat([Buffer.from("*.cfg\n"), Buffer.of(0xff, 0x0a), Buffer.from("!a.cfg\n")]));
+      expect(await since(recorded)).toEqual(LINES);
+      exclude("a.{c,x}[e-g]g\n!a.cfg\n");
+      const inOrder = await record();
+      exclude("!a.cfg\na.{c,x}[e-g]g\n");
+      expect(await since(inOrder)).toEqual(LINES);
+    }),
+  );
+
+  test(
+    "a file in a merge conflict, which git lists once for each side, as it was",
+    inRepository(async () => {
+      exclude("a.cfg\n");
+      const recorded = await record();
+      const id = repo.git("-C", tree, "rev-parse", ":cfg/a.cfg").trim();
+      const input = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\tcfg/a.cfg\n`).join("");
+      repo.git("-C", tree, "rm", "--quiet", "--cached", "cfg/a.cfg");
+      expect(spawnSync("git", ["update-index", "--index-info"], { cwd: tree, env, input }).status).toBe(0);
+      expect(repo.git("-C", tree, "ls-files", "--unmerged").trim().split("\n")).toHaveLength(3);
+      expect(await since(recorded)).toEqual([]);
+    }),
+  );
+
+  test(
+    "a hundred by name, and the rest as one, which counts by their names",
+    inRepository(async () => {
+      const recorded = await record();
+      const names = Array.from({ length: 120 }, (_, n) => `many/${String(n).padStart(3, "0")}`);
+      track(...names.map((name) => Buffer.from(name)));
+      exclude("many/\n");
+      const says = await changes(recorded);
+      expect(says).toHaveLength(101);
+      expect(says.map(({ name }) => name)).toContain('git exclusion of "many/099"');
+      expect(says.find(({ name }) => name === 'git exclusion of "more files"')?.says).toMatch(
+        /; is 20 more, named in "/,
+      );
+      const with120 = await record();
+      expect(await since(with120)).toEqual([]);
+      track(Buffer.from("many/120"));
+      expect(await since(with120)).toEqual(['git exclusion of "more files"']);
+      const with121 = await record();
+      exclude("many/\n!many/000\n");
+      expect(await since(with121)).toContain('git exclusion of "more files"');
+    }),
+  );
+
+  test(
+    "a file whose path has a line break, and one whose path is not UTF-8",
+    inRepository(async () => {
+      const recorded = await record();
+      track(Buffer.from("odd/a\nb"), Buffer.from([...Buffer.from("odd/"), 0xff]));
+      exclude("odd/\n");
+      expect(await since(recorded)).toEqual(['git exclusion of "odd/a\\nb"', 'git exclusion of "odd/\ufffd"']);
+    }),
+  );
+
+  test(
+    "a file whose path is another in its bytes and the same as text",
+    inRepository(async () => {
+      const [was, is] = [0xff, 0xfe].map((last) => Buffer.from([...Buffer.from("odd/"), last])) as [Buffer, Buffer];
+      exclude("odd/\n");
+      track(was);
+      const recorded = await record();
+      expect(await since(recorded)).toEqual([]);
+      const input = Buffer.concat([was, Buffer.of(0)]);
+      const removed = spawnSync("git", ["update-index", "-z", "--force-remove", "--stdin"], { cwd: tree, env, input });
+      expect(removed.status).toBe(0);
+      track(is, Buffer.from("odd/\x1b[2J"));
+      const says = await changes(recorded);
+      expect(says.map(({ name }) => name)).toEqual([
+        'git exclusion of "odd/\\u001b[2J"',
+        'git exclusion of "odd/\ufffd"',
+      ]);
+      for (const { says: text } of says) expect(text).not.toMatch(/\p{Cc}/u);
+      expect(await since(await record())).toEqual([]);
+    }),
+  );
+
+  test(
+    "a link in the place of info/exclude, as to a file that a build writes, whether that is there or not",
+    inRepository(async () => {
+      exclude("");
+      const recorded = await record();
+      rmSync(join(git, "info/exclude"));
+      expect(await since(recorded)).toEqual([]);
+      symlinkSync(join(tree, "gen/list"), join(git, "info/exclude"));
+      expect(await since(recorded)).toEqual(['git file ".git/info/exclude"']);
+      mkdirSync(join(tree, "gen"));
+      writeFileSync(join(tree, "gen/list"), "a.cfg\n");
+      expect(await since(recorded)).toEqual([NAMED, 'git file ".git/info/exclude"']);
+    }),
+  );
+
+  test(
+    "a pipe there, which no git opens, and a directory",
+    inRepository(async () => {
+      exclude("");
+      const recorded = await record();
+      rmSync(join(git, "info/exclude"));
+      expect(spawnSync("mkfifo", [join(git, "info/exclude")]).status).toBe(0);
+      expect(await since(recorded)).toEqual(['git file ".git/info/exclude"']);
+      rmSync(join(git, "info/exclude"));
+      mkdirSync(join(git, "info/exclude"));
+      expect(await since(recorded)).toEqual(['git file ".git/info/exclude"']);
+    }),
+  );
+
+  test.skipIf(process.getuid?.() === 0)(
+    "one that nobody may read: it is named, and the record fails",
+    inRepository(async () => {
+      exclude("");
+      const recorded = await record();
+      chmodSync(join(git, "info/exclude"), 0);
+      expect(await since(recorded)).toEqual(['git file ".git/info/exclude"']);
+      await expect(record()).rejects.toThrow("info/exclude");
+    }),
+  );
+
+  test(
+    "whose lines take the reading past its limit: the message names it",
+    inRepository(async () => {
+      exclude("x\n".repeat(1000));
+      const now = performance.now.bind(performance);
+      let calls = 0;
+      let lateFrom = Number.POSITIVE_INFINITY;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => {
+        calls += 1;
+        return now() + (calls > lateFrom ? 60 * 60_000 : 0);
+      });
+      try {
+        await record();
+        // The time is asked for once a line, so this is in the middle of them.
+        lateFrom = calls - 500;
+        calls = 0;
+        await expect(record()).rejects.toThrow(
+          `the reading of the repository's git settings was ended at its limit of 120s, at the lines of ".git/info/exclude"`,
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    }),
+  );
+
+  test(
+    "for what every worktree shares, the files of the main checkout's index, and none where there is no checkout",
+    inRepository(async () => {
+      const shared = (dir: string): Promise<Record<string, GitSetting>> => gitSettings(dir, env, { shared: true });
+      const before = await shared(git);
+      track(Buffer.from("run.cfg"));
+      exclude("*.cfg\n");
+      expect(settingChanges(before, await shared(git)).map(({ name }) => name)).toEqual([NAMED]);
+      const bare = join(top, "bare.git");
+      repo.git("clone", "--quiet", "--bare", repo.dir, bare);
+      mkdirSync(join(bare, "info"), { recursive: true });
+      writeFileSync(join(bare, "info/exclude"), "*\n");
+      expect(Object.keys(await shared(bare)).filter((name) => name.startsWith("git exclusion"))).toEqual([]);
+      rmSync(bare, { recursive: true });
+    }),
+  );
+});
 
 describe("the gits of a reading", () => {
   test(

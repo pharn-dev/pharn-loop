@@ -8,7 +8,8 @@ import { shown } from "../text.js";
 import { listsReplaceRefs } from "./git-read.js";
 
 // What the git that the setup and gate commands start reads of the repository and no commit holds: its hooks and its
-// configuration, with the files they name (CORE-1577). They are part of what judges a run, as a test runner's settings are,
+// configuration, with the files they name (CORE-1577), and the files of the commit that `info/exclude` names, which a
+// search or a linter then passes over (CORE-1621). They are part of what judges a run, as a test runner's settings are,
 // and an agent turn or a test can write them. So the run records them once, just before its first agent turn, when the
 // entry's setup and gate commands have run, and holds them against that record after each agent turn, each later setup
 // command and each gate command: a difference stops it `gate-command-changed`, by name, before any command runs with it.
@@ -214,6 +215,95 @@ function endsOf(value: string): string[] {
 /** The longest path a system here opens, in bytes: Linux's. */
 const LONGEST_PATH = 4096;
 
+/**
+ * The lines of the exclude file `held` that are not empty and no comment. git leaves out a byte order mark at its start, and
+ * ripgrep from 15.0.0 on each one there, before it reads the first line.
+ */
+const linesOf = (held: string): string[] =>
+  held
+    .replace(/^(?:\xef\xbb\xbf)+/, "")
+    .split(/\r?\n/)
+    .filter((line) => line !== "" && !line.startsWith("#"));
+
+const hashOf = (lines: readonly string[]): string => createHash("sha256").update(JSON.stringify(lines)).digest("hex");
+/** What tells `lines` of an exclude file from others, for people. */
+const idOf = (lines: readonly string[]): string => `sha256 ${hashOf(lines).slice(0, 12)}`;
+
+/** `lines` of an exclude file for people: the first, how many more there are, and what tells them from others. */
+function linesShown(lines: readonly string[]): string {
+  const [first = ""] = lines;
+  const start = shown(text(first.slice(0, SHOWN_AT_MOST)));
+  if (lines.length === 1 && first.length <= SHOWN_AT_MOST) return start;
+  return `${start}${lines.length > 1 ? ` and ${lines.length - 1} more` : ""} (${idOf(lines)})`;
+}
+
+/** A class in a pattern that stands for no `/`: letters, digits and marks, or a range of letters or of digits. */
+const PLAIN_CLASS = /\[(?:[a-z]-[a-z]|[A-Z]-[A-Z]|[0-9]-[0-9]|[^\][!^\-/\\])+\]/g;
+/** The same with a `!` or a `^` first. ripgrep and Biome let it stand for a `/` too, and git does not. */
+const OTHER_THAN = /(\[[!^](?:[a-z]-[a-z]|[A-Z]-[A-Z]|[0-9]-[0-9]|[^\][!^\-/\\])+\])/;
+/** The most patterns that one line is spelled out in, and the longest line that is, in characters. */
+const SPELLED_AT_MOST = 100;
+const LINE_AT_MOST = 4096;
+
+/**
+ * A line with `!` that git, ripgrep and Biome read alike: names, `*`, `**` and one slash between two of them. `src/***` is
+ * every file below for git, and those of the one directory for the others. ripgrep 14 finds no name that ends with a
+ * dot, and no `a/b/c` where it is told to search `a` (`deeper`).
+ */
+const PLAIN_BACK = /^!(?!.*\*{3})\/?(?:[\w.*-]+\/)?[\w.*-]*[\w*-]\/?$/;
+
+/**
+ * What `pattern` names, and what ripgrep 14 makes of one with a slash in it, where it is told to search a directory: it
+ * takes `src/deep/a.js` for `src/a.js` when it searches `src`, so git is asked for each `a.js` below `src`.
+ */
+const deeper = (pattern: string): string => pattern.replace(/^(.+\/)(?!\*\*\/?$)([^/]+\/?)$/s, "$1**/$2");
+
+/** `line` without the blanks at its end. By hand: a pattern would try again from each blank of a long run. */
+function withoutBlanks(line: string): string {
+  const chars = text(line);
+  let end = chars.length;
+  while (end > 0 && /\p{White_Space}/u.test(chars.charAt(end - 1))) end -= 1;
+  return latin(chars.slice(0, end));
+}
+
+/**
+ * The patterns that `line` of an exclude file stands for, for a git that is to list each file that some tool passes over for
+ * it: the line itself, for git, and what ripgrep and Biome make of it. They leave out every blank at its end, take `{a,b}`
+ * for either and `\/` for a `/`, and let `[!a]` stand for a `/` too. Null for a line that has no such patterns, as one with
+ * a brace alone, or a class that git reads otherwise, and for one that is not UTF-8: ripgrep up to 15 reads none after it.
+ */
+export function spelledOut(line: string): string[] | null {
+  const short = withoutBlanks(line);
+  if (short.length > LINE_AT_MOST || latin(text(line)) !== line) return null;
+  // More braces than that spell more patterns than are taken.
+  if (/[{}]/.test(short) && (/[\\[]/.test(short) || short.split("{").length > 10)) return null;
+  const brace = /\{([^{}]*)\}/;
+  let spelled = [short.replace(/\\\//g, "/").replace(/\/+/g, "/")];
+  while (spelled.some((pattern) => brace.test(pattern))) {
+    spelled = spelled.flatMap((pattern) => {
+      const at = brace.exec(pattern);
+      if (at === null) return [pattern];
+      const after = pattern.slice(at.index + at[0].length);
+      return (at[1] ?? "").split(",").map((one) => pattern.slice(0, at.index) + one + after);
+    });
+    if (spelled.length > SPELLED_AT_MOST) return null;
+  }
+  // Split by a class with a group, each second part is one.
+  const parts = spelled.map((pattern) => pattern.split(OTHER_THAN));
+  if (parts.some((held) => held.some((part, at) => at % 2 === 0 && /[{}[]/.test(part.replace(PLAIN_CLASS, "")))))
+    return null;
+  if (parts.some((held) => spelled.length * 2 ** ((held.length - 1) / 2) > SPELLED_AT_MOST)) return null;
+  spelled = parts.flatMap((held) =>
+    held.reduce<string[]>(
+      (before, part, at) => before.flatMap((start) => (at % 2 === 0 ? [start + part] : [start + part, `${start}/`])),
+      [""],
+    ),
+  );
+  // What a brace held at the start of a line is no sign of git's.
+  const named = spelled.map((pattern) => pattern.replace(/^[!#]/, "\\$&"));
+  return [...new Set([line, ...named])].filter((pattern) => pattern !== "");
+}
+
 /** How a reading takes what it cannot read, and whose hooks and settings it takes. */
 export interface ReadingOptions {
   /**
@@ -240,6 +330,9 @@ export interface ReadingOptions {
 /** The work tree of a shared reading: nothing can be there, so a relative path in a setting leads nowhere. */
 const NO_WORKTREE = "/dev/null/worktree";
 
+/** The files that `info/exclude` names which a reading names one by one: a pattern can name every file of the commit. */
+const EXCLUDED_NAMED_AT_MOST = 100;
+
 /** What the name of a linked worktree starts with in the record. That one comes or goes stops no run by itself. */
 const WORKTREE = "git worktree ";
 
@@ -255,11 +348,12 @@ const READING_LIMIT_MS = 2 * 60_000;
 /**
  * What a git started in the work tree at `cwd` with `env` reads of the repository and no commit holds, each by a name for
  * people: each hook, each setting but the harmless ones, each file where a turn can write that a setting or a variable
- * names, and each replace ref. That is in the repository's git directory and in each of its work trees. Rejects when git
- * cannot say.
+ * names, each replace ref, and each file of the commit that `info/exclude` names. That is in the repository's git directory
+ * and in each of its work trees. Rejects when git cannot say.
  *
  * What a shared reading gave is kept from one pharn-loop to the next: a change of a name, or of what a hash is of, needs a
- * new KEPT_VERSION (src/left-settings.ts).
+ * new KEPT_VERSION (src/left-settings.ts), and any reading a new STATE_VERSION (src/driver/state.ts): a `resume` holds what
+ * the run's state recorded against what is there.
  */
 export async function gitSettings(
   cwd: string,
@@ -381,6 +475,87 @@ async function readSettings(
   const addPlace = (kind: string, path: string, passes: Passes, goes: Goes = null): void => {
     const place = placeOf(path);
     add(kind, named(path), { what: place, shows: `at ${shown(text(place))}`, passes, goes });
+  };
+
+  /** The files of the index that git takes the `patterns` of an exclude file to name, with letter case told apart or not. */
+  const namedBy = async (patterns: readonly string[], ignoreCase: boolean): Promise<ReadonlySet<string>> => {
+    if (patterns.length === 0) return new Set();
+    // The git directory of a shared reading is no work tree, and git wants one there. It reads the index alone.
+    const at = isShared ? ["--work-tree=."] : [];
+    const listing = ["ls-files", "-z", "--cached", "--ignored", "--exclude-from=/dev/stdin"];
+    const input = bytes(patterns.map((pattern) => `${pattern}\n`).join(""));
+    const names = await git([...at, "-c", `core.ignoreCase=${ignoreCase}`, ...listing], input);
+    // git lists a file in a merge conflict once for each side.
+    return new Set(names.toString("latin1").split("\0").filter(Boolean));
+  };
+  /**
+   * Adds the files of the commit that `info/exclude` of the git directory `dir` names. git goes on tracking them and says
+   * nothing, and ripgrep, Biome and other tools of a gate pass over them. A line that names no such file adds
+   * nothing: tools write their own there, Claude Code among them. In a shared reading the files are those of the main work
+   * tree's index.
+   */
+  const addExcluded = async (dir: string): Promise<void> => {
+    const path = `${dir}/info/exclude`;
+    const { kind, what, shows } = contentOf(path);
+    // The same whether the file is there or not, unless a link is on the way, as to a file that a build writes.
+    addPlace("file", path, null);
+    if (kind === "unreadable") unread("file", path, shows);
+    if (kind !== "file" && kind !== "absent") add("file", named(path), { what, shows });
+    const lines = linesOf(kind === "file" ? readFileSync(bytes(path)).toString("latin1") : "");
+    const place = shown(text(named(path)));
+    const isBack = (line: string): boolean => line.startsWith("!");
+    const back = lines.filter(isBack);
+    /** What git is asked for each line. One with `!` is not to take back more than the tools do, and `//` would. */
+    const asked = lines.map((line) => {
+      inTime();
+      if (!isBack(line)) return spelledOut(line)?.map(deeper) ?? null;
+      return line.includes("//") ? null : (spelledOut(line.slice(1))?.map((pattern) => `!${pattern}`) ?? null);
+    });
+    // A line that git cannot be asked about counts itself, with those that may take back what it names.
+    const unasked = lines.filter((line, at) => !isBack(line) && asked[at] === null);
+    const but = back.length > 0 ? `, but for what is taken back by ${linesShown(back)}` : "";
+    if (unasked.length > 0) {
+      const says = `${linesShown(unasked)}${but}, which tools that search or check the project can read otherwise than git`;
+      // In their order: the last line that names a file decides.
+      const what = lines.filter((line, at) => isBack(line) || asked[at] === null);
+      add("exclusion lines of", named(path), { what, shows: says, passes: "removed" });
+    }
+    const all = asked.flatMap((patterns) => patterns ?? []);
+    const naming = all.filter((pattern) => !isBack(pattern));
+    const byAny = await namedBy(naming, true);
+    if (byAny.size === 0) return;
+    const inCase = back.length === 0 ? byAny : await namedBy(all, false);
+    // Where every tool reads the lines with `!` as git does, a file that they take back is hidden from none.
+    const isTaken = back.length > 0 && back.every((line) => PLAIN_BACK.test(line));
+    const left = isTaken ? [await namedBy(all, true), inCase] : [byAny];
+    const hidden = [...byAny].filter((file) => left.some((names) => names.has(file)));
+    if (hidden.length === 0) return;
+    // One that only some tools pass over may be hidden from the others later: for its letter case, for how they read the
+    // line, or since a line with `!` takes it back. So a file counts with who finds it named. It counts with the lines with
+    // `!` too, since a tool can follow one where git does not, and with every line where git cannot be asked about one.
+    const asWritten = lines.filter((line, at) => !isBack(line) && asked[at] !== null);
+    const written = await namedBy(asWritten, false);
+    const isAsWritten = naming.join("\n") === asWritten.join("\n");
+    const spelled = isAsWritten ? written : await namedBy(naming, false);
+    const readings = [written, spelled, back.length === 0 ? spelled : inCase];
+    const isUnsure = lines.some((line, at) => isBack(line) && asked[at] === null);
+    // A hash, since it is a part of what each file counts with.
+    const taking = hashOf(isUnsure ? lines : back);
+    const id = ` (its lines: ${idOf(lines)})`;
+    const saysOf = (withId: boolean): string =>
+      `named in ${place}${withId ? id : ""}${but}, and tools that search or check the project can pass over it`;
+    const namesOf = (file: string): boolean[] => readings.map((names) => names.has(file));
+    for (const file of hidden.slice(0, EXCLUDED_NAMED_AT_MOST)) {
+      const byAll = namesOf(file).every(Boolean);
+      // Who else finds it named does not show, so the lines tell what was from what is.
+      const says = `${saysOf(isUnsure || !byAll)}${byAll ? "" : ", though not all of them"}`;
+      // With its path, one character a byte: two that are not UTF-8 can have one name as text.
+      add("exclusion of", file, { what: [file, namesOf(file), taking], shows: says, passes: "removed" });
+    }
+    const more = hidden.slice(EXCLUDED_NAMED_AT_MOST);
+    if (more.length === 0) return;
+    const counts = more.map((file) => [file, namesOf(file)]);
+    add("exclusion of", "more files", { what: [counts, taking], shows: `${more.length} more, ${saysOf(true)}` });
   };
 
   const files = new Map<string, Passes>();
@@ -547,6 +722,17 @@ async function readSettings(
       add("ref", line.slice(0, at), { what: to, shows: `on ${to}` });
     }
     await readFile(`${own}/config.worktree`, null);
+    await addExcluded(common)
+      .then(inTime)
+      .catch((error: Error) => {
+        // The limit names no file, and a long one here takes the time.
+        const lines = `, at the lines of ${shown(text(named(`${common}/info/exclude`)))}`;
+        const late = (said: string): string => said.replace(/ at its limit of [\d.]+s/, (limit) => limit + lines);
+        error.message = late(error.message);
+        // A stop shows the cause where there is one.
+        if (typeof error.cause === "string") error.cause = late(error.cause);
+        throw error;
+      });
     // A person's own configuration counts by what it names where a turn can write, unless it is there itself.
     for (const setting of await settingsOf(git, here)) {
       if (setting.file !== null && inReach(setting.file)) await readFile(setting.file, null);

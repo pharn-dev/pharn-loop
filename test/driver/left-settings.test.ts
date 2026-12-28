@@ -131,6 +131,25 @@ describe("a turn that left a git setting", () => {
     expect(kept(repo)).toEqual([]);
   });
 
+  test("as a file of the commit in .git/info/exclude (CORE-1621), which the summary and status name, keeps the next run from starting until its line is out", async () => {
+    const repo = newRepo();
+    const exclude = join(repo.dir, ".git/info/exclude");
+    mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+    writeFileSync(exclude, "/notes.md\n");
+    const ran = await run(repo, `${WRITES_FEATURE} && echo code.txt >> '${exclude}'`);
+    expect(stopOf(repo, ran)).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    const line =
+      '  git exclusion of "code.txt": was not there; is named in ".git/info/exclude", and tools that search or check the project can pass over it\n';
+    const id = printedRunId(ran.stdout);
+    for (const { stdout } of [ran, await runCli(["status", id], repo)]) {
+      expect(stdout).toContain(`by a tool of yours:\n${line}to go on: undo what you do not want, `);
+    }
+    expectRefused(repo, await run(repo), 1, REFUSED, `\nsince run ${id} found them (some may be yours):\n${line}`);
+    writeFileSync(exclude, "/notes.md\n");
+    expectGreen(await run(repo));
+    expect(kept(repo)).toEqual([]);
+  });
+
   test("is the person's once they accept it", async () => {
     const repo = newRepo();
     await stopped(repo);
@@ -612,7 +631,7 @@ test("a file that cannot be read stops run, which names it, and accept shows all
   const dir = join(repo.home, ".local/state/pharn-loop/seals");
   const [seals = ""] = readdirSync(dir);
   const file = join(dir, seals, `${id}.git-settings.json`);
-  writeFileSync(file, readFileSync(file, "utf8").replace(`"version":${KEPT_VERSION}`, '"version":1'));
+  writeFileSync(file, readFileSync(file, "utf8").replace(`"version":${KEPT_VERSION}`, `"version":${KEPT_VERSION - 1}`));
   const why = `${file} is not one this pharn-loop writes`;
   const found = `cannot read what run ${id} found of the repository's hooks and git settings: ${why}. pharn-loop git-settings accept shows all that is there now`;
   expectRefused(repo, await run(repo), 1, found);
