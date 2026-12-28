@@ -144,6 +144,21 @@ describe("a FIFO in the place of a file that git reads its rules from holds no r
   test.each<[string, string, string, (run: Encrypted) => unknown]>([
     [".gitattributes", "the tree", WORK_TREE, ({ git, path, conversions }) => git.tree(path, conversions)],
     [".gitignore", "the tree", WORK_TREE, ({ git, path, conversions }) => git.tree(path, conversions)],
+    [
+      ".gitignore",
+      "the tree where core.ignoreCase is off (CORE-1601)",
+      WORK_TREE,
+      ({ repo, git, path, conversions }) => {
+        repo.git("config", "core.ignoreCase", "false");
+        return git.tree(path, conversions);
+      },
+    ],
+    [
+      ".gitignore",
+      "the files before a turn",
+      "the look at the work tree before a turn",
+      ({ git, path }) => git.unlisted(path),
+    ],
     [".gitignore", "the files", "the list of the work tree's files", ({ git, path }) => git.files(path)],
     [
       ".gitignore",
@@ -151,12 +166,12 @@ describe("a FIFO in the place of a file that git reads its rules from holds no r
       "the list of the files git ignores",
       ({ git, path }) => git.ignoredPaths(path, [":(glob)**/*.txt"]),
     ],
-  ])("a %s, in the read of %s", (name, _, what, reads) => {
+  ])("a %s, in the read of %s", async (name, _, what, reads) => {
     const run = started();
     mkdirSync(join(run.path, "sub"));
     writeFileSync(join(run.path, "sub/a.txt"), "a\n");
     plantFifo(join(run.path, "sub", name));
-    expect(() => reads(run)).toThrow(`${what} was killed at its limit of 1.5s, in git `);
+    await expect((async () => reads(run))()).rejects.toThrow(`${what} was killed at its limit of 1.5s, in git `);
   });
 
   test.each([".gitignore", "sub/.gitattributes"])(

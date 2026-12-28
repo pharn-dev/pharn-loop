@@ -1086,6 +1086,34 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     expect(pharnLoop(repo, "resume", id).stdout).toContain(stop);
   });
 
+  // Nothing ever writes to it, so git waits for it until something ends git.
+  const PLANTS = "mkdir sub && touch sub/a.txt && mkfifo sub/.gitignore";
+  test.each([
+    ["an agent turn", PLANTS, "true"],
+    ["a gate command", "true", `[ ! -e feature.txt ] || { ${PLANTS}; }`],
+  ])(
+    "SIGTERM to the driver ends it and the git that waits for a FIFO which %s left as a .gitignore (CORE-1606)",
+    async (_, turn, gate) => {
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      // With a clean filter the commit of the turn lists the files git does not track once more.
+      repo.git("config", "filter.x.clean", "cat");
+      const marker = markerPath();
+      const marks = `if [ -p sub/.gitignore ]; then touch ${shellQuote(marker)}; fi`;
+      const agent = `echo built > feature.txt; ${turn}; ${marks}`;
+      const gates = `${WRITES_COVERAGE} && { ${gate}; } && ${marks}`;
+      const { driver, exited } = await startUntil(repo, ["--agent-command", agent, "--gate", gates], marker, 30_000);
+      const pids = await waitingBelow(driver.pid as number);
+      onTestFinished(() => void spawnSync("kill", ["-9", ...pids.map(String)]));
+      driver.kill("SIGTERM");
+      expect(await exited).toEqual([null, "SIGTERM"]);
+      await waitFor(
+        () => !pids.some((pid) => isAlive(pid)),
+        "the git that waits, and what stands beside it, to be gone",
+      );
+    },
+  );
+
   test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {
     const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
@@ -1179,6 +1207,32 @@ async function startUntil(repo: FixtureRepo, args: string[], marker: string, tim
   const [id] = readdirSync(fixtureRunsDir(repo));
   if (id === undefined) throw new Error("no run directory");
   return { driver, exited, id };
+}
+
+/** What runs below the process `driver`, once a git there that lists or stages files has run for half a second: it waits. */
+async function waitingBelow(driver: number): Promise<number[]> {
+  const since = new Map<number, number>();
+  const below = new Set<number>();
+  await waitFor(() => {
+    below.clear();
+    below.add(driver);
+    const seen = spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).stdout.split("\n");
+    const rows = seen.map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? []);
+    for (let size = 0; size !== below.size; ) {
+      size = below.size;
+      for (const [, pid, parent] of rows) if (below.has(Number(parent))) below.add(Number(pid));
+    }
+    below.delete(driver);
+    const gits = rows.filter(([, pid, , command = ""]) => {
+      return below.has(Number(pid)) && /^\S*git .*(?: ls-files | add )/.test(command);
+    });
+    return gits.some(([, pid]) => {
+      const first = since.get(Number(pid)) ?? Date.now();
+      since.set(Number(pid), first);
+      return Date.now() - first > 500;
+    });
+  }, "a git of the driver that waits");
+  return [...below];
 }
 
 const INTERRUPTED = "stop: terminal (interrupted-agent-turn): build (iteration 1)\n";
