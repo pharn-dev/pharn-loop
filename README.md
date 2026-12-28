@@ -252,9 +252,9 @@ no other write and no network.
 An agent does not need to commit: the driver commits every turn. A worktree's git directory lies
 outside it, so Codex, which writes only in the worktree and the temporary directories, cannot
 commit. Claude Code's sandbox lets a command write the shared git directory of a linked worktree, so
-a Claude agent can commit, and can move any branch, yours included. The driver squashes the commits
-an agent made on the run's branch with its own; a run whose branch the agent moved is not squashed,
-and says so. The run's own state is in that git directory too, so pharn-loop keeps its digest, the
+a Claude agent can commit, and can move any branch, yours included. The driver commits on the run's
+branch, whatever new branch the agent switched to, and moves no other branch of your repository: where that would move another one too, it neither commits nor squashes, and says so. The squash holds
+the commits an agent made and the driver's. The run's own state is in that git directory too, so pharn-loop keeps its digest, the
 seal, in your account's home, where the sandbox does not let a command write: `resume`, `answer`,
 `clean` and `status` refuse a state something else rewrote, and change nothing
 ([limits](./docs/LIMITS.md#the-driver-today)).

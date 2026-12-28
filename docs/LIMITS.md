@@ -2291,9 +2291,11 @@
   killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
   commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
   too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or read
-  attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
-  not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
-  the log names the commit. A process a filter leaves in a session of its own that
+  attributes and configuration start no filter and are outside the limit. The last ones, which make the commit and move the
+  branch, start no filter either, and are under the limit, since a turn can put a FIFO where git opens a ref or a reflog. They
+  wait a second at most for a lock. The gits that look at the run after such a stop have no limit: a FIFO in the place of the
+  run's branch itself holds them until you remove it. Nor have the gits of the squash, which a FIFO in the place of a reflog
+  holds too. A process a filter leaves in a session of its own that
   holds git's error output open holds each git for 2 seconds, and is ended after the last. The limit and the signals are the
   commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
   tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
@@ -2311,10 +2313,43 @@
   executable. The run can end green on that, also after a turn that did nothing (known gap above): the diff shows it. With both
   on, a gate command that runs `git status` counts as one that changed such an ignored file, which blocks the run at entry
   ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). The driver's commits are not signed. git
-  needs a name and an email to commit with: without them, the run does not start. An agent that
-  commits or switches branch in the worktree is not detected. The driver commits the turn on the branch that HEAD names
-  then, so when a turn, or a filter, points HEAD at a branch of yours, such as `main`, that branch moves, and a green run
-  is not squashed ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). A turn after which the turn's commit does
+  needs a name and an email to commit with: without them, the run does not start. The driver commits
+  a turn on the run's branch, by its name, and moves no other: HEAD only says which commit the turn built on
+  ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). A turn that switches to a new branch, detaches HEAD or
+  renames the run's branch goes on: its commit is on the run's branch, HEAD is put back there, standard error says so, and
+  the branch it made stays in your repository, without the driver's commit. Five things stop the run `terminal (git-error)`,
+  `not committed`, and leave the turn's work in the run's worktree alone:
+  - HEAD that names a branch another worktree has checked out, such as `main` in your checkout, which `git switch` refuses.
+  - Something else that leads to the run's branch and would move with it, such as `main` made another name for it or a link to its
+    file, or HEAD of your checkout. The driver looks for it before the commit, and once more after it: when something moved
+    all the same, it puts the run's branch and HEAD back.
+  - HEAD off the run's branch, at a commit that does not descend from the one the step before left, or from what the turn itself
+    committed on the run's branch. **So a turn that goes back to a branch an earlier turn made stops the run**, as an agent does that is
+    told to work on `feature/x`: that branch lacks the driver's commit. When the earlier turn had committed everything there
+    itself, nothing would be lost, and the run could go on ([CORE-1660](https://linear.app/pharn-dev/issue/CORE-1660)). Tell
+    the agent to stay on the branch it is on.
+  - HEAD on a branch with no commit, as after `git checkout --orphan`.
+  - A `.git` in the run's worktree that names another git directory than its own.
+
+  A merge, cherry-pick or revert that the turn left open ends with the commit. What git had stashed for a `git merge --autostash`
+  is then in your stash list, `git stash list`.
+
+  The squash asks for the second again, before and after it moves the branch, and for the run's own refs too,
+  `refs/pharn-loop/runs/<id>/`: such a run is not squashed, and `pharn-loop resume` looks again once you undid it. What it sees
+  before it made the squash stops the run `terminal (git-error)`. What only a later look sees, such as a `main` that leads to the
+  run's branch by a file beside `.git/refs`, or by a name that HFS+ alone takes for the same, leaves the run green and not squashed,
+  with exit 1: standard error names it, and the run's branch is back at its last commit, where that name leads until you remove
+  it. A later look that fails, as at a link it cannot read, ends the same way: standard error then says why, and may not name what
+  moved. A driver killed
+  with SIGKILL between the move and the look, here or at a turn's commit, puts nothing back, and a `resume` that finds the squash
+  made does not look again. A gate command can hold the squash just there with a FIFO (above): remove the FIFO, and do not kill
+  the driver. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
+  puts its HEAD back, and `rm` removes such a file or link under `.git/refs`. When git then finds no `main`,
+  `git update-ref refs/heads/main <commit>` makes it again: `.git/logs/refs/heads/main` says where it was. A branch that the turn or a
+  gate command moves itself is not put back (below). It stops the run `needs-person (gate-command-changed)` when it then holds part
+  of the run's change (above), as `main` does once a gate command makes it another name for the run's branch. Not seen: a branch of
+  another repository of yours that a turn or a gate command made a link to the file of the run's branch, which then moves with it,
+  and `.git/refs` itself made a link to another repository's, where the driver then writes the run's branch. A turn after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
   or a rebase of an earlier turn's commit, stops the run `terminal (git-error)` (below). A gate
   command that leaves HEAD at another commit stops the run (above).
@@ -2516,7 +2551,8 @@
     - refuses to start when HEAD of the new worktree is not the base or names another branch than the run's, and when a
       commit to the run's branch would move something else too: a branch, a tag or a remote-tracking branch that is another
       name for it, or a link to its file, or HEAD of your checkout or of another worktree. A symbolic ref that is a
-      worktree's own, such as one under its `refs/bisect/`, is not looked at.
+      worktree's own, such as one under its `refs/bisect/`, is not looked at, and a name that only HFS+ takes for the
+      branch's is not seen here.
     - removes, when it refuses after it made them, its worktree and its branch, and the branch only while it is at the base
       and nothing else leads to it. Otherwise the branch stays, `run` says so and names what leads to it: your branch could
       name no commit without it. What the program made of your branch stays as well, since `run` does not know what it was:
