@@ -12,7 +12,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
   needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
   setting: write `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command instead.
-- The run state is version 31 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
+- The run state is version 32 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
   [CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
@@ -23,7 +23,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376),
   [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383),
   [CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534),
-  [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)): a run that an earlier version started cannot
+  [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577),
+  [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): a run that an earlier version started cannot
   be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
@@ -251,6 +252,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   service outside the run starts, root, on Linux a chain of processes that each start the next and end at once, one that takes
   the mark of another run's steps while that run goes on, and one that a first `run` named and refused and that still runs at
   the second.
+- A turn, or a test, can no longer have a gate command that checks only what changed pass over the change
+  ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). With `origin/main`, `main` or a tag moved to the turn's own commit,
+  `git diff origin/main...` found nothing to check. A branch, tag or remote-tracking ref that holds part of the run's change that it
+  did not hold before the first agent turn now stops the run `needs-person (gate-command-changed)`, and the summary and `status` say
+  what it holds and how to go on. `git fetch` and your own commits stop nothing, unless they bring a file exactly as the run
+  changed it. **A turn that fetches a new commit and merges it or rebases onto it does stop the run**, since git cannot tell that
+  commit from the turn's own ([measured](./measurements/ref-writers.md)).
 - The next run no longer takes for yours a hook or a git setting that an earlier run's turn left
   ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `run` names it and refuses, before it makes anything, until you undo it
   or `pharn-loop git-settings accept` takes it as yours. After a run that was killed, or that stopped for such a change or for
@@ -282,8 +290,7 @@ All notable changes to pharn-loop are recorded here. The format follows
     its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
     [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
   - Not covered: what a turn of a run beside this one sets while this one is at its entry
-    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), a file of the commit that your own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), a ref a gate command compares with
-    ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)), and a file named in `.git/info/exclude`
+    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), a file of the commit that your own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), and a file named in `.git/info/exclude`
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
   `.gitattributes` it commits or one git ignores ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)):
