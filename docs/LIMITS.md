@@ -1319,6 +1319,9 @@
        repository's own configuration with no `.gitattributes` of the base that names it, run `git add --renormalize :/`,
        commit the result with the attribute in `.gitattributes`, and then set it up so: `git-crypt unlock` refuses a checkout
        where git shows a change, as it can for that file before. Or take the filter out of git's configuration for the run.
+       A git-crypt filter turned off with `clean = cat`, as some use such a repository without the key, is refused the
+       same way, though git encrypts nothing through it: the refusal's message says that git would, which is not so
+       there. What `cat` is depends on the `PATH`, where a turn can put another one. Take the filter out for the run.
        A filter that does not work in the run's worktree, `required` or not, stops the run only
        when a turn changes a file it covers or puts one under it, but for one that is `required` and has neither
        a `clean` nor a `process` (below, [CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
