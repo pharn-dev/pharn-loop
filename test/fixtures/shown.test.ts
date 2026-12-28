@@ -852,6 +852,7 @@ describe("the squash, which is made before the look and which the branch is move
     const run = await turned();
     const request = {
       branch: BRANCH,
+      worktree: run.worktree,
       base: run.base,
       tip: run.commit,
       ref: "refs/kept",

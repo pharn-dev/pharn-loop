@@ -78,7 +78,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
-   gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
+   gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed, on the
+   run's branch whatever branch HEAD names by then, and the run stops when that commit would show on another one too.
    The filters of git's configuration run at that commit, and what one leaves running is ended before the
    commit is made, or at the commit's limit of 30 minutes. What one writes in the worktree is taken back before the
    commit, unless git ignores it, it is in a submodule, or the turn changed the same file or put it under a filter. A
@@ -156,7 +157,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    person's repository shows of that commit: it hashes every copy stored there of an object of the two trees,
    looks for replace refs on them and for refs with the commit's id for a name, and reads the squash's parents and its change once as a person's git does,
    by the branch's name. A difference from what the commits record, which an agent turn can plant beside an
-   honest change, stops the run instead. Only then does the run's branch move to the squash. The look writes
+   honest change, stops the run instead. Only then does the run's branch move to the squash, and back when another name in
+   the repository moved with it: the run is then green and not squashed. The look writes
    nothing to the repository. `resume` and `clean` look the same way before they squash a run.
 
 ## Steps that run only when they are needed

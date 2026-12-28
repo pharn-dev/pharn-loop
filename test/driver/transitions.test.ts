@@ -690,7 +690,7 @@ describe("an agent turn the driver cannot commit", () => {
     repo.git("config", "filter.x.clean", "exec sleep 600");
     const git = createGit(repo.env);
     const ports = fixturePorts(repo, {
-      commit: (root, message, conversions, before) => git.commitAll(root, message, conversions, before, 500),
+      commit: (root, _branch, message, conversions, before) => git.commitAll(root, message, conversions, before, 500),
     });
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, ports);
