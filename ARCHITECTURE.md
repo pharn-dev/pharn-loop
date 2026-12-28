@@ -56,10 +56,11 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    unattended and who accepted the host go into the run's state, `status` and the summary, and
    nothing reads them again. Before `run` starts a git that could start a program, it compares the repository's hooks and
    git settings with what earlier runs kept of them, and refuses while one is not as before such a run, or nothing can say so,
-   until a person says that it is theirs (`pharn-loop git-settings accept`). `run` reads the configuration, `package.json` and what the setup command reaches from a
+   until a person says that it is theirs (`pharn-loop git-settings accept`). So it does while a ref still hides the change of an earlier run where that run left it. `run` reads the configuration, `package.json` and what the setup command reaches from a
    copy of the base's commit and trees that git wrote from their content, not as the repository's objects show them,
-   which a turn of an earlier run can have written, and refuses a base whose new worktree does not hold what that copy
-   says. The driver records the base commit, creates a git worktree and a branch for the run,
+   which a turn of an earlier run can have written. Before it makes anything it hashes every copy the repository stores of the
+   base's objects, as the look at the end does, and refuses a base that git there can read otherwise; and it refuses one whose new
+   worktree does not hold what that copy says. The driver records the base commit, creates a git worktree and a branch for the run,
    reads the checkout back, and records the settings of Git LFS and git-crypt, when the base's own
    `.gitattributes` name them or git's global or system configuration defines them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
    there with no other filter than those two, or that holds a file in plaintext under git-crypt, is refused with what to do, and nothing is left of the run. Up to here git ran the programs its
@@ -294,7 +295,7 @@ interface, and a test checks the import boundary.
   (`gateFiles`), every program git holds in a `node_modules/.bin`, with the file a link there leads to, and the
   files the setup command reaches, followed by the words that name them to any depth, with those git ignores held
   against a record taken before the first agent turn. The repository's
-  hooks and git settings, which no commit holds, are held against a record too, taken once,
+  hooks, git settings and replace refs, which no commit holds, are held against a record too, taken once,
   just before the first agent turn: a turn, a later setup command or a gate command that changes one
   stops the run, and nothing in the repository is turned off or written. A turn is compared before
   the driver commits it, since the commit runs the filters they name, and one that changed them is
@@ -302,7 +303,8 @@ interface, and a test checks the import boundary.
   hook that a build or fix turn writes where git ignores it, which the round's start removes; every
   other counts. The refs are recorded at the same moment, since a gate command that checks only what changed compares with one: a ref
   that then holds part of the run's change stops the run too, once the turn is committed, and one that `git fetch` moved to other
-  changes does not. When the
+  changes does not. Once the run has ended, the refs are compared once more: the next `run` asks about each that hides the change, and
+  the summary names each branch and tag that moved. When the
   setup command installs, the install scripts of every `package.json` are compared too, with the
   programs each links into `node_modules/.bin`: an install runs a workspace package's and a `file:`
   dependency's own. An
