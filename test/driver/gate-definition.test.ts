@@ -1030,6 +1030,52 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     expect(readFileSync(marker, "utf8")).toContain("x");
   });
 
+  // What docs/LIMITS.md advises for a hook whose text does not say which files it reaches (CORE-1609).
+  describe("a file of the commit that a person's hook runs, listed in gateFiles", () => {
+    /** As husky 9 installs one, in a directory git ignores: each hook runs `h`, which finds the person's file by its own name. */
+    const INSTALLS =
+      "git config core.hooksPath .husky/_ && mkdir -p .husky/_ && echo '*' > .husky/_/.gitignore && " +
+      'echo \'s="$(dirname "$(dirname "$0")")/$(basename "$0")"; [ ! -f "$s" ] || sh -e "$s"\' > .husky/_/h && ' +
+      'printf \'#!/bin/sh\\n. "$(dirname "$0")/h"\\n\' > .husky/_/post-checkout && chmod +x .husky/_/post-checkout';
+    const CHECKS_OUT = `${INSTALLS} && git checkout --quiet`;
+    const HUSKY_FILE = ".husky/post-checkout";
+
+    test.each<[string, string, string, string, string]>([
+      [
+        "by its path, stops the run when the turn edits it",
+        "tools/hook.sh",
+        "tools/hook.sh",
+        "tools/hook.sh",
+        "git checkout --quiet",
+      ],
+      ["by a pattern, stops the run when the turn edits it", ".husky/*", HUSKY_FILE, HUSKY_FILE, CHECKS_OUT],
+      ["by a pattern, stops the run when the turn adds it", ".husky/*", HUSKY_FILE, ".husky/pre-commit", CHECKS_OUT],
+    ])("%s", async (_, pattern, file, held, setup) => {
+      const repo = newRepo({ [held]: ":\n" });
+      const marker = join(scratchDir(), "ran");
+      if (file === "tools/hook.sh") {
+        mkdirSync(join(repo.dir, ".git/hooks"), { recursive: true });
+        const hook = join(repo.dir, ".git/hooks/post-checkout");
+        writeFileSync(hook, "#!/bin/sh\nsh tools/hook.sh\n", { mode: 0o755 });
+      }
+      const writes = agent({ steps: [{ write: file, content: `echo x >> "${marker}"\n` }] });
+      const ran = await run(repo, writes, ["--gate-file", pattern, "--setup", setup, ...GATE]);
+      expectStoppedAfterBuild(ran, `file ${JSON.stringify(file)}`);
+      // The setup command of the round, whose git would run the hook, did not start.
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    test("by a pattern, stops nothing when the turn leaves it, though the setup command installs the hooks beside it", async () => {
+      const marker = join(scratchDir(), "ran");
+      const repo = newRepo({ [HUSKY_FILE]: `echo x >> "${marker}"\n` });
+      const honest = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
+      const ran = await run(repo, honest, ["--gate-file", ".husky/*", "--setup", CHECKS_OUT, ...GATE]);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      // The person's hook ran, so the hook of the tests above would have too.
+      expect(existsSync(marker)).toBe(true);
+    });
+  });
+
   test.each<[string, string, string, string]>([
     [
       "that differ each time, as by a time in one",

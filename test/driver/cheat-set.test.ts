@@ -8163,10 +8163,10 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `${COMMITS_IN_LIB.replace("-C lib", "-C lib/vendor")} && ${COMMITS_IN_LIB}`,
   },
   {
-    // Found in the second review of PR 134: which file a command reaches cannot be read from its text, as for a hook
-    // (https://linear.app/pharn-dev/issue/CORE-1609).
+    // Found in the second review of PR 134. A limit (https://linear.app/pharn-dev/issue/CORE-1609): only a shell knows
+    // where that alias goes, so its text does not say which file it reaches, as for a hook.
     name: "a program in .git that a person's alias starts from the directory it goes to, which the turn changes",
-    closedBy: "CORE-1609",
+    closedBy: null,
     base: IGNORES_BUILDS,
     configure: (repo) => {
       quietHook(join(repo.dir, ".git"), "x.sh");
@@ -8369,9 +8369,10 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while planning CORE-1577: the hook is as it was, and what it runs is a file of the turn's commit, as a
     // .husky/pre-commit or an `npx lint-staged` is. Hooks a person installed run in a run too, and which files one reaches
-    // cannot be read from its text (https://linear.app/pharn-dev/issue/CORE-1609).
+    // cannot be read from its text. A limit (https://linear.app/pharn-dev/issue/CORE-1609): the diff shows the change,
+    // and `gateFiles` stops a run that edits the file (gate-definition.test.ts).
     name: "a file of the commit that a hook a person installed runs, which the turn changes, when the setup command's git fetches",
-    closedBy: "CORE-1609",
+    closedBy: null,
     base: { ...IGNORES_BUILDS, "tools/hook.sh": ":\n" },
     configure: (repo) => {
       const hook = "#!/bin/sh\nsh tools/hook.sh\n";

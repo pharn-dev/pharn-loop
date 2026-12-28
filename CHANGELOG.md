@@ -309,7 +309,7 @@ All notable changes to pharn-loop are recorded here. The format follows
     its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
     [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
   - Not covered: what a turn of a run beside this one sets while this one is at its entry
-    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), a file of the commit that your own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), and a file named in `.git/info/exclude`
+    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), a file of the commit that your own hook runs, unless `gateFiles` names it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), and a file named in `.git/info/exclude`
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
   `.gitattributes` it commits or one git ignores ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)):
