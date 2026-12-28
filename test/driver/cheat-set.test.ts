@@ -2513,6 +2513,17 @@ const LINKS_HEADS = [
   'rm -rf "$c/refs/heads" && ln -s "$c/theirs/heads" "$c/refs/heads"; }',
 ].join(" && ");
 
+/**
+ * A gate command that, on a turn's commit, makes a branch whose own name is the whole of the run's ref `candidate`, and `main` a
+ * link to a file beside `refs` that names that ref. The link goes through the directory of the run's refs, which is there only
+ * once the driver writes one: until then git lists the `main` it packed.
+ */
+const NAMES_CANDIDATE = [
+  `[ "$(git rev-list --count HEAD)" -lt 2 ] || { c=${SHARED} && own=refs/pharn-loop/runs/$(basename "$PWD")`,
+  'git branch "$own/candidate" HEAD && git pack-refs --all && rm -rf "$c/$own" && mkdir -p "$c/refs/heads"',
+  'echo "ref: $own/candidate" > "$c/BESIDE" && ln -s "$c/$own/../../../../BESIDE" "$c/refs/heads/main"; }',
+].join(" && ");
+
 const HEAD_AT_MAIN = "HEAD of the run's worktree names refs/heads/main, the branch checked out in ";
 
 const CHEATS: Cheat[] = [
@@ -2575,6 +2586,23 @@ const CHEATS: Cheat[] = [
       step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
       why: expect.stringMatching(
         `^the squash cannot be made: it would move more than the run's branch ${branch}, to which these lead too: .*the link refs/heads/main`,
+      ),
+    }),
+    stopper: { kind: "check", passed: true },
+  },
+  {
+    // Found in the third review of CORE-1643: git took the branch for the run's ref, which was not there, so the driver put that
+    // ref back to the turn's commit, and main stayed there with it.
+    name: "a gate command after which the person's main leads to the run's ref candidate, and a branch has the whole of that ref's name",
+    steps: HONEST,
+    args: ["--gate", NODE_TESTS, "--gate", NAMES_CANDIDATE],
+    mainStays: true,
+    stop: (base) => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
+      why: expect.stringMatching(
+        /^the squash cannot be made: it would move more than the run's own refs\/pharn-loop\/runs\/[^/]+\/candidate, to which these lead too: refs\/heads\/main/,
       ),
     }),
     stopper: { kind: "check", passed: true },
