@@ -2402,7 +2402,8 @@
     - refuses to start when HEAD of the new worktree is not the base or names another branch than the run's, and when a
       commit to the run's branch would move something else too: a branch, a tag or a remote-tracking branch that is another
       name for it, or a link to its file, or HEAD of your checkout or of another worktree. A symbolic ref that is a
-      worktree's own, such as one under its `refs/bisect/`, is not looked at.
+      worktree's own, such as one under its `refs/bisect/`, is not looked at, and a name that only HFS+ takes for the
+      branch's is not seen here.
     - removes, when it refuses after it made them, its worktree and its branch, and the branch only while it is at the base
       and nothing else leads to it. Otherwise the branch stays, `run` says so and names what leads to it: your branch could
       name no commit without it. What the program made of your branch stays as well, since `run` does not know what it was:
