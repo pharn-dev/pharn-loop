@@ -1202,10 +1202,20 @@ interface NamedOtherwise {
 
 const NO_NAMES: ReadonlySet<string> = new Set();
 
-/** True when `a` and `b`, two paths in the work tree at `cwd`, find one entry there. */
-function isOneFile(cwd: string, a: string, b: string): boolean {
-  const [one, other] = [a, b].map((path) => lstatIfPresent(within(cwd, pathBytes(path))));
-  return one !== undefined && one.ino === other?.ino && one.dev === other.dev;
+/** True when the work tree at `cwd` finds by `path` the entry that it lists as `listed`: no hard link to that file. */
+function isOneFile(cwd: string, path: string, listed: string): boolean {
+  const [one, other] = [path, listed].map((name) => lstatIfPresent(within(cwd, pathBytes(name))));
+  if (one === undefined || one.ino !== other?.ino || one.dev !== other.dev) return false;
+  return one.nlink === 1 || !isListed(cwd, path);
+}
+
+/** True when the work tree at `cwd` lists `path` by the very names it has. */
+function isListed(cwd: string, path: string): boolean {
+  const names = path.split("/");
+  return names.every((name, at) => {
+    const dir = within(cwd, pathBytes(names.slice(0, at).join("/")));
+    return readdirSync(dir, { encoding: "buffer" }).some((entry) => pathText(entry) === name);
+  });
 }
 
 /** One git that stages: its arguments, its standard input, and what reads the file its standard output goes to. */
@@ -2458,8 +2468,8 @@ export function createGit(
    * system finds the file by both (CORE-1601). `named` is what namedOtherwise gives, `held` the names that the commit the
    * turn's is made on holds, and those of the commit the turn started from.
    *
-   * Not one whose name on disk the turn did not give it. One that was there just before the turn is of a setup command or a
-   * person (`known`). One that `held` holds, or a directory of it, is what the last checkout wrote: `git mv` or the turn's
+   * Not one whose name on disk the turn did not give it. One that was there just before the turn, a file's or a directory's
+   * above it, is of a setup command or a person (`known`), and stays as the index has it. One that `held` holds, or a directory of it, is what the last checkout wrote: `git mv` or the turn's
    * own index renamed the file since, or the commit holds a pair such as `Lib/a.js` and `lib/b.js`, of which a checkout makes
    * one directory, by one of the two names.
    *
@@ -2472,24 +2482,35 @@ export function createGit(
     held: ReadonlySet<string>,
     known: ReadonlySet<string>,
   ): Buffer[] => {
+    if (files.length === 0) return [];
     const dirs = new Map<string, string>();
-    const isRenamed = ({ path, to }: { path: string; to: string }): boolean => {
-      if (known.has(to)) return false;
+    // By the directory in any letter case: the turn can have renamed that one.
+    const place = (names: readonly string[]): string => `${foldedPath(names.slice(0, -1).join("/"))}/${names.at(-1)}`;
+    const wereThere = new Set<string>();
+    for (const path of known) {
+      const names = path.split("/");
+      for (let end = names.length; end > 0; end--) wereThere.add(place(names.slice(0, end)));
+    }
+    const renamed = files.flatMap((file) => {
+      const [was, is] = [file.path.split("/"), file.to.split("/")];
+      const now = [...was];
       const places: [string, string][] = [];
-      for (let end = path.indexOf("/"), at = to.indexOf("/"); ; ) {
-        const [was, is] = [path.slice(0, end === -1 ? undefined : end), to.slice(0, at === -1 ? undefined : at)];
-        if (was.slice(was.lastIndexOf("/") + 1) !== is.slice(is.lastIndexOf("/") + 1)) {
-          if (held.has(is) || submodules.some((submodule) => submodule.startsWith(`${was}/`))) return false;
+      for (const [at, name] of is.entries()) {
+        const upTo = (names: readonly string[]): string => names.slice(0, at + 1).join("/");
+        if (name !== was[at]) {
+          if (held.has(upTo(is))) return [];
+          if (!wereThere.has(place(is.slice(0, at + 1)))) {
+            now[at] = name;
+            if (held.has(upTo(now)) || submodules.some((submodule) => submodule.startsWith(`${upTo(was)}/`))) return [];
+          }
         }
-        if (end === -1 || at === -1) break;
-        if (was !== is) places.push([was, is]);
-        end = path.indexOf("/", end + 1);
-        at = to.indexOf("/", at + 1);
+        if (at < is.length - 1 && upTo(was) !== upTo(now)) places.push([upTo(was), upTo(now)]);
       }
-      for (const [was, is] of places) dirs.set(was, is);
-      return true;
-    };
-    const renamed = files.filter(isRenamed);
+      const to = now.join("/");
+      if (to === file.path) return [];
+      for (const [from, dir] of places) dirs.set(from, dir);
+      return [{ ...file, to }];
+    });
     if (dirs.size > 0) {
       for (const file of others) {
         let end = file.path.lastIndexOf("/");
