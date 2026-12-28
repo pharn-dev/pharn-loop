@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-two, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -522,9 +522,12 @@
   tests that load it are red. A submodule inside one the turn moves is not checked out by the round, whatever
   `submodule.recurse` the turn set there, so the tests run without it. Nor does that checkout read `lfs.fetchexclude`,
   `lfs.fetchinclude`, `lfs.skipdownloaderrors`, `attr.tree` or `core.ignoreCase` in the submodule's own configuration, so
-  code that works only on the pointer of a file in Git LFS there is red ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)). An attribute
+  code that works only on the pointer that one of these leaves there is red ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)). So is
+  code that works only on the pointer that a `.lfsconfig` leaves which is a link to a file no commit holds, or includes one, there or
+  in the project. An attribute
   that the turn sets in the submodule's own git directory to take that file out of Git LFS stops the run
-  `terminal (git-error)`, naming the file, also when it is gone, or says otherwise, once the checkout is done. On macOS so does
+  `terminal (git-error)`, naming the file, also when it is gone, or says otherwise, once the checkout is done, or is there
+  only while the checkout runs. On macOS so does
   one in a `.gitattributes` it commits there under a directory whose name differs from the file's in letter case only. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
   set, or in a checked-out submodule through a hook the turn names in your global configuration, makes the
@@ -753,6 +756,15 @@
     `lfs.skipdownloaderrors` and the turn deletes the file's object.** A round downloads nothing, so it leaves the
     pointer, and a clone downloads the content from your server. The diff shows the setting, but of a submodule it
     shows only that it moved ([CORE-1657](https://linear.app/pharn-dev/issue/CORE-1657)).
+  - **Code that works only on the pointer of a file in Git LFS, when the turn stores the pointer's text in place of the
+    file's content.** git-lfs compares the size of an object with the pointer and not its hash, so this works for a
+    content of 128 bytes, the length of its pointer. The change shows only the code, and a clone gets the content from your server
+    ([CORE-1657](https://linear.app/pharn-dev/issue/CORE-1657)).
+  - **Code that works only on the pointer of a file in Git LFS, when the turn's `.gitattributes` take the file out of Git
+    LFS by letter case**, on macOS: `src/SUB.TXT -filter` in the project or in a submodule, or, in the project,
+    `D/.gitattributes` for a data file in `d/`. A clone on macOS gets the pointer too, one on Linux the content. The
+    diff shows it, but of a submodule it shows only that it moved
+    ([CORE-1662](https://linear.app/pharn-dev/issue/CORE-1662)). Run the gate on Linux when the code must run there.
   - **A file the setup command reaches through a link to its directory.** The run looks a name up by its path and
     follows no link on the way. When the base holds `scripts` as a link to `tools`, `sh scripts/prepare.sh` runs
     `tools/prepare.sh`, and a turn that edits that file stops nothing. Nor does the base need a link: when a setup
@@ -1196,7 +1208,8 @@
        before, in a temporary directory that goes once the call ends. That file holds an empty `lfs.url`,
        and `lfs.storage`, `lfs.fetchinclude`, `lfs.fetchexclude`, `lfs.skipdownloaderrors` and
        `core.sharedRepository` as git's configuration sets them then, the `fetch` ones and
-       `skipdownloaderrors` also as the commit's own `.lfsconfig` does. A clone reads that file too, so what the
+       `skipdownloaderrors` also as the commit's own `.lfsconfig` does. Where none of these sets one of the three, that file says that
+       no pointer is left, so a `.lfsconfig` that is a link counts for nothing, and neither does a file that one includes. A clone reads the commit's `.lfsconfig` too, so what the
        `fetch` ones leave as a pointer there is one in the gate as well, also when the turn wrote them. The diff shows
        it, but of a submodule it shows only that it moved. `lfs.skipdownloaderrors` in that file is another matter: a
        round downloads nothing, so it leaves the pointer of each object that the repository lacks, also of one that the
@@ -1337,7 +1350,10 @@
     1. **after the round's checkout, one the run moved or added**: a file that differs, or whose pointer is there because
        an attribute no commit holds takes it out of Git LFS, stops the run
        `terminal (git-error)`, naming it by its path from the root. The driver asks git for these attributes before that
-       checkout, since what it writes can change the answer. A pointer in a directory for which the file system finds a
+       checkout, since what it writes can change the answer. When `info` or `info/attributes` there is a symbolic link, each
+       pointer that is left of a file in Git LFS stops the run: what the link leads to can change while git writes the files.
+       The driver has to ask at all since that checkout reads the submodule's own git directory
+       ([CORE-1663](https://linear.app/pharn-dev/issue/CORE-1663)). A pointer in a directory for which the file system finds a
        `.gitattributes` that the commit holds under another name, such as `D/.gitattributes` for `d` on macOS, stops the run
        too: a clone on Linux may get the content. Rename one of the two. So does an honest setup command that sets such an
        attribute in the submodule's `info/attributes`: commit it in the submodule's `.gitattributes`. No filter runs at that

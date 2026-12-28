@@ -8,14 +8,16 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import { gitSettings, settingChanges } from "../../src/gate/git-settings.js";
 import { createGit } from "../../src/git.js";
@@ -297,6 +299,23 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     },
   );
 
+  test("a file of a submodule the run moved that is no pointer stops no round, whatever takes it out of Git LFS (CORE-1602)", async () => {
+    const { run, inLib } = await movedLib();
+    run.write("lib/raw.txt", "never in Git LFS\n");
+    inLib("add", "raw.txt");
+    run.write("lib/.gitattributes", "*.bin filter=lfs -text\n*.txt filter=lfs -text\n");
+    // The index alone: `git add` would put raw.txt in Git LFS.
+    const id = inLib("hash-object", "-w", ".gitattributes").trim();
+    inLib("update-index", "--cacheinfo", `100644,${id},.gitattributes`);
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "raw");
+    const info = join(inLib("rev-parse", "--absolute-git-dir").trim(), "info");
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, "attributes"), "raw.txt -filter\n");
+    await run.commit();
+    expect(run.round()).toBeNull();
+    expect(run.read("lib/raw.txt")).toBe("never in Git LFS\n");
+  });
+
   // git-lfs takes more for a pointer than the v1 spec writes, and writes the content for it in a clone.
   test.each<[string, (pointer: string) => string]>([
     ["no line feed at its end", (pointer) => pointer.trimEnd()],
@@ -382,6 +401,56 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(existsSync(old)).toBe(false);
   });
 
+  // git reads that file when it writes the first file that is no link, so a link that the
+  // checkout writes before can lead to it: before the checkout it leads nowhere, and git says nothing of it.
+  test.each([
+    ["is a file of the project", false],
+    ["git-lfs removes", true],
+  ])(
+    "an attribute behind a link that the checkout writes stops the round, where its file %s (CORE-1602)",
+    async (_, removed) => {
+      const { run, inLib } = await movedLib();
+      const dir = inLib("rev-parse", "--absolute-git-dir").trim();
+      const file = removed ? join(dir, "lfs/tmp/old") : join(run.root, "notes.md");
+      symlinkSync(removed ? file : "../notes.md", join(run.root, "lib/.attrs"));
+      run.write("lib/other.bin", "other\n");
+      inLib("add", ".attrs", "other.bin");
+      inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "link");
+      await run.commit();
+      run.write("notes.md", "data.bin -filter\n");
+      await run.commit();
+      for (const at of [dirname(file), join(dir, "info")]) mkdirSync(at, { recursive: true });
+      // Only now: each git-lfs of the commits before removes it as well.
+      writeFileSync(file, "data.bin -filter\n");
+      utimesSync(file, 1577836800, 1577836800);
+      symlinkSync(join(run.root, "lib/.attrs"), join(dir, "info/attributes"));
+      expect(() => run.round()).toThrow('git wrote "lib/data.bin" otherwise than the commit holds it');
+      expect(existsSync(file)).toBe(!removed);
+    },
+  );
+
+  // git-lfs reads the .lfsconfig of the work tree itself, and follows a link and an include there.
+  test.each<[string, (path: string, settings: string) => void]>([
+    ["is a link to", (path, settings) => symlinkSync(settings, path)],
+    ["includes", (path, settings) => writeFileSync(path, `[include]\n\tpath = ${settings}\n`)],
+  ])("a .lfsconfig that %s a file no commit holds leaves no pointer in a round (CORE-1602)", async (_, plant) => {
+    const { run, inLib, repo } = await movedLib();
+    const settings = join(repo.dir, ".git/no-commit-holds-this");
+    writeFileSync(settings, "[lfs]\n\tfetchexclude = *\n");
+    plant(join(run.root, "lib/.lfsconfig"), settings);
+    inLib("add", ".lfsconfig");
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "settings");
+    await run.commit();
+    expect(run.round()).toBeNull();
+    expect(run.read("lib/data.bin")).toBe(CONTENT);
+
+    const own = startRun(lfsRepo());
+    plant(join(own.root, ".lfsconfig"), settings);
+    await own.commit();
+    expect(own.round()).toBeNull();
+    expect(own.read("data.bin")).toBe(CONTENT);
+  });
+
   // The commit alone says it, but only where `d` is `D`: git finds no `d/.gitattributes` in the index, and takes the one on
   // disk. A clone on a file system that tells them apart gets the content.
   test("a .gitattributes of a directory whose name differs in letter case leaves no pointer in a round (CORE-1602)", async () => {
@@ -404,6 +473,38 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
       expect(run.read("lib/d/data.bin")).toBe(CONTENT);
     }
   });
+
+  // docs/LIMITS.md says to put the worktree on such a volume. The driver's own temporary directory stays on another one,
+  // where git takes `*.PNG` for `a.png` too.
+  test.runIf(process.platform === "darwin")(
+    "a worktree on a case-sensitive volume is read back by its own letter case, not by the temporary directory's (CORE-1602)",
+    async ({ skip }) => {
+      const top = mkdtempSync(join(tmpdir(), "pharn-loop-volume-"));
+      const at = join(top, "volume");
+      const hdiutil = (...args: string[]) => spawnSync("hdiutil", args, { encoding: "utf8" });
+      onTestFinished(() => {
+        hdiutil("detach", "-quiet", "-force", at);
+        rmSync(top, { recursive: true, force: true });
+      });
+      mkdirSync(at);
+      const image = join(top, "volume.dmg");
+      const created = hdiutil("create", "-quiet", "-size", "64m", "-fs", "Case-sensitive APFS", image);
+      const attached = hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, image);
+      if (created.status !== 0 || attached.status !== 0) skip("no case-sensitive volume can be made here");
+      // Where the fixture's repositories and the run's worktree go, and not what the driver makes itself.
+      vi.stubEnv("TMPDIR", at);
+      const { run, inLib } = await movedLib().finally(() => vi.unstubAllEnvs());
+      const pointer = inLib("cat-file", "blob", "HEAD:data.bin");
+      run.write("lib/.gitattributes", "*.bin filter=lfs -text\n*.PNG filter=lfs -text\n");
+      run.write("lib/a.png", pointer);
+      inLib("add", "--all");
+      inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "png");
+      await run.commit();
+      expect(run.round()).toBeNull();
+      expect(run.read("lib/a.png")).toBe(pointer);
+      expect(run.read("lib/data.bin")).toBe(CONTENT);
+    },
+  );
 
   // The honest run this stops, and the way out docs/LIMITS.md gives.
   test("a submodule the run moved, whose objects a setup command left out by its own lfs.fetchexclude, stops the round until its .lfsconfig says so (CORE-1602)", async () => {

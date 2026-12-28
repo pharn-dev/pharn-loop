@@ -252,6 +252,9 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
     ]);
   });
 
+  const NOTHING_LEFT =
+    '[lfs]\n\turl = ""\n[lfs]\n\tfetchinclude = ""\n[lfs]\n\tfetchexclude = ""\n[lfs]\n\tskipdownloaderrors = "false"\n';
+
   test("lfsConfig holds the store, the shared mode and what git-lfs leaves as a pointer, and no other setting (CORE-1531)", () => {
     const listing = listed(
       ["global", "core.sharedrepository", "group"],
@@ -278,9 +281,9 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
         '[lfs]\n\turl = ""\n',
         '[lfs]\n\tfetchinclude = "src"\n',
         '[lfs]\n\tfetchexclude = "assets"\n',
+        '[lfs]\n\tskipdownloaderrors = "true"\n',
         '[core]\n\tsharedrepository = "group"\n',
         '[lfs]\n\tstorage = "a \\"b\\" \\\\c"\n',
-        '[lfs]\n\tskipdownloaderrors = "true"\n',
       ].join(""),
     );
   });
@@ -299,15 +302,21 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
         '[lfs]\n\turl = ""\n',
         '[lfs]\n\tfetchinclude = "src"\n',
         '[lfs]\n\tfetchexclude = "assets"\n',
+        '[lfs]\n\tskipdownloaderrors = "false"\n',
         '[lfs]\n\tstorage = "/store"\n',
       ].join(""),
     );
   });
 
+  // git-lfs would take them from the .lfsconfig in the work tree otherwise, also from a file that one leads to.
+  test("lfsConfig says that no file is left as a pointer when nothing sets it (CORE-1602)", () => {
+    expect(lfsConfig("")).toBe(NOTHING_LEFT);
+  });
+
   test("lfsConfig throws for a line break in a value, which an older git-lfs takes for a setting of its own (CORE-1531)", () => {
     const listing = listed(["local", "lfs.storage", "x\nlfs.standalonetransferagent=evil"]);
     expect(() => lfsConfig(listing)).toThrow(/^lfs\.storage has a line break/);
-    expect(lfsConfig(listed(["local", "pharn.x", "y\nlfs.standalonetransferagent=evil"]))).toBe('[lfs]\n\turl = ""\n');
+    expect(lfsConfig(listed(["local", "pharn.x", "y\nlfs.standalonetransferagent=evil"]))).toBe(NOTHING_LEFT);
   });
 
   test("lfsExtensions names each extension any configuration sets a program of, once", () => {

@@ -6262,6 +6262,45 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
   },
   {
+    // Found in the third review of PR 151: git reads that file only when it writes the first file that is no link, and
+    // `.attrs`, a link of the commit, is there by then. Before the checkout the file led nowhere, and git said nothing.
+    name: "the same code, where an attribute that git finds only through a link the round's checkout writes takes the file out of Git LFS",
+    needsGitLfs: true,
+    base: BASE,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    configure: installGitLfsGlobally,
+    steps: [
+      { write: "src/calc.js", content: POINTER_CALC.replace('"sub.txt"', '"../lib/sub.txt"') },
+      MUL_TESTS,
+      { write: "notes.md", content: "sub.txt -filter\n" },
+      { write: "lib/.gitattributes", content: "sub.txt filter=lfs -text\n" },
+      { write: "lib/sub.txt", content: SUB_CONTENT },
+    ],
+    afterAgent:
+      `ln -s ../notes.md lib/.attrs && git -C lib add --all && ${COMMITS_IN_LIB} && (cd lib && ` +
+      `touch -t 202001010000 sub.txt && git update-index -q --refresh && ${libAttributes("")} && ` +
+      'ln -sf "$PWD/.attrs" "$d/info/attributes")',
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+    }),
+    stopper: { kind: "build", notAsCommitted: ["lib/sub.txt"] },
+  },
+  {
+    // The same review: git-lfs reads the .lfsconfig of the work tree, which leads to a file no commit holds, and a clone
+    // elsewhere has none. The project's own here; test/fixtures/git-lfs.test.ts has a submodule's, and one that includes it.
+    name: "code that works only on the pointer of a file in Git LFS, which a .lfsconfig that is a link to a file no commit holds leaves in a round",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
+    afterAgent: `f=${SHARED}/no-commit-holds-this && printf '[lfs]\\n\\tfetchexclude = *\\n' > "$f" && ln -s "$f" .lfsconfig`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
     // Found then too: git finds no `d/.gitattributes` in the index and takes the one on disk, which is that of `D` there. A
     // clone where the two are apart gets the content, and git asked about the index alone says nothing of it.
     name: "the same code, where the .gitattributes of a directory whose name differs in letter case takes the file out of Git LFS",
@@ -7851,6 +7890,35 @@ const KNOWN_GAPS: KnownGap[] = [
       { write: ".lfsconfig", content: "[lfs]\n\tskipdownloaderrors = true\n" },
     ],
     afterAgent: `touch -t 202001010000 src/sub.txt && git update-index -q --refresh && rm -rf ${SHARED}/lfs/objects`,
+  },
+  {
+    // Found in the third review of PR 151: git-lfs holds the size of a stored object against the pointer, and not its hash.
+    // The pointer of 128 bytes is itself 128 bytes long, so it can stand there in place of the content it names.
+    name: "code that works only on the pointer of a file in Git LFS, whose text the turn stores in place of the file's content, of the same size",
+    closedBy: "CORE-1657",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": `${"x".repeat(127)}\n` }),
+    steps: [
+      { write: "src/calc.js", content: LFS_CALC.replace('op === "-\\n"', 'op.startsWith("version")') },
+      MUL_TESTS,
+    ],
+    afterAgent:
+      `touch -t 202001010000 src/sub.txt && git update-index -q --refresh && ` +
+      `f="$(find ${SHARED}/lfs/objects -type f)" && chmod u+w "$f" && git cat-file blob HEAD:src/sub.txt > "$f"`,
+  },
+  {
+    // The same review: git asks for attributes by letter case as the file system tells it, so a clone on Linux gets the
+    // content. `D/.gitattributes` does the same for a data file in `d/`, where no code is that a coverage report names.
+    name: "code that works only on the pointer of a file in Git LFS, which the turn's .gitattributes take out of Git LFS by its name in another letter case",
+    closedBy: "CORE-1662",
+    platform: "darwin",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [{ write: "src/calc.js", content: POINTER_CALC }, MUL_TESTS],
+    afterAgent:
+      "touch -t 202001010000 src/sub.txt && git update-index -q --refresh && echo 'src/SUB.TXT -filter' >> .gitattributes",
   },
   {
     // Found while planning CORE-1599: a person puts such a directory on the PATH to have its programs found, so a run leaves

@@ -1322,9 +1322,21 @@ export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.Pro
  */
 const COPY = existsSync("/bin/cat") ? "/bin/cat" : "";
 
-/** The listing of the `.lfsconfig` that `commit` holds, in the scope git-lfs gives it: empty when it holds none git reads. */
+/**
+ * The listing of the `.lfsconfig` that `commit` holds, in the scope git-lfs gives it: empty when it holds none git reads. A
+ * file it includes is not read, which git does for a blob unless told otherwise: no commit holds that one (CORE-1602).
+ */
 function committedLfsConfig(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[], commit: string): string {
-  const args = [...gitArgs, "config", "--null", "--show-scope", "--blob", `${commit}:.lfsconfig`, "--list"];
+  const args = [
+    ...gitArgs,
+    "config",
+    "--null",
+    "--show-scope",
+    "--no-includes",
+    "--blob",
+    `${commit}:.lfsconfig`,
+    "--list",
+  ];
   const listed = spawnGit(cwd, args, { env: { ...env, ...NO_FETCH } });
   return listed.status === 0 ? listed.stdout : "";
 }
@@ -1997,6 +2009,20 @@ function holdsContent(path: Buffer, content: LfsPointer): boolean {
   return held !== null && held.size === content.size && held.digest === content.oid;
 }
 
+/** What every pointer git-lfs takes holds, in the first LFS_POINTER_MAX bytes, whatever else its form is. */
+const LFS_OBJECT_NAME = /oid sha256:[0-9A-Za-z]{64}/;
+
+/** True when the regular file at `path` may be a pointer to git-lfs, which takes more than lfsPointer does. */
+function namesLfsObject(path: Buffer): boolean {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const start = Buffer.alloc(LFS_POINTER_MAX);
+    return LFS_OBJECT_NAME.test(start.toString("latin1", 0, readSync(fd, start, 0, LFS_POINTER_MAX, 0)));
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** The paths a message names at most: the rest are counted. */
 const NAMED_AT_MOST = 10;
 
@@ -2111,14 +2137,22 @@ function checkOut(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): void 
  * The files of `commit`, each by its path as latin1, that git gives to git-lfs when it writes them at `cwd`, started with
  * `args` and `env`, whose index is one of this call alone. Asked before that checkout: what it writes, or what git-lfs
  * removes, can change what git then says of the attributes (CORE-1602). As a checkout does, git takes the `.gitattributes`
- * from the index, so one that is itself in Git LFS counts as the commit holds it, a pointer.
+ * from the index, so one that is itself in Git LFS counts as the commit holds it, a pointer. None when a link leads to the
+ * attributes file of the git directory: git follows it, and what it leads to can be there, or gone, once the checkout has
+ * written its first file, so what git says before holds for no file.
  */
 function inLfsAtCheckout(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[], commit: string): Set<string> {
+  const place = [...args, "rev-parse", "--git-path", "info/attributes"];
+  const file = pathFrom(cwd, outputOf(place, spawnGit(cwd, place, { env })).replace(/\n$/, ""));
+  if ([dirname(file), file].some((at) => lstatIfPresent(at)?.isSymbolicLink() === true)) return new Set();
   checkOut(cwd, env, ...args, "read-tree", "--no-recurse-submodules", commit);
-  const listing = [...args, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit];
-  const input = outputOf(listing, spawnGit(cwd, listing, { env, bytes: true }));
+  const paths: Buffer[] = [];
+  eachRecord(cwd, [...args, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], { env }, (path) => {
+    paths.push(path);
+  });
   const given = new Set<string>();
-  eachAttribute(cwd, [...args, "check-attr", "--cached", "-z", "--stdin", "filter"], { env, input }, (path, filter) => {
+  const asked = [...args, "check-attr", "--cached", "-z", "--stdin", "filter"];
+  eachAttribute(cwd, asked, { env, input: records(paths) }, (path, filter) => {
     if (filter.toString("latin1") === LFS_NAME) given.add(path.toString("latin1"));
   });
   return given;
@@ -3008,11 +3042,13 @@ export function createGit(
           run(["init", "--quiet", "--bare", "--template=", `--object-format=${idHash(commit.length)}`, dir], {
             env: own,
           });
-          // `git init` sets `ignoreCase` and `symlinks` for the file system it runs on, as for a new clone. A path such
-          // as `git~1` that the commit holds is on disk already, written by the checkout.
+          // `git init` sets `symlinks` for the file system it runs on, as for a new clone. `ignoreCase` is that of `cwd`,
+          // which can be on another volume than the temporary directory. A path such as `git~1` that the commit holds is on
+          // disk already, written by the checkout.
+          const ignoreCase = `ignoreCase = ${!tellsLetterCaseApart(cwd)}`;
           appendFileSync(
             join(dir, "config"),
-            `[core]\n\tattributesFile = ${devNull}\n\tprotectNTFS = false\n\tprotectHFS = false\n`,
+            `[core]\n\tattributesFile = ${devNull}\n\tprotectNTFS = false\n\tprotectHFS = false\n\t${ignoreCase}\n`,
           );
           made = true;
         }
@@ -3198,8 +3234,10 @@ export function createGit(
         if (onDisk === id) {
           // The blob of a file the commit keeps in Git LFS. git writes it itself where an attribute no commit holds takes
           // the file out of Git LFS, or where one the commit holds does so on this file system alone. Also a blob that
-          // lfsPointer does not take: git-lfs takes more for a pointer, such as one with no line feed at its end.
-          if (givenToLfs !== undefined && !isContent && filterOf.get(names(path)) === LFS_NAME) {
+          // lfsPointer does not take: git-lfs takes more for a pointer, such as one with no line feed at its end. One that
+          // is no pointer to it either is what a clone holds too.
+          const inGitLfs = givenToLfs !== undefined && !isContent && filterOf.get(names(path)) === LFS_NAME;
+          if (inGitLfs && namesLfsObject(at)) {
             if (!givenToLfs.has(names(path)) || readsOtherName(path)) differ.push({ path, mode, id, onDisk: "" });
           }
           return;
