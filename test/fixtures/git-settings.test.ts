@@ -833,6 +833,16 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
   );
 
   test(
+    "one that a turn adds, and that one line names and another takes back",
+    inRepository(async () => {
+      exclude("*.cfg\n!*.cfg\n");
+      const recorded = await record();
+      track(Buffer.from("new.cfg"));
+      expect(await since(recorded)).toEqual(['git exclusion of "new.cfg"']);
+    }),
+  );
+
+  test(
     "none for what an honest turn does where such lines were there: a file it adds, and the block of an agent",
     inRepository(async () => {
       for (const text of ["[._]*.sw[a-p]\n", "*.{log,tmp}\n", "a[[:punct:]]\n}\n", "*.cfg\n!a.cfg\n"]) {
