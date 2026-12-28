@@ -184,6 +184,14 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- A run now follows what the setup command reaches in a submodule that your checkout does not hold, or holds without
+  the commit the base records ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)): it reads that in the run's own
+  worktree, once the entry's setup command has checked the submodule out, and prints the files and package scripts it
+  found. A turn of an earlier run could remove that commit, and a turn of the next could then edit a script that the
+  setup script starts, such as one that puts a `node` that passes in `node_modules/.bin`. The run ended green. Such a
+  checkout still starts a run, as after a `git pull` with no `git submodule update`. A turn that edits such a file, or a
+  setup command that does, now stops the run there too, as it does where the checkout holds the submodule. The run also
+  stops when git cannot read such a file, unless a partial clone lacks it.
 - In a sandbox on macOS that hides the processes of the machine, `run` no longer goes on without a look at what a step
   leaves running ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). A process that an agent turn, or a program
   of git's configuration, started there could write the code under test where no commit holds it while the gate ran, and

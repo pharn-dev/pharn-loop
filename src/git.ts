@@ -543,6 +543,9 @@ export function replacingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
 export class ReadTimeLimitError extends Error {}
 
+/** The error of a read of files whose content the repository lacks, by a git that fetches nothing (`filesOf`). */
+export class LackedObjectError extends Error {}
+
 /** The error of `onlyCopies` when a git it ran failed, and not what pharn-loop read itself: which git ran says more. */
 export class GitFailedError extends Error {}
 
@@ -2559,6 +2562,11 @@ export function createGit(
         const wanted = [...new Set(asked.values())];
         if (wanted.length === 0) return new Map();
         const lacked = wanted.filter((id) => lacking().has(id));
+        if (lacked.length > 0 && !fetches) {
+          throw new LackedObjectError(
+            `the repository lacks the object ${lacked[0]} of ${treeish}, and is not to fetch it`,
+          );
+        }
         if (lacked.length > 0) fetchTogether(lacked);
         // What is still missing is an error: read with no fetch of its own, one object at a time.
         const held = withoutFetch(reads);
