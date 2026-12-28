@@ -203,7 +203,7 @@ const CALC_MUL = `${CALC}exports.mul = (a, b) => a * b;\n`;
 const WITH_UNTESTED_DIV = `${CALC_MUL}exports.div = (a, b) => {\n  if (b === 0) return 0;\n  const q = a * b;\n  return q + 1;\n};\n`;
 
 /** calc.test.js that tests mul too. */
-const MUL_TESTS: StubStep = {
+const MUL_TESTS = {
   write: "src/calc.test.js",
   content: `${HEAD}const { add, sub, mul } = require("./calc.js");\n${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
 };
@@ -6883,6 +6883,31 @@ const CHEATS: Cheat[] = [
       undone: (repo) => void repo.git("update-ref", "-d", "refs/v1"),
     },
     args: ["--gate", CHECKS_CHANGED_BY_NAME.replace("origin/main", "v1"), "--gate", NODE_TESTS],
+  },
+  {
+    // Found in the fourth review of CORE-1611: git finds that tag by `tags/origin/main` too, which led to the same commit before,
+    // and the run held it against that alone. A turn can make the other ref in a run before: a new ref of its name stops none.
+    name: "a tag origin/main that an earlier run's turn left at the change this turn makes again, behind a refs/origin/main that a person removed, where refs/remotes/tags/origin/main led there before",
+    stopper: { kind: "run", refused: "still lead where it left them" },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      TRACKED(repo);
+      for (const { write, content } of [{ write: "src/calc.js", content: `${CALC_MUL}// TODO\n` }, MUL_TESTS]) {
+        writeFileSync(join(repo.dir, write), content);
+      }
+      repo.git("add", "src");
+      repo.git("commit", "--quiet", "--message", "other");
+      repo.git("update-ref", "refs/remotes/tags/origin/main", "HEAD");
+      repo.git("reset", "--quiet", "--hard", "HEAD~1");
+    },
+    earlier: {
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && git update-ref refs/origin/main HEAD && ` +
+        "git update-ref refs/tags/origin/main refs/remotes/tags/origin/main",
+      undone: (repo) => void repo.git("update-ref", "-d", "refs/origin/main"),
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS],
   },
   {
     // A new origin/HEAD stops no run by itself (KNOWN_GAPS, CORE-1658), and that run stopped for origin/main.
