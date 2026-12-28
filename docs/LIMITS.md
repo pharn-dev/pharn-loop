@@ -2204,10 +2204,16 @@
   ([CORE-1618](https://linear.app/pharn-dev/issue/CORE-1618)). A file or a directory that a turn renames on disk in
   letter case alone is in the commit by its new name, as after `git mv`, also where the file system finds it by both, as
   macOS's does by default ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601), [measured](../measurements/letter-case.md)).
-  Three things keep their old name there until `git mv` renames them: what is in a directory that the commit before holds in
+  Four things keep their old name there until `git mv` renames them: what is in a directory that the commit before holds in
   two letter cases, such as `src/Lib/a.js` and `src/lib/b.js`, since a checkout makes one directory for both and nothing says
-  that a turn renamed it; a file that git both tracks and ignores; and a submodule. A new name that a turn gives such a file
-  in the index alone, and commits itself, goes back to the one on disk. The driver's commits are not signed. git
+  that a turn renamed it; a file that git both tracks and ignores, renamed alone; a submodule, and every file of a directory
+  that is renamed with one in it; and what was renamed before the turn began, by a setup command, by a turn that asked a
+  question, or by you before a `resume`. A file that a turn left off the disk, marked skip-worktree, stays under the old name
+  of a directory the turn renamed. With `core.ignoreCase=false` in your configuration, a turn on macOS that renames a file on
+  disk and commits it itself with `git add` has both names in its commit. And when the disk has a file under a name in another
+  letter case than git has, the driver's commit then matches the patterns of `.gitignore` and `.gitattributes` in any letter
+  case: a new file that a `.gitignore` names in another letter case alone is not in it.
+  The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. The driver commits
   a turn on the run's branch, by its name, and moves no other: HEAD only says which commit the turn built on
   ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). A turn that switches to a new branch, detaches HEAD or

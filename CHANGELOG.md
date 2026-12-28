@@ -189,7 +189,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 - On macOS a file or a directory that a turn renamed on disk in letter case alone kept its old name in the run's commits
   ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). The run was green on a squash without the rename, or stopped
   at its cap when the turn changed nothing else. With `core.ignoreCase=false` in your configuration the squash held both
-  names. The commit now has the new name alone, as after `git mv`.
+  names. The commit now has the new name alone, as after `git mv`, also with that setting, unless the turn commits the
+  rename itself with it.
+- A commit of a turn did not end at its limit when the turn put a FIFO in place of a `.gitignore` and git's configuration
+  had a clean filter, such as that of Git LFS ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
 - On macOS `run` refused a base that holds a file under a decomposed (NFD) name, such as an `é` of two characters in a file
   committed on Linux, with advice that did not help ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). It now
   takes such a base, and the file keeps its name.

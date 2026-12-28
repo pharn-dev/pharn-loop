@@ -825,9 +825,17 @@ export interface Git {
     limitMs?: number,
     programs?: ReadonlyMap<string, string>,
     place?: { root: string; branch: string },
+    known?: ReadonlySet<string>,
   ) => Promise<void>;
   /** The program that git's configuration at `cwd` cleans files with, by the name of each filter that has one. */
   cleanPrograms: (cwd: string) => ReadonlyMap<string, string>;
+  /**
+   * The files on disk in the work tree at `cwd` that the index does not hold by the name they have there, those git ignores
+   * left out. Read just before a turn, they are what `commitAll` takes as `known`: a name on disk that is another than the
+   * index's in letter case alone, and was so before the turn, is no rename of the turn's. Rejects when git cannot list them,
+   * or has not ended after `limitMs`, by default COMMIT_TIMEOUT_MS.
+   */
+  unlisted: (cwd: string, limitMs?: number) => Promise<ReadonlySet<string>>;
   /**
    * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
    * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
@@ -1087,6 +1095,24 @@ function tellsLetterCaseApart(dir: string): boolean {
   if (lstatIfPresent(join(dir, ".GIT")) === undefined) return true;
   const names = readdirSync(dir);
   return names.includes(".git") && names.includes(".GIT");
+}
+
+/** The git that lists the files on disk that the index does not hold by the name they have there, those git ignores left out. */
+const UNLISTED = ["-c", "core.ignoreCase=false", "ls-files", "--others", "--exclude-standard", "-z"];
+
+/** The files of an index, as namedOtherwise reads them: `files` with their name on disk, the others, and the submodules. */
+interface NamedOtherwise {
+  files: (IndexEntry & { to: string })[];
+  others: IndexEntry[];
+  submodules: string[];
+}
+
+const NO_NAMES: ReadonlySet<string> = new Set();
+
+/** True when `a` and `b`, two paths in the work tree at `cwd`, find one entry there. */
+function isOneFile(cwd: string, a: string, b: string): boolean {
+  const [one, other] = [a, b].map((path) => lstatIfPresent(within(cwd, pathBytes(path))));
+  return one !== undefined && one.ino === other?.ino && one.dev === other.dev;
 }
 
 /** One git that stages: its arguments, its standard input, and what reads the file its standard output goes to. */
@@ -2276,69 +2302,86 @@ export function createGit(
     input: records(paths),
   });
   /**
-   * The records `git update-index --index-info` takes to give each file of the index of the work tree at `cwd` the name it
-   * has on disk, when that is another in letter case or Unicode form alone, as `git mv` would: a turn renamed it there, and
-   * `git add` keeps the old name where the file system finds the file by both (CORE-1601). The file system says whether it
-   * does, by the entry: where the two names are two files, as on Linux, `git add` sees one gone and one new by itself.
-   *
-   * Not a file that `git mv` or the turn's own index renamed, whose old name the disk still has: `head`, the commit the turn's
-   * is made on, holds that one. Nor one of a commit's own pair, such as `Lib/a.js` and `lib/b.js`, in `head` or in `before`,
-   * the commit the turn started from: a checkout makes one directory of them, by one of the two names, and nobody renamed the
-   * other. For the turn's commit alone, and never for `tree`: after such a commit the disk has the old name until the round's
-   * checkout, and the tree id read in between has to be the commit's.
+   * The files of the index of the work tree at `cwd` whose name on disk is another in letter case or Unicode form alone:
+   * `from`, the one the index has, and `to`, one of `unlisted`, what UNLISTED lists there. The file system says whether it
+   * finds one file by both, by the entry: where they are two files, as on Linux, there is none.
    */
-  const renamedOnDisk = (cwd: string, env: NodeJS.ProcessEnv, head: string, before: string): Buffer[] => {
-    // With letter case told apart, git lists a file by its name on disk when the index has it by another.
-    const listing = ["-c", "core.ignoreCase=false", "ls-files", "--others", "--exclude-standard", "-z"];
-    const onDisk = new Map<string, string>();
-    eachRecord(cwd, listing, { env }, (path) => void onDisk.set(foldedPath(pathText(path)), pathText(path)));
-    if (onDisk.size === 0) return [];
-    const isOneFile = (...paths: [string, string]): boolean => {
-      const [a, b] = paths.map((path) => lstatIfPresent(within(cwd, pathBytes(path))));
-      return a !== undefined && a.ino === b?.ino && a.dev === b.dev;
-    };
-    const renamed: { from: string; to: string; mode: string; id: string }[] = [];
+  const namedOtherwise = (cwd: string, env: NodeJS.ProcessEnv, unlisted: readonly Buffer[]): NamedOtherwise => {
+    const onDisk = new Map(unlisted.map(pathText).map((path) => [foldedPath(path), path]));
+    const found: NamedOtherwise = { files: [], others: [], submodules: [] };
+    if (onDisk.size === 0) return found;
     eachRecord(cwd, ["ls-files", "--stage", "-z"], { env }, (entry) => {
       const tab = entry.indexOf(0x09);
       const [mode = "", id = "", stage] = entry.subarray(0, tab).toString("latin1").split(" ");
-      const from = pathText(entry.subarray(tab + 1));
-      const to = onDisk.get(foldedPath(from));
-      // A submodule keeps its name: `.gitmodules` says where it is.
-      if (to === undefined || stage !== "0" || mode === "160000") return;
-      if (isOneFile(from, to)) renamed.push({ from, to, mode, id });
+      const path = pathText(entry.subarray(tab + 1));
+      const to = onDisk.get(foldedPath(path));
+      if (mode === "160000") found.submodules.push(path);
+      else if (stage === "0" && to !== undefined && isOneFile(cwd, path, to)) found.files.push({ path, mode, id, to });
+      else if (stage === "0") found.others.push({ path, mode, id });
     });
-    if (renamed.length === 0) return [];
-    /** The files and directories `commit` holds. */
-    const namesOf = (commit: string): Set<string> => {
-      const names = new Set<string>();
-      const args = ["ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree", commit];
-      eachRecord(cwd, args, { env }, (path) => void names.add(pathText(path)));
-      return names;
-    };
-    const [held, was] = [namesOf(head), namesOf(before)];
-    const isKept = (from: string, to: string): boolean => {
-      const [old, now] = [from.split("/"), to.split("/")];
-      return now.some((name, at) => {
-        if (name === old[at]) return false;
-        const [there, here] = [old, now].map((names) => names.slice(0, at + 1).join("/")) as [string, string];
-        return held.has(here) || (was.has(here) && was.has(there));
-      });
-    };
-    return renamed
-      .filter(({ from, to }) => !isKept(from, to))
-      .flatMap(({ from, to, mode, id }) => [indexRecord(from, "0", "0".repeat(id.length)), indexRecord(to, mode, id)]);
+    return found;
   };
   /**
-   * `env` for the gits that stage the work tree at `cwd`, which on macOS take the names there as its file system does
-   * (CORE-1601). Where that does not tell letter case apart, `core.ignoreCase` is on, as `git init` sets it: with it off,
-   * `git add` adds a file by its name on disk beside the one the index has it by. And git composes the characters of the
-   * names it reads on disk there, so a file the index holds under a decomposed (NFD) name, as a base committed on Linux can,
-   * is another file to it, one it does not track. When there is one, the names are read as they are; only then, since a file
-   * system that decomposes each name itself, as HFS+ does, would have a composed one of the index count as another file.
+   * The records `git update-index --index-info` takes to give each file of the index the name it has on disk, as `git mv`
+   * would: a turn renamed it there in letter case or Unicode form alone, and `git add` keeps the old name where the file
+   * system finds the file by both (CORE-1601). `named` is what namedOtherwise gives, `held` the names that the commit the
+   * turn's is made on holds, and those of the commit the turn started from.
+   *
+   * Not one whose name on disk the turn did not give it. One that was there just before the turn is of a setup command or a
+   * person (`known`). One that `held` holds, or a directory of it, is what the last checkout wrote: `git mv` or the turn's
+   * own index renamed the file since, or the commit holds a pair such as `Lib/a.js` and `lib/b.js`, of which a checkout makes
+   * one directory, by one of the two names.
+   *
+   * A directory is renamed whole, with the files in it that git both tracks and ignores, which UNLISTED leaves out, or, with a
+   * submodule in it, whose path `.gitmodules` names, not at all: in two directories, its files would not find each other on Linux.
    */
-  const namesAsFound = (cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const renamedOnDisk = (
+    cwd: string,
+    { files, others, submodules }: NamedOtherwise,
+    held: ReadonlySet<string>,
+    known: ReadonlySet<string>,
+  ): Buffer[] => {
+    const dirs = new Map<string, string>();
+    const isRenamed = ({ path, to }: { path: string; to: string }): boolean => {
+      if (known.has(to)) return false;
+      const places: [string, string][] = [];
+      for (let end = path.indexOf("/"), at = to.indexOf("/"); ; ) {
+        const [was, is] = [path.slice(0, end === -1 ? undefined : end), to.slice(0, at === -1 ? undefined : at)];
+        if (was.slice(was.lastIndexOf("/") + 1) !== is.slice(is.lastIndexOf("/") + 1)) {
+          if (held.has(is) || submodules.some((submodule) => submodule.startsWith(`${was}/`))) return false;
+        }
+        if (end === -1 || at === -1) break;
+        if (was !== is) places.push([was, is]);
+        end = path.indexOf("/", end + 1);
+        at = to.indexOf("/", at + 1);
+      }
+      for (const [was, is] of places) dirs.set(was, is);
+      return true;
+    };
+    const renamed = files.filter(isRenamed);
+    if (dirs.size > 0) {
+      for (const file of others) {
+        let end = file.path.lastIndexOf("/");
+        while (end > 0 && !dirs.has(file.path.slice(0, end))) end = file.path.lastIndexOf("/", end - 1);
+        const dir = end > 0 ? dirs.get(file.path.slice(0, end)) : undefined;
+        const to = `${dir}${file.path.slice(end)}`;
+        if (dir !== undefined && isOneFile(cwd, file.path, to)) renamed.push({ ...file, to });
+      }
+    }
+    return renamed.flatMap(({ path, to, mode, id }) => [
+      indexRecord(path, "0", "0".repeat(id.length)),
+      indexRecord(to, mode, id),
+    ]);
+  };
+  /**
+   * `env` for the gits that stage the work tree at `cwd`, which on macOS read the names there with a decomposed (NFD) one of
+   * the index as it is (CORE-1601). git composes the characters of the names it reads on disk there, so a file the index holds
+   * under such a name, as a base committed on Linux can, is another file to it, one it does not track. Only when there is
+   * one: a file system that decomposes each name itself, as HFS+ does, would have a composed one of the index count as another
+   * file.
+   */
+  const formsAsFound = (cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
     if (process.platform !== "darwin") return env;
-    const named = tellsLetterCaseApart(cwd) ? env : withSettings(env, [["core.ignoreCase", "true"]]);
     let decomposed = false;
     eachRecord(cwd, ["ls-files", "-z"], { env }, (path) => {
       if (!decomposed && path.some((byte) => byte > 0x7f)) {
@@ -2346,7 +2389,25 @@ export function createGit(
         decomposed = name !== unicodePath(name);
       }
     });
-    return decomposed ? withSettings(named, [["core.precomposeunicode", "false"]]) : named;
+    return decomposed ? withSettings(env, [["core.precomposeunicode", "false"]]) : env;
+  };
+  /**
+   * `env`, what formsAsFound gives, for the gits that stage the work tree at `cwd`, whose files not in the index `unlisted`
+   * gives. With `core.ignoreCase` on, as `git init` sets it there, when the file system finds a file of the index by another
+   * name on disk: with it off, `git add` would add the file by that name too. Only then, since that setting also says which
+   * files a pattern of `.gitignore` or `.gitattributes` matches, and a person can have turned it off for that.
+   */
+  const casesAsFound = (cwd: string, env: NodeJS.ProcessEnv, unlisted: () => readonly Buffer[]): NodeJS.ProcessEnv => {
+    if (process.platform !== "darwin" || tellsLetterCaseApart(cwd)) return env;
+    const setting = spawnGit(cwd, ["config", "--type=bool", "--get", "core.ignoreCase"], { env });
+    if (setting.stdout.trim() === "true" || namedOtherwise(cwd, env, unlisted()).files.length === 0) return env;
+    return withSettings(env, [["core.ignoreCase", "true"]]);
+  };
+  /** `env` for the gits that stage the work tree at `cwd` as it is: formsAsFound, then casesAsFound. */
+  const namesAsFound = (cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const named = formsAsFound(cwd, env);
+    const unlisted = (): Buffer[] => split(outputOf(UNLISTED, spawnGit(cwd, UNLISTED, { env: named, bytes: true })));
+    return casesAsFound(cwd, named, unlisted);
   };
   /** The gits that clear the marks by which git reads no change of a file there. Gives the submodules the index records. */
   function* unmarking(cwd: string, env: NodeJS.ProcessEnv): Generator<StagingCall, Buffer[], void> {
@@ -3734,10 +3795,13 @@ export function createGit(
     const rules: Buffer[] = [];
     const changed = (fd: number): void => readRecords(fd, (path) => void named.add(pathText(path)));
     await run({ args: ["diff-files", "--ignore-submodules=all", "--name-only", "-z"], read: changed }, off);
-    eachRecord(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], { env }, (path) => {
-      named.add(pathText(path));
-      if (/(?:^|\/)\.gitattributes$/.test(path.toString("latin1"))) rules.push(path);
-    });
+    // Under the commit's limit: a turn can put a FIFO where git reads a `.gitignore` for this.
+    const unlisted = (fd: number): void =>
+      readRecords(fd, (path) => {
+        named.add(pathText(path));
+        if (/(?:^|\/)\.gitattributes$/.test(path.toString("latin1"))) rules.push(path);
+      });
+    await run({ args: ["ls-files", "--others", "--exclude-standard", "-z"], read: unlisted }, off);
     const attributed = ["diff-index", "--ignore-submodules=all", "--name-only", "-z", before, "--", ATTRIBUTES_FILES];
     await run({ args: attributed, read: (fd) => readRecords(fd, (path) => rules.push(path)) }, off);
     // Which files a filter covers can be others than before: each file is asked for then, changed or not.
@@ -4504,6 +4568,22 @@ export function createGit(
       }
     },
     cleanPrograms: (cwd) => cleanPrograms(programListing(cwd, env)),
+    unlisted: async (cwd, limitMs = COMMIT_TIMEOUT_MS) => {
+      const signals = holdSignals();
+      try {
+        const what = "the look at the work tree before a turn";
+        const how = {
+          env: formsAsFound(cwd, hooksOff(cwd, env)),
+          deadline: performance.now() + limitMs,
+          limitMs,
+          signals,
+          what,
+        };
+        return new Set(split(await printedBy(cwd, { args: UNLISTED }, how)).map(pathText));
+      } finally {
+        await signals.release();
+      }
+    },
     commitAll: holding<Parameters<Git["commitAll"]>>(async (signals, ...given) => {
       const [
         cwd,
@@ -4513,6 +4593,7 @@ export function createGit(
         limitMs = COMMIT_TIMEOUT_MS,
         programs,
         place,
+        known = NO_NAMES,
       ] = given;
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
@@ -4540,7 +4621,13 @@ export function createGit(
           ? await ask(env, GIT_DIR)
           : runGitDir(root, cwd, { worktrees: await listWorktrees(), common }).gitDir;
       const own = { ...hooksOff(cwd, env), GIT_DIR: gitDir, GIT_WORK_TREE: resolve(cwd) };
-      const quiet = withSettings(namesAsFound(cwd, own), Object.entries(filters));
+      // Under the limit too: a turn can put a FIFO where git reads a `.gitignore` for this.
+      const named = formsAsFound(cwd, own);
+      const unlisted = split(await printedBy(cwd, { args: UNLISTED }, { env: named, deadline, limitMs, signals }));
+      const quiet = withSettings(
+        casesAsFound(cwd, named, () => unlisted),
+        Object.entries(filters),
+      );
       // HEAD says which commit the turn built on, and no more: the branch that moves is the run's, by its name, and from where
       // it is before any filter runs (CORE-1643).
       const on = await ask(quiet, HEAD_REF, { none: true });
@@ -4585,7 +4672,13 @@ export function createGit(
       };
       signals.cleanups.add(remove);
       try {
-        const renames = renamedOnDisk(cwd, quiet, parent, before);
+        const otherwise = namedOtherwise(cwd, quiet, unlisted);
+        const held = new Set<string>();
+        for (const commit of otherwise.files.length > 0 ? new Set([parent, before]) : []) {
+          const args = ["ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree", commit];
+          eachRecord(cwd, args, { env: quiet }, (path) => void held.add(pathText(path)));
+        }
+        const renames = renamedOnDisk(cwd, otherwise, held, known);
         if (renames.length > 0) {
           const input = records(renames);
           await run(

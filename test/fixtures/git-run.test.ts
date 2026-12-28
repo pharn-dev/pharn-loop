@@ -1091,12 +1091,12 @@ describe("two names that differ only in letter case, under core.ignoreCase=true 
     },
   );
 
-  // Committed by the turn too, nothing says any more that the disk does not have its last name.
+  // The disk has the name the checkout gave it, so the turn renamed nothing there.
   test.each([
-    ["is renamed", false],
-    ["and commits has its name on disk", true],
+    ["", false],
+    [" and commits", true],
   ])(
-    "a file that a turn renames in the index alone %s in the commit, and in the tree id read after it (CORE-1601)",
+    "a file that a turn renames in the index alone%s is renamed in the commit, and in the tree id read after it (CORE-1601)",
     async (_, commits) => {
       const { repo, git, base, path, apart, paths } = ignoringCase();
       const blob = repo.git("rev-parse", "HEAD:src/impl.js").trim();
@@ -1105,9 +1105,101 @@ describe("two names that differ only in letter case, under core.ignoreCase=true 
       if (commits) repo.git("-C", path, "commit", "--quiet", "--message", "the turn's own");
       await git.commitAll(path, "turn", undefined, base);
       // Where the two names are two files, the disk has no src/Impl.js.
-      const names = apart || commits ? ["src/Dir/a.js", "src/impl.js"] : ["src/Dir/a.js", "src/Impl.js"];
-      expect(paths()).toEqual(names);
+      expect(paths()).toEqual(["src/Dir/a.js", apart ? "src/impl.js" : "src/Impl.js"]);
       expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    },
+  );
+
+  // `git mv` leaves the directory under its old name on disk, where the two are one.
+  test.each([
+    ["", false],
+    [" and commits", true],
+  ])(
+    "a file that a turn moves with git mv to its directory's name in another letter case%s is there in the commit, and in that of the next turn (CORE-1601)",
+    async (_, commits) => {
+      const { repo, git, base, path, paths } = ignoringCase();
+      mkdirSync(join(path, "src/dir"), { recursive: true });
+      repo.git("-C", path, "mv", "src/Dir/a.js", "src/dir/a.js");
+      if (commits) repo.git("-C", path, "commit", "--quiet", "--message", "the turn's own");
+      await git.commitAll(path, "turn", undefined, base);
+      expect(paths()).toEqual(["src/dir/a.js", "src/impl.js"]);
+      // With no round between, the disk still has the old name, which the next turn finds there.
+      const known = await git.unlisted(path);
+      await git.commitAll(path, "turn", undefined, git.head(path), undefined, undefined, undefined, known);
+      expect(paths()).toEqual(["src/dir/a.js", "src/impl.js"]);
+    },
+  );
+
+  test("a directory renamed on disk is whole in the commit, with a file in it that git tracks and ignores (CORE-1601)", async () => {
+    const { repo, git, path, apart, paths } = ignoringCase();
+    writeFileSync(join(path, ".gitignore"), "gen.json\n");
+    writeFileSync(join(path, "src/Dir/gen.json"), "{}\n");
+    repo.git("-C", path, "add", "--force", ".gitignore", "src/Dir/gen.json");
+    repo.git("-C", path, "commit", "--quiet", "--message", "ignored");
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn");
+    // Where the two are two, git sees the file gone, and ignores the new one.
+    const ignored = apart ? [] : ["src/dir/gen.json"];
+    expect(paths()).toEqual([".gitignore", "src/dir/a.js", ...ignored, "src/impl.js"]);
+  });
+
+  test("a directory with a submodule in it keeps its name in the commit where the two are one (CORE-1601)", async ({
+    skip,
+  }) => {
+    const { repo, git, path, apart, paths } = ignoringCase();
+    skip(apart, "the file system tells letter case apart");
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    const add = ["-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "src/Dir/lib"];
+    repo.git("-C", path, ...add);
+    repo.git("-C", path, "commit", "--quiet", "--message", "a submodule");
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([".gitmodules", "src/Dir/a.js", "src/Dir/lib", "src/impl.js"]);
+  });
+
+  test("a file renamed on disk before the turn, as a setup command can, keeps its name in the commit where the two are one (CORE-1601)", async () => {
+    const { git, base, path, apart, paths } = ignoringCase();
+    renameSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    const known = await git.unlisted(path);
+    expect([...known]).toEqual(["src/Impl.js"]);
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn", undefined, base, undefined, undefined, undefined, known);
+    expect(paths()).toEqual([apart ? "src/Impl.js" : "src/dir/a.js", apart ? "src/dir/a.js" : "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("a new file that a pattern of .gitignore matches in another letter case alone is in the commit with core.ignoreCase=false (CORE-1601)", async () => {
+    const { repo, git, path, paths } = ignoringCase();
+    repo.git("config", "core.ignoreCase", "false");
+    writeFileSync(join(path, ".gitignore"), "Logs/\n");
+    mkdirSync(join(path, "src/logs"));
+    writeFileSync(join(path, "src/logs/index.js"), "new\n");
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([".gitignore", "src/Dir/a.js", "src/impl.js", "src/logs/index.js"]);
+  });
+
+  // git opens a `.gitignore` to list the files it does not track, and waits for a writer that never comes (CORE-1546).
+  test.each([
+    ["", false],
+    [", with a clean filter", true],
+  ])(
+    "a FIFO in place of a .gitignore ends the commit and the look before a turn at their limit%s",
+    async (_, filter) => {
+      const { repo, git, base, path } = ignoringCase();
+      if (filter) repo.git("config", "filter.x.clean", "cat");
+      const fifo = join(path, "src/.gitignore");
+      const written = join(repo.stateHome, "written");
+      execFileSync("mkfifo", [fifo]);
+      // Written in the end, so that a git with no limit fails the test and does not hold it for ever.
+      const writes = 'sleep 15; : > "$1"; while :; do : > "$0"; done';
+      const writer = spawn("sh", ["-c", writes, fifo, written], { stdio: "ignore" });
+      onTestFinished(() => void writer.kill("SIGKILL"));
+      await expect(git.commitAll(path, "turn", undefined, base, 1000)).rejects.toThrow("killed at its limit of 1s");
+      expect(git.head(path)).toBe(base);
+      expect(existsSync(written)).toBe(false);
+      await expect(git.unlisted(path, 1000)).rejects.toThrow("killed at its limit of 1s");
+      expect(existsSync(written)).toBe(false);
     },
   );
 });

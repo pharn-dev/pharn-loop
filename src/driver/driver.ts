@@ -702,11 +702,17 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // that was there leaves a file the turn left alone as it was (CORE-1532). Held in memory only: the driver that starts a
     // turn is the one that commits it.
     let programs: ReadonlyMap<string, string> = new Map();
+    // And the files on disk that git does not list by their name there: one that a setup command, a gate command or a person
+    // renamed in letter case alone is no change of the turn's (CORE-1601).
+    let unlisted: ReadonlySet<string> = new Set();
     if (promptPath !== null) {
+      let what = "git's filters";
       try {
         programs = ports.cleanPrograms(state.root);
+        what = "the work tree";
+        unlisted = await ports.unlisted(state.root);
       } catch (error) {
-        ports.output(`pharn-loop: cannot read git's filters before ${stepName(step)}: ${message(error)}\n`);
+        ports.output(`pharn-loop: cannot read ${what} before ${stepName(step)}: ${message(error)}\n`);
         state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
         ports.store.write(state);
         break;
@@ -887,7 +893,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const altered = promptPath === null ? [] : await readSettingChanges(ports, state, step, leaves);
     const held = altered === "unreadable" || (altered.length > 0 && !asked);
     const uncommitted =
-      promptPath === null || asked || untestable || held ? null : await commitTurn(ports, state, step, programs);
+      promptPath === null || asked || untestable || held
+        ? null
+        : await commitTurn(ports, state, step, programs, unlisted);
     const notCommitted = uncommitted?.why ?? null;
     const committed = uncommitted === null && !held;
     left = bothLeft(left, uncommitted?.left ?? null);
@@ -1791,6 +1799,7 @@ async function commitTurn(
   state: RunState,
   step: Step,
   programs: ReadonlyMap<string, string>,
+  unlisted: ReadonlySet<string>,
 ): Promise<{ why: string; left?: LeftRunning } | null> {
   try {
     await ports.commit(
@@ -1800,6 +1809,7 @@ async function commitTurn(
       state.conversions,
       state.steps.at(-1)?.commit ?? state.base,
       programs,
+      unlisted,
     );
     return null;
   } catch (error) {
