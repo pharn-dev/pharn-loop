@@ -2198,7 +2198,7 @@
   the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
   killed at its limit of 1800s`, which names no file: git does not say which one a filter that never ends is on. In a large
   commit that is about 1,800 changed files behind a filter that takes 1 s for each. A file the turn did not change counts
-  too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index, read
+  too, each time git reads it again. How often depends on the clock: 4 times at most where that was measured. The gits of the commit that only list the index or the tree of a commit, read
   the attributes it holds, or read configuration start no filter and are outside the limit. The last ones, which make the commit and move the
   branch, start no filter either, and are under the limit, since a turn can put a FIFO where git opens a ref or a reflog. They
   wait a second at most for a lock. The gits that look at the run after such a stop have no limit: a FIFO in the place of the

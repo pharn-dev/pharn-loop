@@ -1187,8 +1187,8 @@ async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
   return { ...started, stepPid: readRunState(repo, started.id).inFlight?.pid as number };
 }
 
-/** Starts `pharn-loop run` as its own process group and waits for `marker`. */
-async function startUntil(repo: FixtureRepo, args: string[], marker: string, timeoutMs?: number) {
+/** Starts `pharn-loop run` as its own process group and waits for `marker`: the round at entry goes before, 5 s on a slow machine. */
+async function startUntil(repo: FixtureRepo, args: string[], marker: string, timeoutMs = 30_000) {
   // The built binary calls the pinned pharn-guard itself, on the coverage report the gate commands write.
   const driver = spawn(process.execPath, [BIN, "run", "Remove the bug", "--coverage", TEST_COVERAGE, ...args], {
     cwd: repo.dir,

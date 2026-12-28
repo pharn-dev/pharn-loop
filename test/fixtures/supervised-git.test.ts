@@ -2,12 +2,13 @@
 // outside the commit of a turn (CORE-1606): each has a limit, and a process group of its own that ends with it. What a signal
 // to the driver ends is in test/driver/resume.test.ts. A filter here ends by itself after 10 seconds, and so does a wait for a
 // FIFO (plantFifo): a git with no limit fails its test and holds nobody.
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
-import { createGit } from "../../src/git.js";
+import { createGit, SUPERVISOR } from "../../src/git.js";
 import { closeMark, endLeftOf, newMark } from "../../src/left-running.js";
 import { installFakeCrypt, lfsThatRuns, setGlobally } from "../support/fake-filters.js";
 import { plantFifo } from "../support/fifo.js";
@@ -205,6 +206,9 @@ describe("such a git that ends", () => {
     );
   };
 
+  /** A driver's git that a slow machine does not end, and that a test does not wait for long when something holds it. */
+  const patient = ({ repo }: Encrypted) => createGit(repo.env, { filtersLimitMs: 10_000 });
+
   // bash, which `/bin/sh` is on macOS, takes these from its environment: `errexit` as a Makefile sets it, TMOUT as a login
   // profile does, and a function in place of its own command. In a filter that takes longer than that TMOUT.
   test.each<[string, NodeJS.ProcessEnv]>([
@@ -241,10 +245,35 @@ describe("such a git that ends", () => {
     writeFileSync(join(run.path, "secret.txt"), "changed\n");
     const groups = join(run.repo.stateHome, "groups");
     first(run, `ps -o pgid= -p $$ -p ${process.pid} >> '${groups}'; sleep 60 > /dev/null & echo $! >> '${run.pids}'`);
-    run.git.tree(run.path, run.conversions);
+    patient(run).tree(run.path, run.conversions);
     const [one, other] = readFileSync(groups, "utf8").trim().split(/\s+/);
     expect(one).not.toBe(other);
     await allGone(run.pids);
+  });
+
+  test("fails when a filter ends its whole process group, and holds no driver up to the limit", () => {
+    const run = started();
+    writeFileSync(join(run.path, "secret.txt"), "changed\n");
+    first(run, "kill 0");
+    expect(() => patient(run).tree(run.path, run.conversions)).toThrow(/^git add --all failed: /);
+  });
+
+  // Between the end of git and the exit code, nothing stands beside the shell, and a driver that is gone takes no code.
+  test("leaves nothing in its process group when the driver goes just as it ends", async () => {
+    const { repo, pids } = encrypted();
+    const driver =
+      "use POSIX; use Socket; $^F = 9; socketpair(my $own, my $shells, AF_UNIX, SOCK_STREAM, PF_UNSPEC) or die; " +
+      'if (!fork) { setsid; close $own; dup2(fileno($shells), 4); exec "/bin/sh", "-c", $ARGV[0], "sh", @ARGV[1 .. $#ARGV] } ' +
+      "close $shells; sleep 10";
+    // It holds what stands beside it, so that this one cannot be the first to see that the driver has gone.
+    const ends =
+      `sleep 60 > /dev/null 2>&1 & echo $! >> '${pids}'; ` +
+      'until beside=$(ps -axo pid=,ppid= | awk "\\$2 == $PPID && \\$1 != $$ { print \\$1 }") && [ -n "$beside" ]; do :; done; ' +
+      "kill -STOP $beside; kill -KILL $(ps -o ppid= -p $PPID)";
+    const call = ["-e", driver, SUPERVISOR, "/bin/sh", "-c", ends];
+    expect(spawnSync("perl", call, { env: repo.env, stdio: "ignore", timeout: 20_000 }).signal).toBe("SIGKILL");
+    onTestFinished(() => void spawnSync("kill", ["-9", readFileSync(pids, "utf8").trim()]));
+    await allGone(pids);
   });
 
   test("starts with the mark its git has, by which what a filter leaves in another session is ended", async () => {

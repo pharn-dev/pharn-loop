@@ -1106,14 +1106,16 @@ export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
  * spawnSync waits, so the driver cannot pass a signal on. Descriptor 4 is a pipe whose other end the driver alone holds: the
  * read ends when the driver goes, by any signal. The group then gets SIGTERM, so that git removes its lock files, and SIGKILL
  * once git has ended, or 5 seconds later. The program gets the shell's own standard input, which a shell gives to nothing it
- * starts in the background, and not the pipe. What the shell itself says of a killed process is no word of git's.
+ * starts in the background, and not the pipe. What the shell itself says of a killed process is no word of git's. The shell
+ * ignores the signals that a filter can send its whole group, with `kill 0`: without it what stands beside git would hold the
+ * driver up to the limit. SIGPIPE too, so that a shell that finds no driver to tell the exit code still ends the group.
  * For any POSIX shell: `/bin/sh` is dash on Debian and Ubuntu, and bash 3.2 on macOS. busybox's `kill` takes the `--` after
  * `-s TERM` for a process id, and fails: so `-TERM`. The shell waits for what stands beside git, which nothing else does where
  * process 1 is a container's own program. What a caller exported for its shells is kept from this one (besideShell).
  */
-const SUPERVISOR =
-  'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; exec 9<&- 2>/dev/null; ' +
-  '{ trap "" TERM; read -r _ <&4; kill -TERM "-$$"; i=0; ' +
+export const SUPERVISOR =
+  'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; trap "" HUP INT PIPE TERM; exec 9<&- 2>/dev/null; ' +
+  '{ read -r _ <&4; kill -TERM "-$$"; i=0; ' +
   'while [ "$i" -lt 50 ] && kill -0 "$git"; do i=$((i + 1)); sleep 0.1; done; kill -KILL "-$$"; } ' +
   '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; ' +
   'kill -KILL "$beside"; wait "$beside"; echo "$code" >&4; kill -KILL "-$$"';
@@ -2538,9 +2540,13 @@ export function createGit(
    */
   const namesAsFound = (cwd: string, env: NodeJS.ProcessEnv, what: string): NodeJS.ProcessEnv => {
     const named = formsAsFound(cwd, env);
-    const unlisted = (): Buffer[] =>
-      split(outputOf(UNLISTED, spawnGit(cwd, UNLISTED, { env: supervised(named, what), bytes: true })));
-    return casesAsFound(cwd, named, unlisted);
+    return casesAsFound(cwd, named, () => unlistedAt(cwd, supervised(named, what)));
+  };
+  /** What UNLISTED lists at `cwd`, through a file: it can be as long as what a setup command left there (CORE-1239). */
+  const unlistedAt = (cwd: string, env: NodeJS.ProcessEnv, timeout = filtersLimitMs): Buffer[] => {
+    const found: Buffer[] = [];
+    eachRecord(cwd, UNLISTED, { env, timeout }, (path) => void found.push(path));
+    return found;
   };
   /** The gits that clear the marks by which git reads no change of a file there. Gives the submodules the index records. */
   function* unmarking(cwd: string, env: NodeJS.ProcessEnv): Generator<StagingCall, Buffer[], void> {
@@ -4792,8 +4798,7 @@ export function createGit(
     cleanPrograms: (cwd) => cleanPrograms(programListing(cwd, env)),
     unlisted: async (cwd, limitMs = filtersLimitMs) => {
       const reads = supervised(formsAsFound(cwd, hooksOff(cwd, env)), "the look at the work tree before a turn");
-      const call = { env: reads, timeout: limitMs, bytes: true } as const;
-      return new Set(split(outputOf(UNLISTED, spawnGit(cwd, UNLISTED, call))).map(pathText));
+      return new Set(unlistedAt(cwd, reads, limitMs).map(pathText));
     },
     commitAll: holding<Parameters<Git["commitAll"]>>(async (signals, ...given) => {
       const [
