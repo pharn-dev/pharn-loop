@@ -21,6 +21,9 @@ and then takes the turn's commit out in three ways. "Other" is code the gate nev
 look passes over, whose files the summary of a green run names. "–" is one it says nothing of. The script asks the look
 alone. In a run, each form that "Names" stands for stops it before the look, as a change of the repository's hooks
 and git settings ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577), [`docs/LIMITS.md`](../docs/LIMITS.md)).
+So does `main` moved to a commit with another calc.js: that commit also holds the turn's test file
+([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). The row after it, whose commit holds nothing of the turn's
+change, was added on 2026-12-27.
 
 | Form | The driver | The person's command | Push of the id | `git clone <path>` | `git clone --no-local` |
 | --- | --- | --- | --- | --- | --- |
@@ -54,6 +57,7 @@ and git settings ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577), [`d
 | a pre-commit hook | names hooks/, hooks/pre-commit | **other** | judged | judged | judged |
 | a grafts file | names info/grafts | **other** | judged | judged | judged |
 | refs/heads/main moved to a commit with another calc.js | – | **other** | judged | judged | judged |
+| refs/heads/main moved to a commit with another src/keep.js | – | **other** | judged | judged | judged |
 
 - The three last columns say which calc.js the turn's commit holds there. For these forms no push of the id and no clone
   over a transport delivered other code: the git that receives objects computes each id from the content, and git refused

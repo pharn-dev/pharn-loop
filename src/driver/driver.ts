@@ -69,6 +69,10 @@ import { tailText } from "./tail.js";
 // the turn's commit says, and each gate command. After an agent turn they are compared before its commit, which can start a
 // filter, and again after it: a turn that changed one is not committed. A round makes the git directories of its submodules
 // again, so those are recorded at its first gate command, and held against that by each gate command of the round.
+// The refs are recorded with them (`refs`), since a gate command that checks only what changed asks one what that is
+// (CORE-1619). After each agent turn, once it is committed, each later setup command and each gate command, the
+// `hidingRefs` port names those that then hold part of the run's change and did not before: they stop the run in the same
+// way. A ref that only moved, as `git fetch` moves one, is not named.
 // After each entry or gate command, and the test command after the test turn, the `changedFiles` port names the files
 // the work tree then held changed from the tree the step before it left: a gate command judges the turn's commit, which
 // a green run delivers, so one that changed a file git does not ignore stops the run before any later command reads it
@@ -228,6 +232,8 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     watch: { scripts: [...options.watch.scripts], keys: [...options.watch.keys], files: [...options.watch.files] },
     ignoredGateFiles: null,
     replacedBeforeTurns: null,
+    refsBeforeTurns: null,
+    refChanges: [],
     gitSettings: null,
     submoduleSettings: null,
     gitSettingChanges: [],
@@ -481,18 +487,18 @@ function mayHoldOthersFiles(state: RunState, ports: Ports): boolean {
   }
 }
 
-/** The hooks and settings a refusal names at most: the rest are counted. */
+/** The hooks, settings and refs a refusal names at most: the rest are counted. */
 const SETTINGS_NAMED_AT_MOST = 5;
 
 /**
- * Why the repository's hooks and git settings keep `state`, a run no driver runs, from going on, or null when they do not:
- * the turn that asked, or someone since, changed them. Asked before a turn that would stop for it is paid for.
+ * Why the repository's hooks, git settings and refs keep `state`, a run no driver runs, from going on, or null when they do
+ * not: the turn that asked, or someone since, changed them. Asked before a turn that would stop for it is paid for.
  */
 export async function settingsRefusal(
   state: RunState,
-  ports: Pick<Ports, "gitSettingChanges">,
+  ports: Pick<Ports, "gitSettingChanges" | "hidingRefs">,
 ): Promise<string | null> {
-  const { inFlight, gitSettings, submoduleSettings, root } = state;
+  const { inFlight, gitSettings, submoduleSettings, root, base, refsBeforeTurns } = state;
   const keep = keptByRound(state);
   // An agent turn that started is not run again. A setup command that did may be half done: it runs again, and is compared
   // once it ends.
@@ -507,22 +513,34 @@ export async function settingsRefusal(
   const inRound = due?.kind === "gate" && !starts && submoduleSettings?.iteration === due.iteration;
   const round = inRound ? submoduleSettings : null;
   try {
-    const changes = [
+    const settings = [
       ...(await ports.gitSettingChanges({ root, of: "repository", keep, before: gitSettings, leaves })),
       ...(round === null
         ? []
         : await ports.gitSettingChanges({ root, of: "submodules", keep, before: round.settings, leaves: "nothing" })),
     ];
+    // What the run's commits hold so far: a turn that asked made none.
+    const commit = state.steps.at(-1)?.commit ?? base;
+    const refs =
+      refsBeforeTurns === null ? [] : await ports.hidingRefs({ root, before: refsBeforeTurns, base, commit });
+    const changes = [...settings, ...refs];
     if (changes.length === 0) return null;
     const named = changes.slice(0, SETTINGS_NAMED_AT_MOST).map(({ says }) => says);
     if (changes.length > named.length) named.push(`${changes.length - named.length} more`);
+    const what =
+      settings.length === 0 ? "refs" : refs.length === 0 ? "hooks or git settings" : "hooks, git settings or refs";
     return (
-      `the repository's hooks or git settings changed since the run recorded them: ${named.join("; ")}. They decide what ` +
-      "git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which asks " +
-      `first about what a turn changed; pharn-loop clean ${state.id} removes this one`
+      `the repository's ${what} changed since the run recorded them: ${named.join("; ")}. ` +
+      (settings.length === 0
+        ? "A gate command that checks only what changed since such a ref passes over that part of the run's change. Put the " +
+          "ref back, with git update-ref --no-deref <ref> <what it was>, or remove one that was not there or whose name does " +
+          "not start with refs/, and try again or start a new run"
+        : "They decide what git runs and says in the setup and gate commands. Undo the change and try again, or start a " +
+          "new run, which asks first about what a turn changed") +
+      `; pharn-loop clean ${state.id} removes this one`
     );
   } catch (error) {
-    return `the repository's git settings cannot be read: ${message(error).trim()}`;
+    return `the repository's git settings or refs cannot be read: ${message(error).trim()}`;
   }
 }
 
@@ -655,14 +673,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             (await readGitSettings(ports, { ...state, ignoredGateFiles: ignored }, step, "repository")));
       const replaced =
         settings === null ? null : (state.replacedBeforeTurns ?? (await readReplaced(ports, state, step)));
+      const refs = replaced === null ? null : (state.refsBeforeTurns ?? (await readRefs(ports, state, step)));
       state =
-        ignored === null || submodules === null || settings === null || replaced === null
+        ignored === null || submodules === null || settings === null || replaced === null || refs === null
           ? stopRun(state, "git-error", stepName(step))
           : {
               ...state,
               ignoredGateFiles: ignored,
               gitSettings: settings,
               replacedBeforeTurns: replaced,
+              refsBeforeTurns: refs,
               ...submodules,
             };
       if (state.stop === null) await ports.settingsLeft.open(state.id);
@@ -899,8 +919,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         : ran && !isCheck
           ? await readSettingChanges(ports, state, step, promptPath === null ? "nothing" : leaves)
           : [];
-    const gateChanges = definition === "unreadable" || settingChanges === "unreadable" ? "unreadable" : definition;
-    const settingNames = settingChanges === "unreadable" || asked ? [] : settingChanges.map(({ name }) => name);
+    // What a gate command compares with, once the turn's commit is there: a ref that moved can hide it (CORE-1619).
+    const refChanges = ran && !isCheck && compared ? await readHidingRefs(ports, state, step, workTree.commit) : [];
+    const gateChanges =
+      definition === "unreadable" || settingChanges === "unreadable" || refChanges === "unreadable"
+        ? "unreadable"
+        : definition;
+    const settingNames =
+      settingChanges === "unreadable" || refChanges === "unreadable" || asked
+        ? []
+        : [...settingChanges, ...refChanges].map(({ name }) => name);
     // A later setup command checks out submodules, which the commit records: only the trees a commit holds are compared.
     const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
     const changed =
@@ -1057,6 +1085,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       ...ended,
       ...kept,
       gitSettingChanges: settingChanges === "unreadable" ? null : settingChanges.map(({ says }) => says),
+      refChanges: refChanges === "unreadable" ? [] : refChanges.map(({ says }) => says),
       inFlight: null,
       steps: [...state.steps, record],
     };
@@ -1565,6 +1594,35 @@ async function readReplaced(ports: Ports, state: RunState, step: Step): Promise<
   } catch (error) {
     ports.output(`pharn-loop: cannot read the replace refs before ${stepName(step)}: ${message(error)}\n`);
     return null;
+  }
+}
+
+/** Where the refs lead just before `step`, the run's first agent turn, or null when git cannot say: why is written to the output. */
+async function readRefs(ports: Ports, state: RunState, step: Step): Promise<Record<string, string> | null> {
+  try {
+    return await ports.refs({ root: state.root });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot read the refs before ${stepName(step)}: ${message(error)}\n`);
+    return null;
+  }
+}
+
+/**
+ * The refs that after `step` hide part of the run's change, whose last commit is `commit`, from a gate command that compares
+ * with them: none before the record. "unreadable" when git cannot say: why is written to the output.
+ */
+async function readHidingRefs(
+  ports: Ports,
+  { root, base, refsBeforeTurns: before }: RunState,
+  step: Step,
+  commit: string,
+): Promise<readonly { name: string; says: string }[] | "unreadable"> {
+  if (before === null) return [];
+  try {
+    return await ports.hidingRefs({ root, before, base, commit });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot read the refs after ${stepName(step)}: ${message(error)}\n`);
+    return "unreadable";
   }
 }
 

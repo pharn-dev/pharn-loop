@@ -1202,8 +1202,8 @@ async function runGit(
   }
 }
 
-/** Runs a git of `readAsJudge` and gives what it printed, as its bytes. Rejects when it fails. */
-export type ReadGit = (args: readonly string[]) => Promise<Buffer>;
+/** Runs a git of `readAsJudge`, with `input` as its standard input, and gives what it printed, as its bytes. Rejects when it fails. */
+export type ReadGit = (args: readonly string[], input?: Buffer) => Promise<Buffer>;
 
 /** Throws once the reading has passed its limit: for what it does between two gits. */
 export type InTime = () => void;
@@ -1228,13 +1228,13 @@ export async function readAsJudge<T>(
     if (performance.now() > deadline) throw new Error(`${what} was ended at its limit of ${limitMs / 1000}s`);
   };
   try {
-    const given = await read(async (args) => {
+    const given = await read(async (args, input) => {
       let printed = Buffer.alloc(0);
       const all = (fd: number): void => {
         printed = Buffer.alloc(fstatSync(fd).size);
         for (let at = 0; at < printed.length; ) at += readSync(fd, printed, at, printed.length - at, at);
       };
-      await runGit(cwd, { args, read: all }, { env: judged, deadline, limitMs, signals, what });
+      await runGit(cwd, { args, input, read: all }, { env: judged, deadline, limitMs, signals, what });
       return printed;
     }, inTime);
     // Also when `read` went on without the git that the limit ended.

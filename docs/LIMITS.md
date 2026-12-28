@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-five, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -730,10 +730,37 @@
   - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
     over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
-  - **A change that a gate command does not look at, since the turn moved the ref the command compares with.** A gate
-    that checks only what changed, as `git diff origin/main` does, reads `refs/remotes/origin/main`, and a turn can
-    move it to its own commit. An honest `git fetch` moves the same ref
-    ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). Have the gate check the whole project.
+  - **A change that a gate command does not look at, since the turn deleted the ref the command compares with.** In
+    `git diff --name-only origin/main HEAD | xargs lint` the shell loses git's error, and the linter gets no file. This is a
+    limit ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): `git fetch --prune` and `git branch -d` delete refs too
+    ([measured](../measurements/ref-writers.md)), and a gate command that ends with git's error is red. Have it do that, or
+    check the whole project.
+  - **A line that such a gate command does not look at, since the ref holds part of the turn's lines.** The turn moves
+    `origin/main` to a commit that has its bad line and not its last one, so no file there is as the run has it. A command
+    that reads only the added lines passes over the line; one that reads each changed file whole finds it. This is a limit too
+    ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): the stop goes by whole files, since two people who change one
+    file often write some of the same lines.
+  - **A file that such a gate command does not look at, since the ref holds it, or one like it, under another name.** git then
+    says that the file was renamed, and `git diff --name-only --diff-filter=ACM origin/main HEAD` leaves renamed files out. A
+    limit ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). Have the command ask for `ACMR`, or give it `--no-renames`.
+  - **A file that such a gate command does not look at, since the turn put it back as an old commit of yours had it.** The turn moves
+    `origin/main` to a child of that commit, and `git diff origin/main...HEAD` compares with the commit where the two histories
+    part, which is then the old one. The stop looks at what the ref itself holds, and not at that commit
+    ([CORE-1656](https://linear.app/pharn-dev/issue/CORE-1656)).
+  - **A change that a gate command does not look at, since the turn made the `origin/HEAD` that the command asks for first.** A
+    command that takes `origin/HEAD` when git finds it, and `origin/main` when it does not, compares with the turn's own commit
+    once a turn makes `origin/HEAD` there. `actions/checkout` leaves a clone without one. A new ref of that name does not stop the
+    run, since a `git fetch` of git 2.48 or later makes it by itself where it is missing
+    ([CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)). Where `origin/HEAD` was there before the run, moving it does.
+    Have the command name `origin/main` alone.
+  - **A change that such a gate command does not look at, since git reads something else for the ref's commit.** No ref moves.
+    A replace ref has git take the turn's commit for the one `origin/main` names
+    ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). So does another tree stored under the id of that commit's
+    tree, and a commit-graph file that gives the commit another one
+    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)).
+  - **The same change made again, when a turn of an earlier run left the ref there.** That run stopped on the ref (below),
+    and the next one finds it where that turn left it
+    ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). Put the ref back first: the stop says how.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -798,7 +825,7 @@
   - **Git in your repository that shows you other code than the gate judged, by something you could have
     written yourself or for something the run does not deliver.** The turn makes an honest change and the
     gate judges it, and beside it the turn writes to the repository's git directory. Three known gaps do it:
-    `main` moved to another commit; another file
+    `main` moved to another commit that holds nothing of the run's change; another file
     stored in a submodule's repository; and a replace ref on the base that a turn of an earlier run left, which the
     summary names too. Take a green run by the id of its squash (below)
     ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)).
@@ -1723,9 +1750,47 @@
       name with a hyphen; and what git-lfs writes by itself, `lfs.repositoryformatversion` and `lfs.<url>.access`. A setting
       that a later git adds counts until it is on that list. A `GIT_SSH_COMMAND` or another variable that is not set where you
       call `resume` stops nothing either: what the file it named holds is compared where it is set.
+    - **The refs a gate command compares with** ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). A gate command that
+      checks only what changed, such as `git diff origin/main...`, `jest --changedSince=main` or `nx affected`, asks a ref
+      what that is. So a run also records where every branch, tag and remote-tracking ref leads just before its first agent
+      turn, and compares after each agent turn once it is committed, each later setup command and each gate command. `resume`
+      and `answer` compare first too.
+      - **What stops the run** is a ref that now holds part of the run's change that it did not hold then: a commit of the run's
+        branch in its history, a file as the run changed it, or another type of file in that file's place. For each name git itself
+        says what it finds: so a new tag, branch or file `.git/origin/main` that git takes for `origin/main` counts, and one in
+        another letter case where the file system does not tell them apart, also when the ref on record is gone. A new tag on a
+        commit of the run's branch counts too, since `git describe` finds it, and a new `main`, `master`, `origin/main`
+        or `origin/master`, which a tool or a script asks for by itself, as turbo does, also as a file of the git directory.
+      - **What stops nothing** ([measured](../measurements/ref-writers.md) on 38 ordinary commands): `git fetch`, with `--prune` and
+        `--tags` too, your own commits, pulls and pushes in your checkout, and a new branch or tag on another commit. **But one
+        that brings a file exactly as the run changed it stops the run**, as when a colleague pushed the same fix or the same lock file:
+        a comparison with that ref does not show the file.
+      - **A turn that fetches a new commit and merges it, pulls it or rebases onto it stops the run**, and so does one that takes a
+        file from it: nothing in the repository tells the remote's commit from the turn's. The branch then holds the turn's
+        work. A turn that merges what your repository had already fetched when the run started does not, unless it also makes one
+        of those four new refs there, as `git fetch origin main:main` does where you have no `main`. A `git tag` on the
+        turn's own commit stops it, as `npm version` makes, and so do you when you merge the run's branch into `main`
+        while the run goes on.
+      - **A setup or gate command that moves a ref of its own to `HEAD` stops the run too**, as `git tag -f checked` does: it was at
+        the base before the first agent turn, and is then at the run's commit. So does one that makes a new tag there each time. Have
+        the command write a ref that is no tag, with a new name each time, as `git update-ref refs/checked/<id> HEAD`, or none.
+      - **What to do then.** The summary and `status` say where the ref led and leads, and what it holds. Look at that commit.
+        `git update-ref --no-deref <ref> <id>` puts one back, also one that a turn made a symbolic ref, through which `git update-ref`
+        alone would move your own branch. `git fetch` then brings a remote-tracking ref up to date, and
+        `git update-ref --no-deref -d <ref>` removes a new one. One that is named without `refs/`, as `origin/main`, is a file of that
+        name in the git directory, such as `.git/origin/main`, or a ref in another letter case: remove that instead. While it is
+        there, git takes it for `origin/main` before the ref that `git fetch` moves. Then start a new run.
+      - Not covered: the known gaps above; a gate that asks for the commits on no remote branch (`--not --remotes`), which a push of
+        the turn's branch answers, or that reads the reflog (`--fork-point`, `main@{1}`); a new tag, on a commit that is not in the
+        run's history, that a gate finds by its version or its date; a new ref of another name than those four, which a gate asks for
+        only when it is there, as some scripts do for `origin/HEAD` (known gap above,
+        [CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)); a commit that a gate names by a short id, which git takes for a
+        new branch of that name first; a ref that one gate command moves and puts back before it exits; and the refs of a submodule.
+      - Each comparison takes about 0.1 s when nothing moved, and 0.5 s with 10,000 refs in `packed-refs`, as after a clone.
+        Refs that are each a file of their own take longer, 5,000 of them about 1 s, until `git gc` packs them.
     - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
       setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
-      that only a shell resolves (known gap above); the refs (known gap above), replace refs among them; `.git/shallow`,
+      that only a shell resolves (known gap above); replace refs (known gap above); `.git/shallow`,
       `info/exclude` (known gap above) and `info/sparse-checkout`; another worktree's `config.worktree`, and the
       hooks a relative `core.hooksPath` finds in another worktree than the run's; a submodule's git directory in your own
       checkout; a file that a setting names in your checkout when its git directory is kept elsewhere
@@ -2435,7 +2500,7 @@
 
     It does not name a file that a setting there names or includes, `info/exclude`, a ref, or what a turn of an earlier
     run left.
-  - Not seen: `main`, or another branch or tag, that a turn moved; the index of your checkout, its `HEAD`, and what git
+  - Not seen: `main`, or another branch or tag, that a turn moved and that holds nothing of the run's change; the index of your checkout, its `HEAD`, and what git
     keeps of a merge or a rebase under way (`MERGE_HEAD`, `rebase-merge/`), which your next commit or
     `git rebase --continue` takes up; the `.git` file of a linked worktree of yours, when a turn has it name another
     repository; an object stored under another's id in the repository of a submodule, the run's copy or your
