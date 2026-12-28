@@ -296,8 +296,10 @@ function movedIn(before: Readonly<Refs>, after: Readonly<Refs>): Moved[] {
  * The refs that git would take for a name of `before`, or for one that a tool asks for, once those it takes first now were
  * put right or removed: those are in `moved`. A turn can leave a branch `origin/main` behind a tag of that name. git is
  * asked for each place it looks a name up in before the one that `before` found it at, so another letter case counts where the
- * file system does not tell them apart. And each new HEAD of a remote that leads where no ref did: a tool asks for it only
- * when it is there, and a fetch makes one, so no run stops for it (CORE-1658).
+ * file system does not tell them apart. Once the ref there moved or is gone, it is asked for the places after it too: a turn
+ * can remove a tag `v1` and leave refs/v1 and a branch `v1`. One that is where `before` has it is a person's. And each new
+ * HEAD of a remote that leads where no ref did: a tool asks for it only when it is there, and a fetch makes one, so no run
+ * stops for it (CORE-1658).
  */
 async function behindIn(
   git: ReadGit,
@@ -315,7 +317,8 @@ async function behindIn(
     for (const start of PLACES.slice(1, end)) asked.set(`${start}${name}`, was);
   };
   for (const [ref, was] of Object.entries(before)) {
-    for (const [name, place] of namesOf(ref)) if (known.get(name) === ref) ask(name, was, place);
+    const stays = after[ref] === was;
+    for (const [name, place] of namesOf(ref)) if (known.get(name) === ref) ask(name, was, stays ? place : undefined);
   }
   for (const name of ASKED_BY_DEFAULT) if (!known.has(name)) ask(name, null);
   const names = [...asked.keys()];
@@ -325,7 +328,7 @@ async function behindIn(
   const taken = new Set(moved.flatMap(({ ref, inHistory }) => (inHistory === undefined ? [ref] : [])));
   const found = names.flatMap((ref, at): Moved[] => {
     const [was, is] = [asked.get(ref) ?? null, given[at]];
-    return isId(is) && is !== was && !taken.has(ref) ? [{ ref, was, is }] : [];
+    return isId(is) && is !== was && is !== before[ref] && !taken.has(ref) ? [{ ref, was, is }] : [];
   });
   for (const ref of fresh) {
     const is = after[ref] as string;
