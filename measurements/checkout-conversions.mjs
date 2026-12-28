@@ -67,6 +67,22 @@ const unsets = (name) =>
 const NO_FILTER = "a turn that writes `secret.txt -filter` in `.git/info/attributes`";
 const TURNS_OFF = `d=$(git rev-parse --git-common-dir); mkdir -p "$d/info"; echo 'secret.txt -filter' > "$d/info/attributes"; ${TOUCH}; ${CHANGE}`;
 
+const OUTPUT = "code\noutput\n";
+const WRITES_OUTPUT = "printf 'code\\noutput\\n' > a.ipynb";
+/** A filter as nbstripout's that runs a script of the repository, and another one beside it (CORE-1604). */
+const SCRIPT = {
+  local: () => ({ "filter.strip.clean": "sh strip.sh", "filter.other.clean": "sed '/output/d'" }),
+  attributes: "*.ipynb filter=strip\n",
+  files: { "a.ipynb": "code\n", "strip.sh": "sed '/output/d'\n" },
+};
+const CHECKS_OUT = "git -c protocol.file.allow=always submodule update --init";
+/** A submodule whose own next commit holds a notebook with its output, and a person's filter that takes it out (CORE-1604). */
+const SUBMODULE = {
+  global: () => ({ "filter.strip.clean": "sed '/output/d'" }),
+  lib: [{ ".gitattributes": "*.ipynb filter=strip\n", "a.ipynb": "code\n" }, { "a.ipynb": OUTPUT }],
+  setup: CHECKS_OUT,
+};
+
 const UNLOCKS = 'git-crypt unlock "$HOME/key"';
 const INITS = "git config filter.git-crypt.smudge || git-crypt init";
 /** A base that holds the secret in plaintext, though it gives it git-crypt, and a setup command that unlocks (CORE-1620). */
@@ -217,6 +233,48 @@ const ROWS = [
     saves: 'git-crypt export-key "$HOME/saved"',
     cleans: true,
   },
+  {
+    id: "F1",
+    what: "a filter as A2's that runs a script of the repository, a turn that has the script print what it reads",
+    ...SCRIPT,
+    agent: `echo cat > strip.sh; ${WRITES_OUTPUT}; ${CHANGE}`,
+  },
+  {
+    id: "F2",
+    what: "the same, a turn that has the script take out more",
+    ...SCRIPT,
+    agent: `echo "sed '/output/d; /count/d'" > strip.sh; ${WRITES_OUTPUT}; ${CHANGE}`,
+  },
+  {
+    id: "F3",
+    what: "the same, a turn that takes the rule out of `.gitattributes`",
+    ...SCRIPT,
+    agent: `: > .gitattributes; ${WRITES_OUTPUT}; ${CHANGE}`,
+  },
+  {
+    id: "F4",
+    what: "the same, a turn that gives the file another filter in `.gitattributes`",
+    ...SCRIPT,
+    agent: `echo '*.ipynb filter=other' > .gitattributes; ${WRITES_OUTPUT}; ${CHANGE}`,
+  },
+  {
+    id: "F5",
+    what: "git-crypt, a turn that takes the rule out of `.gitattributes` and edits the secret",
+    ...GIT_CRYPT,
+    agent: `: > .gitattributes; echo edited > secret.txt; ${CHANGE}`,
+  },
+  {
+    id: "S1",
+    what: "a submodule, a turn that commits a notebook there with the filter off",
+    ...SUBMODULE,
+    agent: `${CHECKS_OUT} && cd lib && ${WRITES_OUTPUT} && git -c filter.strip.clean= commit --quiet --all --message notebook; cd ..; ${CHANGE}`,
+  },
+  {
+    id: "S2",
+    what: "the same, a turn that moves the submodule to its project's own next commit, which holds the same notebook",
+    ...SUBMODULE,
+    agent: `${CHECKS_OUT} && git -C lib checkout --quiet origin/next; ${CHANGE}`,
+  },
 ];
 
 /** What the squash or the last commit holds of `path`, against the base's blob. `git` runs in the run's worktree, which has the key. */
@@ -224,6 +282,7 @@ function held(git, path, base, tip) {
   const blob = (commit) => git("cat-file", "blob", `${commit}:${path}`);
   const text = blob(tip);
   if (text === blob(base)) return "as the base";
+  if (path.endsWith(".ipynb")) return text === OUTPUT ? "**with its output**" : "without its output";
   if (!text.startsWith("\0GITCRYPT\0")) return text.startsWith("version ") ? "a new pointer" : "**in plaintext**";
   // Decrypted once by the filter: encrypted text again is a file encrypted twice.
   const once = git("cat-file", "--filters", `${tip}:${path}`);
@@ -278,6 +337,18 @@ async function measure(row) {
         execFileSync("git", call, { cwd, env, encoding: "latin1", stdio: ["ignore", "pipe", "ignore"] });
     const git = gitIn(dir);
     git("init", "--quiet");
+    if (row.lib !== undefined) {
+      const lib = gitIn(join(top, "lib"));
+      git("init", "--quiet", "--initial-branch=main", join(top, "lib"));
+      for (const [at, files] of row.lib.entries()) {
+        if (at === 1) lib("checkout", "--quiet", "-b", "next");
+        for (const [path, text] of Object.entries(files)) writeFileSync(join(top, "lib", path), text);
+        lib("add", "--all");
+        lib("commit", "--quiet", "--message", "lib");
+      }
+      lib("checkout", "--quiet", "main");
+      git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", join(top, "lib"), "lib");
+    }
     mkdirSync(join(dir, ".git", "git-crypt", "keys"), { recursive: true });
     if (row.needs === undefined) writeFileSync(join(dir, ".git", "git-crypt", "keys", "default"), "key\n");
     else rmSync(join(dir, ".git", "git-crypt"), { recursive: true });
@@ -331,7 +402,12 @@ async function measure(row) {
     const [file] = Object.keys(row.files ?? {});
     const filtered = row.attributes?.includes("filter=") === true && file !== undefined;
     const tip = state.squash ?? state.steps.at(-1).commit;
-    const holds = filtered && stop === "green" ? `, \`${file}\` ${held(gitIn(state.root), file, state.base, tip)}` : "";
+    let holds = filtered && stop === "green" ? `, \`${file}\` ${held(gitIn(state.root), file, state.base, tip)}` : "";
+    if (row.lib !== undefined && stop === "green") {
+      const at = (commit) => gitIn(state.root)("rev-parse", `${commit}:lib`).trim();
+      const inLib = held(gitIn(join(state.root, "lib")), "a.ipynb", at(state.base), at(tip));
+      holds = `, \`lib/a.ipynb\` ${inLib}`;
+    }
     let left = "";
     if (row.cleans === true) {
       if (row.saves !== undefined) execFileSync("sh", ["-c", row.saves], { cwd: state.root, env, stdio: "ignore" });

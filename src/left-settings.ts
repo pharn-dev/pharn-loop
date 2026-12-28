@@ -32,7 +32,7 @@ import { sealsDir } from "./run-seal.js";
 // writes it again from memory before each step and at the run's end, so that helps only one that ends the driver too.
 
 /** The version of the file's form, and of what `gitSettings` gives: its names, and what each hash is of. */
-export const KEPT_VERSION = 2;
+export const KEPT_VERSION = 3;
 
 /** True for one of the refs such a file keeps: an id, and no name with a line break, which git would take for two. */
 const isLeftRef = (value: unknown): value is LeftRef => {
