@@ -1827,6 +1827,7 @@ async function commitTurn(
   try {
     await ports.commit(
       state.root,
+      state.branch,
       `pharn-loop: iteration ${step.iteration} (${step.kind})\n\nPharn-Loop-Run: ${state.id}\n`,
       state.conversions,
       state.steps.at(-1)?.commit ?? state.base,
@@ -1880,6 +1881,7 @@ export async function deliver(
 function squashRequest(state: RunState, tip: string): SquashRequest {
   return {
     branch: state.branch,
+    worktree: state.root,
     base: state.base,
     tip,
     ref: iterationsRef(state.id),
