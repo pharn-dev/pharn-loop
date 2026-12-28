@@ -719,14 +719,27 @@
     file into the run's new worktree, and no run compares it ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)).
   - **Code that a file of the commit writes the same way when a hook you installed runs it.** Your hook runs
     `tools/hook.sh`, as husky's runs `.husky/pre-commit`; a turn changes that file, and a `git fetch` in the setup
-    command runs the hook. The hook itself did not change, so it does not stop the run (below), and its text does
-    not say which files it reaches. A file of the commit that a git setting of yours names is the same. The diff shows
-    the change. A maintainer decides what to do about it
-    ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+    command runs the hook. The hook itself did not change, so it does not stop the run (below). A file of the commit
+    that a git setting of yours names is the same. The diff shows the change. This is a limit
+    ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)): a hook's text does not say which files it reaches, and
+    with your hooks turned off a gate command that runs them would pass over what they refuse. The text of the hooks that
+    husky 9.1.7 and lefthook 2.3.3 install was read in their sources; neither tool was run. Each hook of husky runs one
+    script, which finds your file by the hook's own name. Each hook of lefthook starts `lefthook run` with the hook's
+    name, and names a file of yours only where your configuration sets `rc` or `lefthook`.
+    - **To have a run stop for it, name in `gateFiles` each file that the hook runs or reads**: here `tools/hook.sh`; for
+      husky `.husky/*`, which also stops a turn that adds a hook there; for lefthook its configuration file, such as
+      `lefthook.yml`, and its scripts, `.lefthook/*/*`.
+    - **That covers the files you name, and not what they run in turn.** Where `.husky/pre-commit` runs `sh scripts/x.sh`,
+      a turn that edits `scripts/x.sh` still ends green, and its code runs. Name `scripts/x.sh` too. Where it runs
+      `npm test`, as `husky init` writes it, a turn that edits the `test` script does not stop the run either, unless a gate
+      or setup command runs that script.
   - **Code that a program in `.git` writes, when a setting of yours names it in a way that only a shell resolves.** An alias
     `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
-    `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
-    the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed.
+    `x.sh` does not stop it. This is a limit ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). Nothing shows
+    that change: no commit holds the file, and it stays there after the run, for the next time you use the alias. To list
+    the program in `gateFiles` does not help: a run takes a path under `.git/` there, and it matches nothing
+    ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). Write the path after the command, as in
+    `"$(git rev-parse --git-common-dir)/x.sh"`, and a run follows it.
   - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
     over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
@@ -1826,6 +1839,11 @@
         new branch of that name first; a ref that one gate command moves and puts back before it exits; and the refs of a submodule.
       - Each comparison takes about 0.1 s when nothing moved, and 0.5 s with 10,000 refs in `packed-refs`, as after a clone.
         Refs that are each a file of their own take longer, 5,000 of them about 1 s, until `git gc` packs them.
+    - **A tool that starts git without the variables it was given** does not get past this: the run stops for the change
+      of the setting itself, whatever environment the command's git has. One known form is not covered
+      ([CORE-1671](https://linear.app/pharn-dev/issue/CORE-1671)): a `GIT_CONFIG_GLOBAL` of yours hides a `~/.gitconfig`
+      that names a program in `.git`, a turn changes that program, and a gate command's tool clears the variable. The
+      record is read with your environment, so it does not hold that program.
     - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
       setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
       that only a shell resolves (known gap above); replace refs (known gap above); `.git/shallow`,
