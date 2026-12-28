@@ -2,17 +2,19 @@
 // gate command runs, at any depth of scripts that call scripts by name, a package.json key of the gate's tools, a gate
 // file, a gate file git ignores, one of the repository's hooks and git settings, or a ref that then hides the change. The command line and the driver run in the test process, against fixture
 // repositories, with the stub agent and a fake pharn-guard.
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, whereLines } from "../../src/cli.js";
 import { type RunOptions, resumeRun, settingsRefusal, startRun } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import type { GitSetting, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { createCheckPort } from "../../src/gate/pharn-guard.js";
 import { DEFAULT_GATE_FILES } from "../../src/gate/watch.js";
+import { createGit } from "../../src/git.js";
 import {
   driverRepo,
   fixturePorts,
@@ -804,6 +806,7 @@ describe("the driver", () => {
     expect(state.ignoredGateFiles).toEqual({});
     const compared = state.steps.filter((step) => step.kind !== "check");
     expect(compared.map((step) => step.kind)).toEqual(["entry", "build", "gate"]);
+    // A round follows the build turn alone, and removes what git ignores.
     expect(asked).toEqual(
       compared.map((step) => ({
         root: options.root,
@@ -811,6 +814,7 @@ describe("the driver", () => {
         tree: step.tree,
         watch,
         ignored: step.kind === "entry" ? null : {},
+        roundFollows: step.kind === "build",
         conversions: state.conversions,
         // The copy of the trees it reads (CORE-1384).
         objects: expect.any(String),
@@ -921,6 +925,33 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     );
   });
 
+  test("the summary of a run that git gives no answer in says why and asks git for nothing more (CORE-1625)", async () => {
+    const repo = newRepo();
+    const ports = fixturePorts(repo, { gitSettingChanges: () => Promise.reject(new Error("killed at its limit")) });
+    const state = await startRun(fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] }), ports);
+    repo.git("config", "include.path", "pipe");
+    const pipe = join(repo.dir, ".git/pipe");
+    execFileSync("mkfifo", [pipe]);
+    const git = createGit(repo.env);
+    // Any other git would wait for good.
+    const short = { ...git, head: (root: string) => git.head(root, 300) };
+    const said = whereLines(state, short, repo.dir);
+    expect(said).toContain(`branch: ${state.branch}\nworktree: ${state.root}\n`);
+    expect(said).toMatch(
+      new RegExp(
+        "\\ngit: git did not say in 0\\.3s which commit HEAD names: a file it reads, such as \\.git/config or one that " +
+          `includes, may be a pipe\\. Look at that file, then pharn-loop status ${state.id} says the rest\\n$`,
+      ),
+    );
+    rmSync(pipe);
+    const rest = whereLines(state, short, repo.dir);
+    expect(rest).toContain("not committed: the work of the last turn");
+    expect(rest).not.toContain("\ngit: ");
+    // Where git gives another error, the summary says what it can.
+    const fails = { ...git, head: () => git.head(join(repo.dir, "none")) };
+    expect(whereLines(state, fails, repo.dir)).toBe(rest);
+  });
+
   test("a filter that a turn sets does not run, since its turn is not committed: what the turn wrote stays in the worktree", async () => {
     const repo = newRepo({ ".gitattributes": "code.txt filter=x\n" });
     const marker = join(scratchDir(), "ran");
@@ -993,7 +1024,7 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     expect(repo.git("rev-parse", branch).trim()).toBe(ran.state.base);
     const says =
       "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
-      "commands, changed since the run recorded them:\n" +
+      "commands, changed since the run recorded them, by the run, by you or by a tool of yours:\n" +
       '  git hook ".git/hooks/pre-commit": was not there; is a file of 1 byte, sha256 2d711642b726, mode 644\n' +
       '  git setting "core.hookspath": was "hooks" in ".git/config"; is "x\\u001b" in ".git/config"\n' +
       "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is refused " +
@@ -1063,6 +1094,46 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
       GATE,
     );
     expect(ran.state.stop).toMatchObject({ stop: "green" });
+  });
+
+  test.each<[string, string, string]>([
+    [
+      "husky 9 writes in .husky/_, which core.hooksPath names",
+      ".husky/_",
+      "mkdir -p .husky/_ && printf '*' > .husky/_/.gitignore && printf 'true\n' > .husky/_/pre-commit && chmod +x .husky/_/pre-commit",
+    ],
+    ["pytest writes in its cache", "", "mkdir .pytest_cache && printf '*\n' > .pytest_cache/.gitignore"],
+  ])(
+    "a turn that leaves the .gitignore that %s ends green, and the commit does not hold it (CORE-1625)",
+    async (_, hooks, leaves) => {
+      const repo = newRepo({ ".husky/pre-commit": "true\n" });
+      if (hooks) repo.git("config", "core.hooksPath", hooks);
+      const turn = `${agent({ steps: [{ write: "code.txt", content: "changed\n" }] })} && ${leaves}`;
+      const ran = await run(repo, turn, GATE);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(repo.git("diff", "--name-only", ran.state.base, ran.state.squash as string)).toBe("code.txt\n");
+    },
+  );
+
+  test("what a run beside this one sets in the repository during a turn stops this one too, and both name it (CORE-1625)", async () => {
+    const repo = newRepo();
+    const turn = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
+    const adds = `${turn} && git remote add up https://h.invalid/x`;
+    const gates = [WRITES_COVERAGE];
+    let beside: RunState | undefined;
+    const ports = fixturePorts(repo);
+    const waits: Ports["agent"] = {
+      ...ports.agent,
+      run: async (request) => {
+        const options = fixtureRun(repo, { task: TASK, agent: adds, gates });
+        beside = await startRun(options, fixturePorts(repo));
+        return await ports.agent.run(request);
+      },
+    };
+    const state = await startRun(fixtureRun(repo, { task: TASK, agent: turn, gates }), { ...ports, agent: waits });
+    const names = ['git setting "remote.up.fetch"', 'git setting "remote.up.url"'];
+    expect(beside?.stop).toEqual(settingsChanged("build (iteration 1)", ...names));
+    expect(state.stop).toEqual(settingsChanged("build (iteration 1)", ...names));
   });
 
   test("a gate command that sets a program stops the run before the next one starts git", async () => {

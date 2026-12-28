@@ -868,6 +868,15 @@ describe("ignored gate files", () => {
     ]);
     expect(ignoredChanges({ a: "1" }, { a: "1" })).toEqual([]);
   });
+
+  test("passes over a new .gitignore where a round follows, and over nothing else", () => {
+    const before = { ".gitignore": "1", "a/.gitignore": "1" };
+    const after = { "a/.gitignore": "2", ".venv/.gitignore": "3", "b/.npmrc": "3", "b/x.gitignore": "3" };
+    const rest = ['ignored file ".gitignore"', 'ignored file "a/.gitignore"'];
+    const others = ['ignored file "b/.npmrc"', 'ignored file "b/x.gitignore"'];
+    expect(ignoredChanges(before, after, true)).toEqual([...rest, ...others]);
+    expect(ignoredChanges(before, after)).toEqual([rest[0], 'ignored file ".venv/.gitignore"', rest[1], ...others]);
+  });
 });
 
 describe("the default gate files", () => {

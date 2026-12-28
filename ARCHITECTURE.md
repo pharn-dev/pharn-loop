@@ -290,7 +290,8 @@ interface, and a test checks the import boundary.
   tools, and the gate files, a default list of runners' and tools' settings plus the project's own
   (`gateFiles`), every program git holds in a `node_modules/.bin`, with the file a link there leads to, and the
   files the setup command reaches, followed by the words that name them to any depth, with those git ignores held
-  against a record taken before the first agent turn. The repository's
+  against a record taken before the first agent turn, but for a new `.gitignore` that a build or fix turn leaves there,
+  which the round's start removes. The repository's
   hooks and git settings, which no commit holds, are held against a record too, taken once,
   just before the first agent turn: a turn, a later setup command or a gate command that changes one
   stops the run, and nothing in the repository is turned off or written. A turn is compared before

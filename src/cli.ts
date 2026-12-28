@@ -2507,9 +2507,17 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * stopped on the repository's hooks or git settings, what each was and is (`settingLines`), or on a ref that hides part of
  * the run's change, what it holds (`refLines`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
- * configuration came from, and whether its commits changed it (`configLines`).
+ * configuration came from, and whether its commits changed it (`configLines`). Where git gives no answer (`noAnswer`), only
+ * where the work is and why git says nothing.
  */
-function whereLines(state: RunState, git: Git, root: string): string {
+export function whereLines(state: RunState, git: Git, root: string): string {
+  const silent = noAnswer(state, git, root);
+  if (silent !== null) {
+    return (
+      `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}` +
+      `git: ${escapeControlCharacters(silent)}. Look at that file, then pharn-loop status ${state.id} says the rest\n`
+    );
+  }
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${uncommittedLine(state, git, root)}${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
@@ -2537,6 +2545,20 @@ function whereLines(state: RunState, git: Git, root: string): string {
     configLines(state, git, root) +
     testFirstLines(state, git, root)
   );
+}
+
+/**
+ * Why git says nothing in the repository of `state`, a run stopped since its settings could not be read, or null when it
+ * answers. Each of the summary's gits would wait as long as the first.
+ */
+function noAnswer(state: RunState, git: Git, root: string): string | null {
+  if (state.stop === null || state.gitSettingChanges !== null) return null;
+  try {
+    git.head(root);
+    return null;
+  } catch (error) {
+    return error instanceof ReadTimeLimitError ? error.message : null;
+  }
 }
 
 /**
@@ -2714,9 +2736,10 @@ function settingLines(state: RunState): string {
     ? "The driver did not commit the turn's work"
     : "The branch above holds the turn's work";
   const asked = state.stop.cause === "task-unclear";
+  const changes = state.gitSettingChanges.map((line) => `  ${line}\n`).join("");
   return (
     "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
-    `commands, changed since the run recorded them:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
+    `commands, changed since the run recorded them, by the run, by you or by a tool of yours:\n${changes}` +
     (asked
       ? "to go on: undo that before you answer, which is refused otherwise\n"
       : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is " +

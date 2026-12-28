@@ -468,6 +468,8 @@ export interface Ports {
     tree: string;
     watch: GateWatch;
     ignored: Record<string, string> | null;
+    /** True after an agent turn that a round follows, which removes each file git ignores that `ignored` does not hold. */
+    roundFollows?: boolean;
     conversions: Conversions;
     objects?: string | undefined;
   }) => readonly string[];

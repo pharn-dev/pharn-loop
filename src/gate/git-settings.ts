@@ -39,7 +39,7 @@ const HARMLESS: readonly { key: RegExp; value?: RegExp }[] = [
  * A line of a value that a git-lfs before 3.8.1 takes for a setting of its own: it reads git's listing line by line, each
  * cut at its first `=`.
  */
-const FORGED_LINE = /\n\s*[a-z0-9-]+\.[^\n=]*=/i;
+const FORGED_LINE = /\n[^\S\n]*[a-z0-9-]+\.[^\n=]*=/i;
 
 /** True when a change of the setting `key`, of value `value`, stops no run. */
 export const isHarmless = (key: string, value: string): boolean =>
@@ -52,8 +52,11 @@ const GIT_DIRECTORY = "git directory of the worktree";
 const INCLUDE = /^include(?:if\..*)?\.path$/s;
 /** The settings and the variables that name a directory git takes hooks or programs from. */
 const DIRECTORIES = /^(?:core\.hookspath|init\.templatedir|GIT_TEMPLATE_DIR|GIT_EXEC_PATH)$/;
-/** The variables that can name a program: not one that names a configuration, which is read as one, or a trace git writes. */
-const VARIABLES = /^(?:GIT_(?!CONFIG|TRACE)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER)$/;
+/**
+ * The variables that can name a program, and GIT_CONFIG, the file that `git config` alone reads: not one that names a
+ * configuration every git reads, which is read as one, or a trace git writes.
+ */
+const VARIABLES = /^(?:GIT_(?!CONFIG_|TRACE)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER)$/;
 /** The settings that name no file but a trace git writes, another after each command, or none at all, and can be many. */
 const NAME_NO_FILE = /^(?:trace2\.|branch\.|remote\..*\.fetch$)/s;
 
@@ -118,10 +121,20 @@ function contentOf(path: string): Content {
  * nor the record says the value.
  */
 const SECRET_KEY = /^credential\.|extraheader|cookie|proxy$|(?<!ask)pass|token|secret|key|auth|smtpuser/i;
-const SECRET_VALUE = /authorization|bearer|passw|sshpass|token|secret|key\s*[:=]|\bgh[a-z]_|\S:\S+@|\s(?:-u|--user)\b/i;
-/** `text` without the user, the password and the query of each URL in it, which can hold a key. */
-const withoutCredentials = (text: string): string =>
-  text.replace(/\/\/\S*@/g, "//").replace(/(:\/\/[^\s?]*)\?[^\s'"]*/g, "$1?…");
+const SECRET_VALUE =
+  /authorization|bearer|passw|sshpass|token|secret|key\s*[:=]|\bgh[a-z]_|(?<!\S)\S[^\s:]*:\S+@|\s(?:-u|--user)\b/i;
+/**
+ * `text` without the user, the password and the query of each URL in it, which can hold a key. In one pass over it: a turn
+ * can write a value of any length.
+ */
+export const withoutCredentials = (text: string): string =>
+  text
+    .replace(/\S+/g, (word) => {
+      const user = word.indexOf("//") + "//".length;
+      const end = word.lastIndexOf("@");
+      return word.includes("//") && end >= user ? word.slice(0, user) + word.slice(end + 1) : word;
+    })
+    .replace(/(:\/\/(?:(?!:\/\/)[^\s?])*)\?[^\s'"]*/g, "$1?…");
 const SHOWN_AT_MOST = 200;
 
 /** What a stop shows of the value of the setting `key`, as text. */
@@ -173,9 +186,14 @@ function wordsOf(value: string, home: string): string[] {
   return [...new Set(words.map((word) => fromHome(word, home)))];
 }
 
-/** What follows a command or a variable in the words of `value`, as `/x.sh` in `"$(git rev-parse --git-common-dir)/x.sh"`. */
+/**
+ * What follows a command or a variable in the words of `value`, as `/x.sh` in `"$(git rev-parse --git-common-dir)/x.sh"`:
+ * as it is written, and with every quote and backslash out, as the shell reads `"$(...)"/'x.sh'` and `$(...)/x\.sh`.
+ */
 const endsOf = (value: string): string[] =>
-  [...value.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end);
+  [value, value.replace(/\\(.)|['"]/gs, "$1")].flatMap((written) =>
+    [...written.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end),
+  );
 
 /** How a reading takes what it cannot read, and whose hooks and settings it takes. */
 export interface ReadingOptions {

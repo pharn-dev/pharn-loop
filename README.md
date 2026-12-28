@@ -130,7 +130,7 @@ on also one git ignores, one of the repository's hooks, a setting in its `.git/c
 stops the run `needs-person (gate-command-changed)`; the setup command or an entry command before any
 turn, which run on the base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. The setup command may write hooks and git settings, as an install of husky does, when it writes the same ones each time; a turn that
 installs a hook tool for the first time stops the run, and the next run starts once you undo it or say with
-`pharn-loop git-settings accept` that it is yours. After such a run, or one that was killed, any change there since it recorded them needs the same. A hook that a build turn writes where git ignores it in the run's
+`pharn-loop git-settings accept` that it is yours. After such a run, or one that was killed, any change there since it recorded them needs the same. A hook or a new `.gitignore` that a build turn writes where git ignores it in the run's
 worktree stops nothing, since the next round removes it. A file
 nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list
 and what is left out.

@@ -26,7 +26,7 @@ import type { LeftRunning, SquashRequest } from "../../src/driver/ports.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
-import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { createGit, type Git, gitProgram, LOCATION_VARIABLES, ReadTimeLimitError, worktreeEnv } from "../../src/git.js";
 import { runStep } from "../../src/process.js";
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
@@ -3616,5 +3616,36 @@ describe("hooks", () => {
     // git run by hand in that repository runs it, as before.
     repo.git("-C", nested, "status", "--porcelain");
     expect(existsSync(marker)).toBe(true);
+  });
+});
+
+describe("head", () => {
+  test("gives up at its limit where git does not say which commit HEAD names, as when the configuration includes a pipe (CORE-1625)", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const commit = repo.git("rev-parse", "HEAD").trim();
+    expect(git.head(repo.dir)).toBe(commit);
+    repo.git("config", "include.path", "pipe");
+    execFileSync("mkfifo", [join(repo.dir, ".git/pipe")]);
+    let error: unknown;
+    try {
+      git.head(repo.dir, 300);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ReadTimeLimitError);
+    expect((error as Error).message).toBe(
+      "git did not say in 0.3s which commit HEAD names: a file it reads, such as .git/config or one that includes, may be a pipe",
+    );
+    rmSync(join(repo.dir, ".git/pipe"));
+    expect(git.head(repo.dir)).toBe(commit);
+  });
+
+  test("gives git's own error where there is no commit", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("symbolic-ref", "HEAD", "refs/heads/none");
+    expect(() => createGit(repo.env).head(repo.dir)).toThrow(/git rev-parse HEAD failed: /);
   });
 });

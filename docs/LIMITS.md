@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-five, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -726,7 +726,7 @@
   - **Code that a program in `.git` writes, when a setting of yours names it in a way that only a shell resolves.** An alias
     `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
     `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
-    the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed.
+    the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed, quoted or not.
   - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
     over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
@@ -1676,20 +1676,24 @@
   - **The gate files git ignores**: just before the run's first agent turn, the driver records each
     file that matches the same patterns and that git ignores, by `.gitignore` or by the repository's
     `info/exclude`, with a hash of its content. After each later step, a file added, removed or
-    changed against that record is a difference, named `ignored file`. Before that turn there is no
+    changed against that record is a difference, named `ignored file`. A new `.gitignore` that a build or fix turn leaves
+    where git ignores it, as pytest, ruff, `python3 -m venv` and husky write in a directory of their own, stops nothing: the
+    round's start removes it. Before that turn there is no
     record: a gate file git ignores that the setup command writes, and an entry command reads, is
     not compared.
   - **The repository's hooks and git settings** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)), which no commit holds and which
     decide what git runs and says in the setup and gate commands: each file of `.git/hooks`, a `.sample` that changes included, and of
     the directory `core.hooksPath` names; each setting of `.git/config`, of `config.worktree` and of the files they
     include, whatever an include's condition says; `.git/info/attributes` and `grafts`; and each file in the repository's git directory
-    or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper. A worktree
+    or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper or the file of `GIT_CONFIG`,
+    which `git config` alone reads. A worktree
     that was there at the record counts to the end of the run, also when git's record of it is moved away. Where a
     symbolic link leads counts, and so does a directory that cannot be listed. So do the hooks, settings and attributes in
     the git directory of each submodule checked out in the run's worktree, from one gate command of a round to the next: a
     round makes those directories again. Nothing is turned off, and nothing in your repository is written: your
     hooks and helpers run in these commands as they do for you. The gits that read all this are the driver's, which run no hook
-    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes.
+    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes. When git gives no answer at all, as when a file it reads
+    is a pipe, the run stops `terminal (git-error)` within about five minutes, and the summary says so.
     - **When.** They are recorded once, just before the run's first agent turn, after the entry's setup and gate commands.
       They are held against that record after each agent turn, before the driver commits it, so that no filter the turn set
       runs in that commit, and again after the commit; after each later setup command; and after each gate command, before
@@ -1705,7 +1709,7 @@
       or a setting.
     - **What git ignores in the run's worktree** goes at the start of a round, so it may be gone. A hook that a build or
       fix turn writes there stops nothing, since a round follows, as with an `npm install` that installs husky's `.husky/_`
-      where `core.hooksPath` names it already. One that `gateFiles` covers stays in a round, and counts. One that a test turn, a setup or a gate command writes there counts.
+      where `core.hooksPath` names it already. The `.gitignore` that such a tool writes beside them stops nothing either. A hook that `gateFiles` covers stays in a round, and counts. One that a test turn, a setup or a gate command writes there counts.
     - **What a stop says.** The stop names each hook, setting and file, and the summary and `status` say for each what
       it was and is, as text, also after a turn that failed or asked questions. The run's state, a file in your git directory
       that only your account may read, holds a hash and the same text. No value is in either for a key that names a password, a token, a key, a header, a proxy or a
@@ -1763,7 +1767,9 @@
       `git maintenance register`. Claude Code's sandbox and Codex's do not let a turn write
       there at all. What **you** or a tool of yours does in your checkout while a run goes on counts too: `git push -u` of a
       branch of yours, a branch deleted that tracked one, a hook tool installed for the first time, a remote added, and
-      what `gh`, Git Town and a credential manager note in the repository's configuration stop the run.
+      what `gh`, Git Town and a credential manager note in the repository's configuration stop the run. So does the turn of
+      another run in the same repository: runs share `.git/config`, so a remote that one adds stops each other run that has
+      recorded it, and the next `run` asks for each.
       How often a real agent's turn does one of these is not measured
       ([CORE-1365](https://linear.app/pharn-dev/issue/CORE-1365)).
     - **What stops nothing**, since its value names no program, no file that runs and no place code is taken from, and no
@@ -2861,7 +2867,8 @@
   - An ordinary turn of Claude Code 2.1.346 and Codex 0.170.0 leaves nothing, and a job their shell left in the background
     is ended ([measured](../measurements/left-running.md) on macOS, with a stand-in for the model). Not measured: their MCP
     servers, hooks and plugins, a template command, and either of them on Linux.
-  - **Runs that go on side by side do not stop each other.** On macOS each driver gives its steps a nice value that no
+  - **What a step leaves running does not stop a run beside this one.** A hook or a git setting that one changes does
+    (above, "The repository's hooks and git settings"). On macOS each driver gives its steps a nice value that no
     other driver on the machine gives: it keeps a process of its own, `pharn-loop-mark` in a list of processes, whose
     command line says that value, and takes another when it finds its own there. What a step of another run left is so told
     from this one's, also after that run has ended, when it was there for 5 seconds before. On Linux each driver has numbers

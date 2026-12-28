@@ -54,7 +54,8 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   git holds in a node_modules/.bin at any depth is one too (LOCAL_PROGRAM), and so is the file a link there leads to.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
-//   node_modules among them, is not read.
+//   node_modules among them, is not read. A new `.gitignore` that a build or fix turn leaves there does not count: the
+//   round's start removes it (CORE-1625).
 // What is not followed: a file a command executes or reads that no pattern lists and no word names, a path a script
 // computes, a file inside a directory git ignores as a whole, a workspace's own package.json but its install scripts and
 // the programs it links, a script the base does not define, the text of a file inside a submodule that neither the checkout
@@ -481,10 +482,21 @@ export function ignoredGateFiles(
   return files;
 }
 
-/** The ignored gate files added, removed or changed from `before` to `after`, each as `ignored file "<path>"`. */
-export function ignoredChanges(before: Record<string, string>, after: Record<string, string>): string[] {
+/**
+ * The ignored gate files added, removed or changed from `before` to `after`, each as `ignored file "<path>"`. A new
+ * `.gitignore` counts for nothing where a round follows, which removes it with what it ignores: a tool that a turn runs
+ * writes one in a directory of its own, as husky does in `.husky/_`, pytest and ruff in their caches and Python in `.venv`.
+ */
+export function ignoredChanges(
+  before: Record<string, string>,
+  after: Record<string, string>,
+  roundFollows = false,
+): string[] {
+  const goes = (path: string): boolean =>
+    roundFollows && !Object.hasOwn(before, path) && posix.basename(path) === ".gitignore";
   const paths = new Set([...Object.keys(before), ...Object.keys(after)]);
   return [...paths]
+    .filter((path) => !goes(path))
     .filter(
       (path) =>
         (Object.hasOwn(before, path) ? before[path] : null) !== (Object.hasOwn(after, path) ? after[path] : null),
@@ -600,7 +612,7 @@ export function createGateChangesPort(
         ];
       });
   }
-  return ({ root, base, tree, watch, ignored, conversions, objects }) => {
+  return ({ root, base, tree, watch, ignored, roundFollows, conversions, objects }) => {
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
@@ -615,7 +627,7 @@ export function createGateChangesPort(
       ...installScripts(root, base, id, changed, watch.scripts, "", objects),
       ...gateFiles(root, base, changed, gateFileMatcher(watch.files), "", objects),
       ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions, objects),
-      ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
+      ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch), roundFollows)),
     ];
   };
 }
