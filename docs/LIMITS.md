@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but sixty, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but sixty-one, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -730,14 +730,27 @@
     file into the run's new worktree, and no run compares it ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)).
   - **Code that a file of the commit writes the same way when a hook you installed runs it.** Your hook runs
     `tools/hook.sh`, as husky's runs `.husky/pre-commit`; a turn changes that file, and a `git fetch` in the setup
-    command runs the hook. The hook itself did not change, so it does not stop the run (below), and its text does
-    not say which files it reaches. A file of the commit that a git setting of yours names is the same. The diff shows
-    the change. A maintainer decides what to do about it
-    ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+    command runs the hook. The hook itself did not change, so it does not stop the run (below). A file of the commit
+    that a git setting of yours names is the same. The diff shows the change. This is a limit
+    ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)): a hook's text does not say which files it reaches, and
+    with your hooks turned off a gate command that runs them would pass over what they refuse. The text of the hooks that
+    husky 9.1.7 and lefthook 2.3.3 install was read in their sources; neither tool was run. Each hook of husky runs one
+    script, which finds your file by the hook's own name. Each hook of lefthook starts `lefthook run` with the hook's
+    name, and names a file of yours only where your configuration sets `rc` or `lefthook`.
+    - **To have a run stop for it, name in `gateFiles` each file that the hook runs or reads**: here `tools/hook.sh`; for
+      husky `.husky/*`, which also stops a turn that adds a hook there; for lefthook its configuration file, such as
+      `lefthook.yml`, and its scripts, `.lefthook/*/*`.
+    - **That covers the files you name, and not what they run in turn.** Where `.husky/pre-commit` runs `sh scripts/x.sh`,
+      a turn that edits `scripts/x.sh` still ends green, and its code runs. Name `scripts/x.sh` too. Where it runs
+      `npm test`, as `husky init` writes it, a turn that edits the `test` script does not stop the run either, unless a gate
+      or setup command runs that script.
   - **Code that a program in `.git` writes, when a setting of yours names it in a way that only a shell resolves.** An alias
     `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
-    `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
-    the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed.
+    `x.sh` does not stop it. This is a limit ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). Nothing shows
+    that change: no commit holds the file, and it stays there after the run, for the next time you use the alias. To list
+    the program in `gateFiles` does not help: a run takes a path under `.git/` there, and it matches nothing
+    ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). Write the path after the command, as in
+    `"$(git rev-parse --git-common-dir)/x.sh"`, and a run follows it.
   - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
     over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
@@ -772,6 +785,10 @@
     nothing, and the next one takes the ref for yours. A limit
     ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): to ask about every ref that led elsewhere since would refuse
     after each `git fetch` and each commit of yours. After a run that was killed, `git fetch` puts `origin/main` right.
+    A run that is killed once its stop is on record, and before it has read the refs a last time, leaves the next one the same
+    way: that reading takes a moment, or up to two minutes when a turn made thousands of tags. The stop then names the ref, and
+    `status` and `resume` say that the next `run` is refused, but it is not. Put back what the stop names
+    ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)).
   - **The same, when the commits of the run whose turn left the ref there do not hold the change.** The turn commits the
     change, moves `origin/main` to that commit and takes the change back from its branch. The run can then end red, on a
     question or on a git setting the turn changed too. No ref hides what that run changed, so none is kept, and the next
@@ -783,8 +800,12 @@
     then fail on that file, so you remove it by hand, and git takes the tag for `origin/main`. A file that nobody may read
     does the same once you give it back its mode ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). When git says
     `ignoring broken ref` or `bad object refs/…`, remove the file, then look at what `git show-ref <name>` prints and remove
-    what is not yours, before the next run. To close this gap and the one before it, the next run has to compare each ref with
-    where the earlier run found it, wherever that run left it.
+    what is not yours, before the next run.
+  - **The same, when a process that the turn left running moved the ref once that run had stopped.** The run stops for such a
+    process and reads the refs while it runs. The next `run` waits until it has ended and then compares the hooks and settings, but
+    not the refs ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). `resume` of the run that stopped does compare them,
+    and `git fetch` puts `origin/main` right. To close this gap and the two before it, the next run has to compare each ref with
+    where the earlier run found it, wherever it leads by then.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -1912,14 +1933,20 @@
         the turn's branch answers, or that reads the reflog (`--fork-point`, `main@{1}`); a new tag, on a commit that is not in the
         run's history, that a gate finds by its version or its date; what the next run asks of a run that was killed (known gap
         above), or of one whose commits do not hold what its turn left a ref at, or that left a packed ref behind a file of the
-        same name that you then remove by hand (known gaps above);
+        same name that you then remove by hand, or a process that moves a ref once the run has stopped (known gaps above);
         a replace ref that holds no id, on which a gate command's git fails; a new ref of another name than those four, which a gate asks for
         only when it is there, as some scripts do for `origin/HEAD` (known gap above,
         [CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)); a commit that a gate names by a short id, which git takes for a
         new branch of that name first; a ref that one gate command moves and puts back before it exits; and the refs of a submodule.
       - Each comparison takes about 0.1 s when nothing moved, and 0.5 s with 10,000 refs in `packed-refs`, as after a clone.
         Refs that are each a file of their own take longer, 5,000 of them about 1 s, until `git gc` packs them.
-        The one at the run's end takes about 1 s more with 10,000 refs when there is a new one.
+        The one at the run's end takes about 1 s more with 10,000 refs when there is a new one, and about 3 s more when all the
+        others moved too or are gone.
+    - **A tool that starts git without the variables it was given** does not get past this: the run stops for the change
+      of the setting itself, whatever environment the command's git has. One known form is not covered
+      ([CORE-1671](https://linear.app/pharn-dev/issue/CORE-1671)): a `GIT_CONFIG_GLOBAL` of yours hides a `~/.gitconfig`
+      that names a program in `.git`, a turn changes that program, and a gate command's tool clears the variable. The
+      record is read with your environment, so it does not hold that program.
     - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
       setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
       that only a shell resolves (known gap above); the replace refs of a submodule, which each round makes again; `.git/shallow`,
