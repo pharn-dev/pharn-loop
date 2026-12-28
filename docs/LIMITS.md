@@ -760,8 +760,8 @@
     tree**, as `src/.git/info/exclude`, when a later gate command searches with ripgrep. git lists nothing in such a directory
     ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)).
   - **A change in a file that a `.ignore` above the run's worktree names**, when a gate command searches with ripgrep, which
-    reads the `.ignore` of every directory above. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) keeps
-    a turn from writing one there.
+    reads the `.ignore` of every directory above. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), the
+    whole run in a container, is planned to keep a turn from writing one there. It is not there yet.
   - **A change that a gate command does not look at, since the turn deleted the ref the command compares with.** In
     `git diff --name-only origin/main HEAD | xargs lint` the shell loses git's error, and the linter gets no file. This is a
     limit ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): `git fetch --prune` and `git branch -d` delete refs too
