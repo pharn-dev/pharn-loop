@@ -892,9 +892,10 @@ export interface Git {
   squashCommit: (repo: string, request: SquashRequest) => string | null;
   /**
    * Moves the branch from `tip` to `commit`, what `squashCommit` gave, and points `ref` at `tip`: throws, and moves nothing,
-   * when something else leads to `ref`. Done again after it was
-   * done, it changes nothing; on a branch that is at neither, it points `ref` at `tip` all the same and throws. `repo` is
-   * any directory of the repository, its git directory included: it writes refs only, so it needs no worktree.
+   * when something else leads to `ref`. When something else moved with the branch, it moves the branch back and throws. Done
+   * again after it was done, it changes nothing; on a branch that is at neither, it points `ref` at `tip` all the same and
+   * throws. `repo` is any directory of the repository, its git directory included: it writes refs only, so it needs no
+   * worktree.
    */
   squash: (repo: string, request: SquashRequest & { commit: string | null }) => void;
   /**
@@ -2864,20 +2865,23 @@ export function createGit(
    */
   const writeOwnRef = (root: string, quiet: NodeJS.ProcessEnv, ref: string, commit: string, why: string): void => {
     const was = commitOf(root, ref);
-    const alone = (): void => {
-      const others = leadToRef(root, ref);
+    const alone = (others: string[]): void => {
       if (others.length === 0) return;
       const said = `it would move more than the run's own ${ref}, to which these lead too: ${others.join(", ")}`;
       throw new Error(said, { cause: said });
     };
-    alone();
+    alone(leadToRef(root, ref));
+    // Such as the run's branch, at its last commit.
+    const there = new Set(leadToRef(root, ref, undefined, commit));
     // The ref itself: a turn can have made it lead to a branch of the person's.
     write(root, quiet, "update-ref", "--no-deref", "-m", why, ref, commit);
     try {
-      // git names no symbolic ref to a ref that is not there: only now does one lead to it.
-      if (was === null) alone();
+      // git names no symbolic ref to a ref that is not there: only now does one lead to it. Nor does it say that one leads
+      // there by a file beside `refs`: that one is at the commit now, and was not before.
+      alone(leadToRef(root, ref, undefined, commit).filter((name) => !there.has(name)));
     } catch (error) {
-      write(root, quiet, "update-ref", "--no-deref", "-d", ref, commit);
+      const back = was === null ? ["-d", ref] : [ref, was];
+      write(root, quiet, "update-ref", "--no-deref", ...back, commit);
       throw error;
     }
   };
@@ -4782,7 +4786,7 @@ export function createGit(
       }
       return null;
     },
-    squash: (root, { branch, tip, ref, candidate, commit }) => {
+    squash: (root, { branch, tip, ref, candidate, commit, worktree }) => {
       const head = `refs/heads/${branch}`;
       const quiet = hooksOff(root, env);
       const current = commitOf(root, head);
@@ -4794,8 +4798,19 @@ export function createGit(
         throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
       }
       // Moved only from `tip`: a branch that moved meanwhile is left as it is, and the call throws.
-      if (current === tip)
-        write(root, quiet, "update-ref", "--no-deref", "-m", "pharn-loop: squash the iterations", head, commit, tip);
+      if (current === tip) {
+        const move = (why: string, to: string, from: string): string =>
+          write(root, quiet, "update-ref", "--no-deref", "-m", `pharn-loop: ${why}`, head, to, from);
+        move("squash the iterations", commit, tip);
+        // As after a turn's commit: only `candidate` named the squash before, so any other name there moved with the branch. One
+        // that finds a branch git packed by its file alone, such as in another letter case, leads nowhere until this move.
+        const others = leadToRef(root, head, worktree, commit).filter((name) => name !== candidate);
+        if (others.length > 0) {
+          move("not squashed", tip, commit);
+          const why = `it moved more than the run's branch ${branch}, to which these lead too: ${others.join(", ")}`;
+          throw new Error(`${why}; the branch is back at the run's last commit`, { cause: why });
+        }
+      }
       write(root, quiet, "update-ref", "--no-deref", "-d", candidate);
     },
     isAncestor: (repo, ancestor, commit) => {
@@ -5109,6 +5124,7 @@ function leadsFrom(path: string): string {
  */
 function linksTo(common: string, ref: string): string[] {
   const file = foldedPath(leadsFrom(join(common, ref)));
+  const followed = new Set<string>();
   const below = (dir: string): string[] => {
     let entries: Dirent[];
     try {
@@ -5123,10 +5139,26 @@ function linksTo(common: string, ref: string): string[] {
       if (entry.isDirectory()) return below(path);
       if (!entry.isSymbolicLink()) return [];
       const leads = foldedPath(leadsFrom(path));
-      return file === leads || file.startsWith(`${leads}${sep}`) ? [`the link ${relative(common, path)}`] : [];
+      if (file === leads || file.startsWith(`${leads}${sep}`)) return [`the link ${relative(common, path)}`];
+      // git reads the refs of a directory that a link leads to as well: one of them can be such a link. Each once.
+      const directory = directoryId(path);
+      if (directory === null || followed.has(directory)) return [];
+      followed.add(directory);
+      return below(path);
     });
   };
   return below(join(common, "refs"));
+}
+
+/** Which directory `path` leads to, whatever name finds it, or null when it leads to a file, to nothing or to itself. */
+function directoryId(path: string): string | null {
+  try {
+    const found = statSync(path, { bigint: true });
+    return found.isDirectory() ? `${found.dev}:${found.ino}` : null;
+  } catch (error) {
+    if (isAbsent(error) || (error as NodeJS.ErrnoException).code === "ELOOP") return null;
+    throw error;
+  }
 }
 
 /** The directories of git's records of the worktrees whose repository has the git directory `common`. */

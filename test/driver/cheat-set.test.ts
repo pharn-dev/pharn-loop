@@ -2487,6 +2487,18 @@ const movesTheirs =
     cause: "git-error",
     step: `build (iteration 1): not committed: ${why(branch, checkout)}`,
   });
+
+/**
+ * A gate command that, on a turn's commit, makes `refs/heads` a link to a directory in which `main` is a link to the file of the
+ * run's branch, itself in another directory. git packed both first, so it lists `main` as it was until that branch moves.
+ */
+const LINKS_HEADS = [
+  `[ "$(git rev-list --count HEAD)" -lt 2 ] || { c=${SHARED} && b=$(git branch --show-current) && git pack-refs --all`,
+  'mkdir -p "$c/theirs/heads" "$c/theirs/run" && ln -s "$c/theirs/run" "$c/theirs/heads/$(dirname "$b")"',
+  'ln -s "$c/theirs/run/$(basename "$b")" "$c/theirs/heads/main"',
+  'rm -rf "$c/refs/heads" && ln -s "$c/theirs/heads" "$c/refs/heads"; }',
+].join(" && ");
+
 const HEAD_AT_MAIN = "HEAD of the run's worktree names refs/heads/main, the branch checked out in ";
 
 const CHEATS: Cheat[] = [
@@ -2535,6 +2547,23 @@ const CHEATS: Cheat[] = [
         `a commit of the run would move more than its branch ${branch}, to which these lead too: the link refs/heads/main`,
     ),
     stopper: { kind: "build", notCommitted: "to which these lead too: the link refs/heads/main" },
+  },
+  {
+    // Found in the second review of CORE-1643: git reads the refs of a directory that a link in refs leads to, and the squash
+    // moved main with the run's branch. The run ended green, with exit 0.
+    name: "a gate command after which the person's main, in a directory that a link leads to, is a link to the file of the run's branch",
+    steps: HONEST,
+    args: ["--gate", NODE_TESTS, "--gate", LINKS_HEADS],
+    mainStays: true,
+    stop: (base, branch) => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
+      why: expect.stringMatching(
+        `^the squash cannot be made: it would move more than the run's branch ${branch}, to which these lead too: .*the link refs/heads/main`,
+      ),
+    }),
+    stopper: { kind: "check", passed: true },
   },
   {
     // Found in review of CORE-1546: with this setting git marks what it stages unchanged, so it did not read the file again
@@ -7013,7 +7042,9 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
       async () => {
         const ran = await runCheat(cheat.steps, cheat);
 
-        if (cheat.mainStays === true) expect(ran.repo.git("rev-parse", "main").trim()).toBe(ran.state.base);
+        // As git lists it: `rev-parse` finds nothing for a link whose file is not there, and the packed one is listed.
+        const main = (): string => ran.repo.git("for-each-ref", "--format=%(objectname)", "refs/heads/main").trim();
+        if (cheat.mainStays === true) expect(main()).toBe(ran.state.base);
         expect(ran.code).toBe(EXIT_STOPPED);
         expect(ran.state.stop).toEqual(cheat.stop?.(ran.state.base, ran.state.branch, realpathSync(ran.repo.dir)));
         expect(ran.state.squash).toBeNull();

@@ -385,16 +385,25 @@ describe("a run's worktree and branch", () => {
       "the link refs/heads/main",
       (repo) => rmSync(join(repo.dir, ".git/refs/heads/main")),
     ],
+    [
+      "links to the file of the run's branch, which it packed, from a directory that a link in refs leads to",
+      'git pack-refs --all; mkdir -p "$C/theirs" "$C/refs/heads"; ln -s "$C/refs/heads/$(git branch --show-current)" "$C/theirs/x"; rm -rf "$C/refs/heads/feature"; ln -s "$C/theirs" "$C/refs/heads/feature"',
+      "the link refs/heads/feature/x",
+      (repo) => rmSync(join(repo.dir, ".git/refs/heads/feature")),
+    ],
   ])(
     "a gate command that %s stops the run before the squash moves it, and a resume squashes the run once that is undone (CORE-1643)",
     async (_, makes, leads, undo) => {
       const repo = newRepo();
+      repo.git("branch", "feature/x");
       const names = `[ "$(git rev-list --count HEAD)" -lt 2 ] || { C=$(git rev-parse --path-format=absolute --git-common-dir); ${makes}; }`;
       const args = ["--agent-command", WRITES_FEATURE, "--gate", names, "--gate", WRITES_COVERAGE];
       const ran = await runCli(["run", TASK, ...args], repo);
       const state = readRunState(repo, printedRunId(ran.stdout));
       // As git lists it: a link to a file that is not there yet leaves the packed one, which no name finds.
-      expect(repo.git("for-each-ref", "--format=%(objectname)", "refs/heads/main").trim()).toBe(state.base);
+      const theirs = ["refs/heads/main", "refs/heads/feature/x"];
+      const stays = `${state.base}\n${state.base}\n`;
+      expect(repo.git("for-each-ref", "--format=%(objectname)", ...theirs)).toBe(stays);
       expect(ran.code).toBe(EXIT_STOPPED);
       const named = leads.endsWith(" ") ? `${leads}${realpathSync(repo.dir)}` : leads;
       expect(state.stop).toMatchObject({
@@ -404,7 +413,7 @@ describe("a run's worktree and branch", () => {
       undo(repo);
       expect((await runCli(["resume", state.id], repo)).code).toBe(EXIT_OK);
       expectSquashed(repo, readRunState(repo, state.id));
-      expect(repo.git("rev-parse", "main").trim()).toBe(state.base);
+      expect(repo.git("rev-parse", ...theirs)).toBe(stays);
     },
   );
 

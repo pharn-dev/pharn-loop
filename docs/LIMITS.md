@@ -2138,7 +2138,8 @@
   attributes and configuration start no filter and are outside the limit. The last ones, which make the commit and move the
   branch, start no filter either, and are under the limit, since a turn can put a FIFO where git opens a ref or a reflog. They
   wait a second at most for a lock. The gits that look at the run after such a stop have no limit: a FIFO in the place of the
-  run's branch itself holds them until you remove it. A process a filter leaves in a session of its own that
+  run's branch itself holds them until you remove it. Nor have the gits of the squash, which a FIFO in the place of a reflog
+  holds too. A process a filter leaves in a session of its own that
   holds git's error output open holds each git for 2 seconds, and is ended after the last. The limit and the signals are the
   commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
   tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
@@ -2174,13 +2175,19 @@
   - HEAD on a branch with no commit, as after `git checkout --orphan`.
   - A `.git` in the run's worktree that names another git directory than its own.
 
-  The squash asks for the second again, and for the run's own refs too, `refs/pharn-loop/runs/<id>/`: such a run is not squashed, and
-  `pharn-loop resume` looks again once you undid it. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
-  puts its HEAD back, and `rm` removes a link under `.git/refs`. A branch that the turn or a
+  The squash asks for the second again, before and after it moves the branch, and for the run's own refs too,
+  `refs/pharn-loop/runs/<id>/`: such a run is not squashed, and `pharn-loop resume` looks again once you undid it. What it sees
+  before the move stops the run `terminal (git-error)`. What only the look after it sees, such as a `main` that leads to the run's
+  branch by a file beside `.git/refs`, or by a name that HFS+ alone takes for the same, has the branch put back: the run is green,
+  not squashed, exits 1, and standard error names it. Such a name leads to the run's branch until you remove it. A driver killed
+  with SIGKILL between the move and the look, here or at a turn's commit, puts nothing back, and a `resume` that finds the squash
+  made does not look again. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
+  puts its HEAD back, and `rm` removes such a file or link under `.git/refs`. When git then finds no `main`,
+  `git update-ref refs/heads/main <commit>` makes it again: `.git/logs/refs/heads/main` says where it was. A branch that the turn or a
   gate command moves itself is not put back (below). It stops the run `needs-person (gate-command-changed)` when it then holds part
   of the run's change (above), as `main` does once a gate command makes it another name for the run's branch. Not seen: a branch of
-  another repository of yours that a turn made a link to the file of the run's branch, and `.git/refs` itself made a link to
-  another repository's, where the driver then writes the run's branch. A turn after which the turn's commit does
+  another repository of yours that a turn or a gate command made a link to the file of the run's branch, which then moves with it,
+  and `.git/refs` itself made a link to another repository's, where the driver then writes the run's branch. A turn after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
   or a rebase of an earlier turn's commit, stops the run `terminal (git-error)` (below). A gate
   command that leaves HEAD at another commit stops the run (above).

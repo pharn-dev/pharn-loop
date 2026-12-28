@@ -16,7 +16,7 @@
 | `pharn-loop clean [<id>]`: stopped runs' worktrees, refs and state; `--dry-run` | built ([test](./test/driver/worktree.test.ts)) |
 | A setup command run in the run's worktree before the entry gate and before each later round | built ([test](./test/driver/worktree.test.ts)) |
 | Run state under the git directory, nothing in the work tree                     | built ([test](./test/driver/transitions.test.ts)) |
-| The driver commits a turn on the run's branch alone, whatever branch HEAD names, and stops the run when that commit or the squash would move another branch too | built ([test](./test/driver/worktree.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
+| The driver commits a turn on the run's branch alone, whatever branch HEAD names, and neither commits nor squashes where that would move another branch of the repository too | built ([test](./test/driver/worktree.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | Gate timeouts measured on the base commit, not fixed                            | built ([test](./test/driver/gate.test.ts)) |
 | Gate commands found in a Node project's `package.json` at the base commit       | built ([test](./test/driver/gate.test.ts)) |
 | One prompt template per kind of turn, for every agent, within a byte budget     | built ([test](./test/unit/prompt.test.ts)) |

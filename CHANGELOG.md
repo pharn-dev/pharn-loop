@@ -182,7 +182,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   could not be squashed. It now moves the run's branch alone, by its name. A turn that switched to a new branch,
   or detached HEAD, is squashed like any other. A run stops when HEAD names a branch that another worktree has checked out,
   or when something else, such as `main` made another name for the run's branch or a link to its file, would move with it: such a
-  run could end green with the change on your `main`. **A later turn that goes back to a branch an earlier turn made stops the
+  run could end green with the change on your `main`. The squash is not made then either, and one that all the same moved another
+  name in your repository is taken back: that run is green, not squashed, and exits 1. **A later turn that goes back to a branch an earlier turn made stops the
   run too**, since that branch lacks the driver's commit ([limits](./docs/LIMITS.md#the-driver-today)).
 - On macOS, code that loads `impl.js` as `./Impl.js` passed ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)): the
   coverage report then names a file the commit does not hold, so its untested lines did not count, and the code fails on

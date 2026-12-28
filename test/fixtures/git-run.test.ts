@@ -28,7 +28,13 @@ import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
-import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
+import {
+  createFixtureRepo,
+  expectParkedIntact,
+  type FixtureRepo,
+  findsAnyLetterCase,
+  parkedWorktree,
+} from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 import { letEndSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
@@ -2654,6 +2660,24 @@ describe("the branch a turn's commit goes to (CORE-1643)", () => {
       "the link refs/heads/theirs",
     ],
     [
+      // git reads the refs of that directory as the repository's, and the link leads nowhere until the branch moves.
+      "a link in a directory that another link leads to names the file of the run's, which git packed",
+      ({ repo }) => {
+        repo.git("branch", "feature/x");
+        repo.git("pack-refs", "--all");
+        const elsewhere = join(repo.stateHome, "elsewhere");
+        mkdirSync(elsewhere, { recursive: true });
+        symlinkSync(join(repo.dir, ".git/refs/heads", BRANCH), join(elsewhere, "x"));
+        // A loop is followed once.
+        symlinkSync(elsewhere, join(elsewhere, "loop"));
+        symlinkSync("itself", join(elsewhere, "itself"));
+        mkdirSync(join(repo.dir, ".git/refs/heads"), { recursive: true });
+        rmSync(join(repo.dir, ".git/refs/heads/feature"), { recursive: true, force: true });
+        symlinkSync(elsewhere, join(repo.dir, ".git/refs/heads/feature"));
+      },
+      "the link refs/heads/feature/x",
+    ],
+    [
       // The system follows `l` first, and takes the directory above where it leads.
       "a link leads to the file of the run's, which git packed, by a `..` after another link",
       ({ repo }) => {
@@ -2705,6 +2729,20 @@ describe("the branch a turn's commit goes to (CORE-1643)", () => {
     // The index is as the turn left it.
     expect(inPath("diff", "--cached", "--name-only")).toBe("");
   });
+
+  // Whichever of the two the driver reads first, the other is another directory.
+  test.runIf(!findsAnyLetterCase()).each(["theirs", "THEIRS"])(
+    "a link in one of two directories that differ in letter case alone, each behind a link, is named: the one in %s",
+    (holds) => {
+      const { repo, git } = turned();
+      for (const name of ["theirs", "THEIRS"]) {
+        mkdirSync(join(repo.stateHome, name));
+        symlinkSync(join(repo.stateHome, name), join(repo.dir, ".git/refs/heads", name));
+      }
+      symlinkSync(join(repo.dir, ".git/refs/heads", BRANCH), join(repo.stateHome, holds, "x"));
+      expect(git.leadTo(join(repo.dir, ".git"), BRANCH)).toContain(`the link refs/heads/${holds}/x`);
+    },
+  );
 
   test("moves the run's branch alone when main shares its file by a hard link: git writes another file", async () => {
     const { repo, base, inPath, commit } = turned();
@@ -2883,6 +2921,52 @@ describe("squash", () => {
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
     expect(repo.git("for-each-ref", `${dirname(REF)}/${own}`)).toBe("");
   });
+
+  test.each(["candidate", "iterations"])(
+    "is not made when a branch of the person's leads to the run's ref %s by a file beside refs that is a link to its file (CORE-1643)",
+    async (own) => {
+      const { repo, git, base, path, tip } = await iterated();
+      const theirs = join(repo.dir, ".git/refs/heads/theirs");
+      symlinkSync(join(repo.dir, ".git", dirname(REF), own), join(repo.dir, ".git/BESIDE"));
+      writeFileSync(theirs, "ref: BESIDE\n");
+      const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+      expect(() => squash(git, join(repo.dir, ".git"), request)).toThrow(
+        `it would move more than the run's own ${dirname(REF)}/${own}, to which these lead too: refs/heads/theirs`,
+      );
+      // It names nothing, as before, and the run's branch did not move.
+      expect(repo.git("for-each-ref", "--format=%(refname)", "refs/heads/theirs", `${dirname(REF)}/${own}`)).toBe("");
+      expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+    },
+  );
+
+  // Neither name finds anything until the branch has a file again, so git lists none that leads there before.
+  test.each([
+    "by a file beside refs that is a link to its file",
+    ...(process.platform === "darwin" ? ["by its name in capitals"] : []),
+  ])(
+    "is taken back when a branch of the person's leads to the run's, which git packed, %s (CORE-1643)",
+    async (how) => {
+      const { repo, git, base, path, tip } = await iterated();
+      repo.git("pack-refs", "--all");
+      const theirs = join(repo.dir, ".git/refs/heads/theirs");
+      mkdirSync(dirname(theirs), { recursive: true });
+      const named = how.endsWith("capitals") ? `refs/heads/${BRANCH.toUpperCase()}` : "BESIDE";
+      symlinkSync(join(repo.dir, ".git/refs/heads", BRANCH), join(repo.dir, ".git/BESIDE"));
+      writeFileSync(theirs, `ref: ${named}\n`);
+      const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+      // At the repository's git directory, as the command line has it: a worktree has files of its own beside refs.
+      const root = join(repo.dir, ".git");
+      expect(git.leadTo(root, BRANCH, path)).toEqual([]);
+      expect(() => squash(git, root, request)).toThrow(
+        `it moved more than the run's branch ${BRANCH}, to which these lead too: refs/heads/theirs`,
+      );
+      expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+      // Once that is undone, the squash is made.
+      rmSync(theirs);
+      const squashed = squash(git, root, request);
+      expect(repo.git("rev-parse", BRANCH, `${BRANCH}^`).trim().split("\n")).toEqual([squashed, base]);
+    },
+  );
 
   test("has another id each time it is made, by a random trailer after those it is given", async () => {
     const { repo, git, base, path, tip } = await iterated();
