@@ -516,7 +516,8 @@ async function readSettings(
       const byAll = namesOf(file).every(Boolean);
       // Who else finds it named does not show, so the lines tell what was from what is.
       const says = `${saysOf(isUnsure || !byAll)}${byAll ? "" : ", though not all of them"}`;
-      add("exclusion of", file, { what: [namesOf(file), taking], shows: says, passes: "removed" });
+      // With its path, one character a byte: two that are not UTF-8 can have one name as text.
+      add("exclusion of", file, { what: [file, namesOf(file), taking], shows: says, passes: "removed" });
     }
     const more = hidden.slice(EXCLUDED_NAMED_AT_MOST);
     if (more.length === 0) return;
