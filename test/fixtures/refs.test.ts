@@ -610,6 +610,23 @@ describe("the refs at a run's end (CORE-1611)", () => {
     },
   );
 
+  // git finds a ref tags/origin/main there by that name until the tag origin/main is made.
+  test.each([
+    ["the same commit", () => id("refs/remotes/tags/origin/main")],
+    ["another commit with the same files", twin],
+  ])("one that git finds next by one name is given though another name of it led to %s", async (_, to) => {
+    move(
+      "refs/remotes/tags/origin/main",
+      make(base, { "src/a": "mine\n", "src/new": "n\n", "src/gone": null, other: "p\n" }),
+    );
+    const were = await refsOf(tree, repo.env);
+    move("refs/origin/main", own);
+    move("refs/tags/origin/main", to());
+    const { hiding } = await refsLeft(tree, repo.env, { before: were, base, commit: own });
+    repo.git("update-ref", "-d", "refs/origin/main");
+    expect((await stillThere(git, repo.env, hiding)).map(({ ref }) => ref)).toEqual(["refs/tags/origin/main"]);
+  });
+
   test("a branch that was there and did not move is not given, behind a new ref of the name of a tag that is gone", async () => {
     move("refs/heads/v0", twin());
     const were = await refsOf(tree, repo.env);
