@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 31;
+export const STATE_VERSION = 32;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -474,6 +474,13 @@ export interface RunState {
    */
   replacedBeforeTurns: Record<string, string> | null;
   /**
+   * Where each ref of the repository led just before the run's first agent turn, as the `refs` port gave them; null until
+   * then. A ref that then hides part of the run's change from a gate command that compares with it stops the run (CORE-1619).
+   */
+  refsBeforeTurns: Record<string, string> | null;
+  /** What those that the last step left hiding part of the change were and are, a line for people each. */
+  refChanges: string[];
+  /**
    * The submodules whose directory held other files than the commit the work tree's commit would then record for them,
    * each with an id of that commit and what it held, as the `unrecordedSubmodules` port gave them just before the run's
    * first agent turn, against the tree that commit would hold; null until then. What the setup command left there is
@@ -743,6 +750,15 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
+  if (state.refsBeforeTurns !== null) {
+    for (const [name, id] of Object.entries(record(state.refsBeforeTurns, "refsBeforeTurns"))) {
+      if (name === "" || (!isHex(id, 40) && !isDigest(id))) {
+        throw new StateError(`refsBeforeTurns has an entry that is not a ref and an id: ${JSON.stringify(name)}`);
+      }
+    }
+  }
+  if (!Array.isArray(state.refChanges)) throw new StateError("refChanges is not a list");
+  for (const [index, line] of state.refChanges.entries()) text(line, `refChanges[${index}]`);
   for (const field of ["submodulesBeforeTurns", "alteredSubmodulesBeforeTurns"] as const) {
     if (state[field] === null) continue;
     for (const [path, id] of Object.entries(record(state[field], field))) {
