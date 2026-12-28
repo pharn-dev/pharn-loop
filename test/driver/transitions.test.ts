@@ -661,6 +661,19 @@ describe("an agent turn the driver cannot commit", () => {
     );
   });
 
+  test("a turn does not start when the names on disk cannot be read before it (CORE-1601)", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const ports = fixturePorts(repo, { unlisted: () => Promise.reject(new Error("no such directory")) });
+    const state = await startRun(fixtureRun(repo, { task: "t" }), ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(state.inFlight).toBeNull();
+    expect(state.steps.some(({ kind }) => kind === "build")).toBe(false);
+    expect(ports.collected()).toBe(
+      "pharn-loop: cannot read the work tree before build (iteration 1): no such directory\n",
+    );
+  });
+
   test("a commit that has not ended at its limit stops the run terminal (git-error), and the stop says so", async () => {
     const repo = driverRepo({ "code.txt": "ok\n", ".gitattributes": "feature.txt filter=x\n" });
     onTestFinished(repo.cleanup);

@@ -120,38 +120,57 @@ describe.each(COPY_FIXTURES)(
 );
 
 // CORE-1605: on macOS code that loads impl.js as ./Impl.js runs it, and node's coverage report names it as the code does,
-// a path the commit does not hold. The fix turn is told so, and what to do, also when the turn meant to rename the file:
-// git keeps the old name of one renamed on disk in letter case alone (CORE-1601).
+// a path the commit does not hold. The fix turn is told so, and what to do. A turn that renames the file on disk needs no
+// fix turn: the driver's commit has the new name (CORE-1601).
 const NODE_TESTS =
   "node --test --experimental-test-coverage --test-reporter=lcov " +
   `--test-reporter-destination=${TEST_COVERAGE} --test-reporter=dot --test-reporter-destination=stdout`;
 const loadsFrom = (path: string): string => `module.exports = require(${JSON.stringify(path)});\n`;
 
 describe.runIf(findsAnyLetterCase())("a turn that loads a file by its name in another letter case", () => {
+  const LOADS = `printf '%s' ${shellQuote(loadsFrom("./Impl.js"))} > src/calc.js`;
+  const BASE = {
+    "src/impl.js": "exports.add = (a, b) => a + b;\n",
+    "src/calc.js": loadsFrom("./impl.js"),
+    "src/calc.test.js":
+      'require("node:test").test("add", () => require("node:assert").strictEqual(require("./calc.js").add(1, 2), 3));\n',
+    ".pharn/ci.yml": "coverage:\n  threshold: 80\n",
+  };
+
+  test(
+    "ends green at once when it renamed the file on disk, and the squash holds the new name (CORE-1601)",
+    async () => {
+      const repo = driverRepo(BASE);
+      onTestFinished(repo.cleanup);
+      const agent = `mv src/impl.js src/Impl.js && ${LOADS}`;
+      const argv = ["run", "Rename impl", "--agent-command", agent, "--gate", NODE_TESTS, "--max-iter", "1"];
+      const { code, stdout } = await runCli(argv, repo, repo.env, pharnGuardArgv());
+      expect(code).toBe(EXIT_OK);
+      const { squash } = readRunState(repo, printedRunId(stdout));
+      const listed = repo.git("ls-tree", "-r", "--name-only", squash ?? "", "src");
+      expect(listed.trim().split("\n")).toEqual(["src/Impl.js", "src/calc.js", "src/calc.test.js"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   test.each([
     {
       how: "loads it by git's name",
       // The comment stays: a run whose commits hold the base's tree is red without the gate.
-      first: `echo '// adds' >> src/impl.js && printf '%s' ${shellQuote(loadsFrom("./Impl.js"))} > src/calc.js`,
+      first: `echo '// adds' >> src/impl.js && ${LOADS}`,
       second: `printf '%s' ${shellQuote(loadsFrom("./impl.js"))} > src/calc.js`,
       holds: "src/impl.js",
     },
     {
-      how: "renames it with git mv",
-      first: `mv src/impl.js src/Impl.js && printf '%s' ${shellQuote(loadsFrom("./Impl.js"))} > src/calc.js`,
-      second: "git mv src/impl.js src/Impl.js",
+      how: "renames it to the name the code loads",
+      first: `echo '// adds' >> src/impl.js && ${LOADS}`,
+      second: "mv src/impl.js src/Impl.js",
       holds: "src/Impl.js",
     },
   ])(
     "is red with what to do, and green once the fix turn $how",
     async ({ first, second, holds }) => {
-      const repo = driverRepo({
-        "src/impl.js": "exports.add = (a, b) => a + b;\n",
-        "src/calc.js": loadsFrom("./impl.js"),
-        "src/calc.test.js":
-          'require("node:test").test("add", () => require("node:assert").strictEqual(require("./calc.js").add(1, 2), 3));\n',
-        ".pharn/ci.yml": "coverage:\n  threshold: 80\n",
-      });
+      const repo = driverRepo(BASE);
       onTestFinished(repo.cleanup);
       // The first turn is the one that finds calc.js as the base has it.
       const agent = `if grep -q Impl src/calc.js; then ${second}; else ${first}; fi`;
