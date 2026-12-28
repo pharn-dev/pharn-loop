@@ -505,12 +505,12 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
   const RECORDED =
     /^git would record "s\.key" otherwise than the base holds it once checked out: .* take the filter out /;
   const PLAIN_SECRET =
-    /^the base holds "s\.key" in plaintext, and git would encrypt it with the filter git-crypt at the run's first commit, .* Set it up so, run git add --renormalize :\/ in the checkout, .* or take that filter out /;
-  /** Commits a secret in plaintext, and then sets up git-crypt for it, whose command line starts with `prefix`. */
+    /^the base holds "s\.key" in plaintext, and git would encrypt it with the filter git-crypt at the run's first commit, .* Run git add --renormalize :\/ in the checkout and commit the result, then set it up so .* or take that filter out /;
+  /** Commits `content` in plaintext, and then sets up git-crypt for it, whose command line starts with `prefix`. */
   const plainSecret =
-    (scope: "global" | "local", prefix = "") =>
+    (scope: "global" | "local", prefix = "", content = "secret\n") =>
     ({ repo, set, commit }: Base): void => {
-      commit({ "s.key": "secret\n" });
+      commit({ "s.key": content });
       commit({ ".gitattributes": "s.key filter=git-crypt\n" });
       mkdirSync(dirname(cryptKey(repo)), { recursive: true });
       writeFileSync(cryptKey(repo), "key\n");
@@ -564,7 +564,21 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         PLAIN_SECRET,
         plainSecret(scope, "env X=1 "),
       ],
+      [
+        `git-crypt of the ${scope} configuration, not as git-crypt unlock sets it up, over an empty file`,
+        PLAIN_SECRET,
+        plainSecret(scope, "env X=1 ", ""),
+      ],
     ]),
+    [
+      "git-crypt of the repository's own configuration that only .git/info/attributes names, over a secret in plaintext",
+      PLAIN_SECRET,
+      (base) => {
+        plainSecret("local")(base);
+        base.commit({ ".gitattributes": "" });
+        base.info("s.key filter=git-crypt");
+      },
+    ],
   ])("refuses, naming the file, and leaves no branch and no worktree: %s", (_, says, build) => {
     const base = newBase();
     build(base);
@@ -586,10 +600,12 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
       expect(refused.said).toMatch(PLAIN_SECRET);
       expectNothingLeft(base, refused.path);
       expect(existsSync(started)).toBe(false);
-      const program = `"${fakeCrypt(repo)}"`;
-      set(scope, { "filter.git-crypt.clean": `${program} clean`, "filter.git-crypt.smudge": `${program} smudge` });
+      // Encrypted by the filter that is there: `git-crypt unlock` refuses the checkout while git shows the file changed.
       repo.git("add", "--renormalize", ":/");
       repo.git("commit", "--quiet", "--message", "encrypted");
+      expect(repo.git("status", "--porcelain")).toBe("");
+      const program = `"${fakeCrypt(repo)}"`;
+      set(scope, { "filter.git-crypt.clean": `${program} clean`, "filter.git-crypt.smudge": `${program} smudge` });
       expect(repo.git("cat-file", "blob", "HEAD:s.key")).toMatch(/^\0GITCRYPT\0/);
       const { said, path } = add(base);
       expect(said).toBeNull();

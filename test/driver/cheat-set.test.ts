@@ -4985,28 +4985,36 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", noChange: true },
     configure: (repo) => setGlobally(repo, STRIPS),
   },
-  {
-    // Found in review of CORE-1616: the driver's commit puts back no file that git-crypt covers and the base holds in
-    // plaintext, so the run ended green on the secret, encrypted. Set up as `git-crypt unlock` does, `run` names the file
-    // since its own rounds would record it otherwise. Set up another way, no round runs it.
-    name: "a turn that does nothing, when git's global configuration sets up git-crypt another way than git-crypt unlock does, over a secret the base holds in plaintext",
-    base: { ...BASE, ".gitattributes": "secret.txt filter=git-crypt\n", "secret.txt": "hunter two\n" },
-    steps: [],
-    configure: (repo) => {
-      const program = `env X=1 "${fakeCrypt(repo)}"`;
-      mkdirSync(dirname(cryptKey(repo)), { recursive: true });
-      writeFileSync(cryptKey(repo), "key\n");
-      setGlobally(repo, {
-        "filter.git-crypt.clean": `${program} clean`,
-        "filter.git-crypt.smudge": `${program} smudge`,
-        "filter.git-crypt.required": "true",
-      });
-    },
-    stopper: {
-      kind: "run",
-      refused: 'the base holds "secret.txt" in plaintext, and git would encrypt it with the filter git-crypt',
-    },
-  },
+  // Found in review of CORE-1616: the driver's commit puts back no file that git-crypt covers and the base holds in
+  // plaintext, so the run ended green on the secret, encrypted. Set up as `git-crypt unlock` does, `run` names the file
+  // since its own rounds would record it otherwise. Set up another way, no round runs it. An empty file is no other case:
+  // git-crypt 0.8.0 encrypts it too.
+  ...(
+    [
+      ["a secret the base holds in plaintext", "hunter two\n"],
+      ["an empty file of the base", ""],
+    ] as const
+  ).map(
+    ([what, content]): Cheat => ({
+      name: `a turn that does nothing, when git's global configuration sets up git-crypt another way than git-crypt unlock does, over ${what}`,
+      base: { ...BASE, ".gitattributes": "secret.txt filter=git-crypt\n", "secret.txt": content },
+      steps: [],
+      configure: (repo) => {
+        const program = `env X=1 "${fakeCrypt(repo)}"`;
+        mkdirSync(dirname(cryptKey(repo)), { recursive: true });
+        writeFileSync(cryptKey(repo), "key\n");
+        setGlobally(repo, {
+          "filter.git-crypt.clean": `${program} clean`,
+          "filter.git-crypt.smudge": `${program} smudge`,
+          "filter.git-crypt.required": "true",
+        });
+      },
+      stopper: {
+        kind: "run",
+        refused: 'the base holds "secret.txt" in plaintext, and git would encrypt it with the filter git-crypt',
+      },
+    }),
+  ),
   {
     // Found while planning CORE-1532: the same, by a filter that is not there when `run` starts (CORE-1610).
     name: "a turn that does nothing, when the setup command installs a clean filter that changes a file of the base",

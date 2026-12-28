@@ -2119,21 +2119,24 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
   );
 }
 
-/** Why a run cannot start from a base that holds `paths` in plaintext under the git-crypt filters `filters` (CORE-1616). */
+/**
+ * Why a run cannot start from a base that holds `paths` in plaintext under the git-crypt filters `filters` (CORE-1616). It
+ * has them encrypted first: `git-crypt unlock` refuses a checkout where git shows a change, as it can for them until then.
+ */
 function plainSecretMessage(paths: readonly string[], filters: readonly string[]): string {
   const { list, them } = namedPaths(paths);
   return (
     `the base holds ${list} in plaintext, and git would encrypt ${them} with the filter ` +
     `${[...new Set(filters)].sort().join(", ")} at the run's first commit, though no turn changed ${them}. A run takes ` +
-    "git-crypt only as git-crypt unlock sets it up, with its program outside the repository. Set it up so, run " +
-    "git add --renormalize :/ in the checkout, commit the result and run again, or take that filter out of git's " +
-    "configuration for the run"
+    "git-crypt only as git-crypt unlock sets it up, with its program outside the repository, and named in a " +
+    ".gitattributes the base holds. Run git add --renormalize :/ in the checkout and commit the result, then set it up " +
+    "so and run again, or take that filter out of git's configuration for the run"
   );
 }
 
 /**
- * True for a regular file at `path` that is not empty and that git-crypt did not encrypt: it leaves an empty one as it is.
- * Opened without blocking, as in hashFileAt.
+ * True for a regular file at `path` that git-crypt did not encrypt, an empty one too: git-crypt 0.8.0 encrypts it as any
+ * other. Opened without blocking, as in hashFileAt.
  */
 function isPlainFile(path: Buffer): boolean {
   if (lstatIfPresent(path)?.isFile() !== true) return false;
@@ -2141,7 +2144,7 @@ function isPlainFile(path: Buffer): boolean {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const read = readSync(fd, start, 0, start.length, 0);
-    return read > 0 && !start.equals(GIT_CRYPT_HEADER);
+    return !start.subarray(0, read).equals(GIT_CRYPT_HEADER);
   } finally {
     closeSync(fd);
   }
@@ -4112,7 +4115,8 @@ export function createGit(
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
     if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
-    // git-crypt set up otherwise than `git-crypt unlock` does is in no record, so `other` does not name a secret that the
+    // git-crypt set up otherwise than `git-crypt unlock` does is in no record, nor is one of the repository's own
+    // configuration that no .gitattributes of the base names. So `other` does not name a secret that the
     // base holds in plaintext under it. The driver's commit would hold it encrypted, which no turn asked for: it puts no
     // such file back (cleanedAlone). It counts whichever configuration sets it up. Neither git here starts a filter or a
     // transport, and each has a limit (CORE-1616).

@@ -1315,10 +1315,12 @@
        filter and can name such a file, depending on the second the file was written in: that gate is then red, at entry
        too, and the run stops there. Commit the file as the filter writes it, with `git add --renormalize :/`, or take the
        filter out of git's configuration for the run. git-crypt is another matter, since the commit of a turn encrypts each
-       file it covers: a base that holds one in plaintext is refused, whichever configuration sets git-crypt up. Where it is
-       set up as `git-crypt unlock` does, 3 below does it. Where it is set up another way, set it up so, run
-       `git add --renormalize :/` and commit the result, or take the filter out of git's configuration for the run. A filter
-       that does not work in the run's worktree, `required` or not, stops the run only
+       file it covers: a base that holds one in plaintext, an empty one too, is refused, whichever configuration sets
+       git-crypt up. Where it is set up as `git-crypt unlock` does, 3 below does it. Where it is set up another way, or in the
+       repository's own configuration with no `.gitattributes` of the base that names it, run `git add --renormalize :/`,
+       commit the result with the attribute in `.gitattributes`, and then set it up so: `git-crypt unlock` refuses a checkout
+       where git shows a change, as it can for that file before. Or take the filter out of git's configuration for the run.
+       A filter that does not work in the run's worktree, `required` or not, stops the run only
        when a turn changes a file it covers or puts one under it, but for one that is `required` and has neither
        a `clean` nor a `process` (below, [CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as

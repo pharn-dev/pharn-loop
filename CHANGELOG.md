@@ -134,11 +134,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   ends under a `text` attribute, is refused the same way: run `git add --renormalize :/`, after
   `git sparse-checkout disable` in a sparse checkout, and commit the result.
 - `run` refuses a base that holds a secret in plaintext under git-crypt also when the repository's own configuration sets
-  git-crypt up another way than `git-crypt unlock` does, such as with `--key-file`
+  git-crypt up another way than `git-crypt unlock` does, such as with `--key-file`, or when only `.git/info/attributes` or
+  your own attributes file gives it the secret
   ([CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). Such a run started before: an honest one delivered the secret
-  encrypted beside its change, and one whose turn did nothing ended green on that alone. Set git-crypt up with
-  `git-crypt unlock`, run `git add --renormalize :/` and commit the result. Or take the filter out of git's configuration
-  for the run, which then delivers the secret as the base holds it, in plaintext.
+  encrypted beside its change, and one whose turn did nothing ended green on that alone. Run `git add --renormalize :/`,
+  commit the result with the attribute in `.gitattributes`, and then set git-crypt up with `git-crypt unlock`, which can
+  refuse the checkout before that. Or take the filter out of git's configuration for the run, which then delivers the
+  secret as the base holds it, in plaintext. An empty file counts too: git-crypt encrypts it.
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
 - A service that the setup command, a gate command or an agent turn starts in a session of its own, as `pg_ctl start`,
