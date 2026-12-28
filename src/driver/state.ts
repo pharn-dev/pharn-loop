@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 32;
+export const STATE_VERSION = 33;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -482,6 +482,12 @@ export interface RunState {
   /** What those that the last step left hiding part of the change were and are, a line for people each. */
   refChanges: string[];
   /**
+   * Each branch and tag that led elsewhere when the run ended than just before its first agent turn, and how many other refs
+   * did, in words for people, as the `refsLeft` port gave them; empty until then. A turn, a command of the run, the person or
+   * a tool of theirs moved them: the summary names them, and no run stops for them (CORE-1611).
+   */
+  refsMoved: string[];
+  /**
    * The submodules whose directory held other files than the commit the work tree's commit would then record for them,
    * each with an id of that commit and what it held, as the `unrecordedSubmodules` port gave them just before the run's
    * first agent turn, against the tree that commit would hold; null until then. What the setup command left there is
@@ -758,8 +764,10 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
-  if (!Array.isArray(state.refChanges)) throw new StateError("refChanges is not a list");
-  for (const [index, line] of state.refChanges.entries()) text(line, `refChanges[${index}]`);
+  for (const field of ["refChanges", "refsMoved"] as const) {
+    if (!Array.isArray(state[field])) throw new StateError(`${field} is not a list`);
+    for (const [index, line] of state[field].entries()) text(line, `${field}[${index}]`);
+  }
   for (const field of ["submodulesBeforeTurns", "alteredSubmodulesBeforeTurns"] as const) {
     if (state[field] === null) continue;
     for (const [path, id] of Object.entries(record(state[field], field))) {

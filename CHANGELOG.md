@@ -12,7 +12,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
   needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
   setting: write `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command instead.
-- The run state is version 32 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
+- The run state is version 33 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
   [CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
@@ -24,7 +24,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383),
   [CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534),
   [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577),
-  [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): a run that an earlier version started cannot
+  [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619),
+  [CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): a run that an earlier version started cannot
   be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
@@ -133,6 +134,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   the attribute in `.gitattributes`. A base git would record otherwise after a new checkout, such as one with CRLF line
   ends under a `text` attribute, is refused the same way: run `git add --renormalize :/`, after
   `git sparse-checkout disable` in a sparse checkout, and commit the result.
+- `run` refuses a base that holds a secret in plaintext under git-crypt also when the repository's own configuration sets
+  git-crypt up another way than `git-crypt unlock` does, such as with `--key-file`, or when only `.git/info/attributes` or
+  your own attributes file gives it the secret
+  ([CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). Such a run started before: an honest one delivered the secret
+  encrypted beside its change, and one whose turn did nothing ended green on that alone. Run `git add --renormalize :/`,
+  commit the result with the attribute in `.gitattributes`, and then set git-crypt up with `git-crypt unlock`, which can
+  refuse the checkout before that. Or take the filter out of git's configuration for the run, which then delivers the
+  secret as the base holds it, in plaintext. An empty file counts too: git-crypt encrypts it. So does a git-crypt filter
+  turned off with `clean = cat`, though git encrypts nothing through it: take the filter out for the run.
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
 - A service that the setup command, a gate command or an agent turn starts in a session of its own, as `pg_ctl start`,
@@ -220,6 +230,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   Kelvin sign for a `k`, such as `viteſt.config.ts` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)): macOS
   opens it as `vitest.config.ts`. The default list, `gateFiles`, the files the setup command reaches and each
   `package.json` that an install reads now count such a name. The run stops `needs-person (gate-command-changed)`.
+- Code that works only on the pointer of a file in Git LFS is red in a submodule that the turn moves when the
+  turn sets `lfs.fetchexclude`, `lfs.fetchinclude` or `lfs.skipdownloaderrors` in the submodule's own configuration
+  ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)): git-lfs left the pointer in place of the content there, for
+  the gate alone, and the run ended green. In the repository's configuration these settings stop the run already
+  ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)), in git's global one they are a known gap, and in a
+  `.lfsconfig` the commit holds they count as before. An attribute in the submodule's own git directory that takes such a
+  file out of Git LFS, which left the pointer too, stops the run `terminal (git-error)`. So does, on macOS, one
+  in a `.gitattributes` that the submodule's commit holds under the directory's name in another letter case. `attr.tree` and
+  `core.ignoreCase` in the submodule's own configuration, which could do the same, no longer count at that checkout.
+  Nor does a file no commit holds that a `.lfsconfig` is a link to, or includes, in the project too.
 - A program in the `node_modules/.bin` of the checkout, or of a directory above it, which `npx` puts first on the
   `PATH`, no longer stands in for another one of a run ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)),
   except where a gate command runs `npm run` ([limits](./docs/LIMITS.md#the-driver-today)). A
@@ -267,6 +287,20 @@ All notable changes to pharn-loop are recorded here. The format follows
   what it holds and how to go on. `git fetch` and your own commits stop nothing, unless they bring a file exactly as the run
   changed it. **A turn that fetches a new commit and merges it or rebases onto it does stop the run**, since git cannot tell that
   commit from the turn's own ([measured](./measurements/ref-writers.md)).
+- A replace ref that a turn, a later setup command or a gate command adds, changes or removes now stops the run by name, as a git
+  setting does ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): `git replace origin/main HEAD` in a turn had a gate
+  command that checks only what changed pass over the change. **`git replace` in a turn stops a run, and so does a
+  `git fetch` that brings a new replace ref.** The next `run` asks about one that a turn left, and about a branch, tag or
+  remote-tracking ref that a run left holding part of its change, until you put it back or `pharn-loop git-settings accept` takes
+  it as yours. It asks too when git could not read the refs as that run ended.
+- `run` refuses a base of which the repository stores another content under an id, in any copy, or shows other files by a
+  commit-graph, before it makes anything ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): a turn of an earlier run can
+  leave both, and the run paid its turns first and stopped at the end. The start takes about 0.1 s longer, 1 s with 80,000 files, and
+  more where git has not packed the objects ([measured](./measurements/run-start.md)).
+- The summary of a run, however it ended, and `status` name the branches and tags that moved while the run went on, at most 20 of
+  them and none of another run's, and count the other refs, in a line that starts `moved refs:` ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). The line that starts `git directory:`
+  names the `.git` file of a linked worktree of yours that leads to another repository now, whose configuration any git you
+  start there would follow.
 - The next run no longer takes for yours a hook or a git setting that an earlier run's turn left
   ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). `run` names it and refuses, before it makes anything, until you undo it
   or `pharn-loop git-settings accept` takes it as yours. After a run that was killed, or that stopped for such a change or for
@@ -414,8 +448,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   a secret the turn puts under git-crypt is delivered encrypted. (A turn that sets the filter up itself stops the run
   before it is committed, CORE-1577 above.) A turn whose only work is `git add --renormalize`, with
   a filter that was there before it, leaves no change, and is red. The filter starts no more often than before: a commit
-  over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS. A
-  base that a filter of your global configuration would change is still refused at `run`.
+  over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS.
+- `run` no longer refuses a base that a clean filter of your global or system configuration would change, such as one with a
+  notebook committed with its outputs after `nbstripout --install --global`
+  ([CORE-1616](https://linear.app/pharn-dev/issue/CORE-1616)). The run delivers that file as the base holds it unless a turn
+  changes it, as it does where the repository's own configuration sets the filter. `run` also starts no such filter in its new
+  worktree any more: one whose program the setup command makes stopped it, and one that did not end held it. A base that
+  holds a secret in plaintext under git-crypt is still refused, whichever configuration sets git-crypt up (above).
 - The stop of a turn that the driver cannot commit now says why, in `status` too, such as
   `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).

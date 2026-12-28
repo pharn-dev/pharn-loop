@@ -22,6 +22,7 @@ const ID = "20261225T103500123Z-a1b2c3";
 const LATER = "20261225T103500124Z-a1b2c3";
 const ALIAS = 'git setting "alias.x"';
 const HOOK = 'git hook ".git/hooks/pre-commit"';
+const MAIN = "refs/heads/main";
 
 let repo: FixtureRepo;
 let git: string;
@@ -191,6 +192,29 @@ describe("a run that did not compare at its end", () => {
   });
 });
 
+describe("a run that left refs holding part of its change (CORE-1611)", () => {
+  /** What the driver gives of `main`, which leads to `is`. */
+  const hiding = (is: string) => [{ ref: MAIN, is, name: `git ref "${MAIN}"`, says: `git ref "${MAIN}": is ${is}` }];
+
+  test("leaves them, though no setting differs, and each counts while it is there", async () => {
+    const base = repo.git("rev-parse", MAIN).trim();
+    const refs = hiding(base);
+    await kept.open(ID);
+    expect(another().found(ID)?.refs).toEqual([]);
+    await kept.close(ID, false, refs);
+    expect(await left()).toEqual({ ended: true, names: [] });
+    expect(another().found(ID)?.refs).toEqual(refs);
+    expect(await another().refsThere(refs)).toEqual(refs);
+    expect(await another().refsThere(hiding("1".repeat(40)))).toEqual([]);
+  });
+
+  test("stays when git could not say which they are, though no setting differs", async () => {
+    await kept.open(ID);
+    await kept.close(ID, false, "unreadable");
+    expect(another().found(ID)).toMatchObject({ ended: true, refs: "unreadable" });
+  });
+});
+
 test("all that is there is shown for a person whose run's file cannot be read, but for the samples", async () => {
   repo.git("config", "alias.x", "status");
   hook("#!/bin/sh\n");
@@ -236,9 +260,18 @@ describe("the directory", () => {
     await expect(kept.open("../x")).rejects.toThrow("not a run id");
   });
 
-  const other = { version: KEPT_VERSION, run: ID, ended: true, before: {} };
+  const other = { version: KEPT_VERSION, run: ID, ended: true, before: {}, refs: [] };
+  const ref = { ref: MAIN, is: "1".repeat(40), name: "x", says: "x" };
   test.each<[string, () => void, RegExp]>([
-    ["of another version", () => writeFileSync(file, JSON.stringify({ ...other, version: 0 })), /not one this/],
+    ["of another version", () => writeFileSync(file, JSON.stringify({ ...other, version: 1 })), /not one this/],
+    ["with no word of the refs", () => writeFileSync(file, JSON.stringify({ ...other, refs: null })), /not one this/],
+    ...[null, { ...ref, says: "" }, { ...ref, ref: "a\nb" }, { ...ref, is: "main" }].map(
+      (wrong): [string, () => void, RegExp] => [
+        `with ${JSON.stringify(wrong)} for a ref`,
+        () => writeFileSync(file, JSON.stringify({ ...other, refs: [wrong] })),
+        /not one this/,
+      ],
+    ),
     ["of another run", () => writeFileSync(file, JSON.stringify({ ...other, run: LATER })), /not one this/],
     [
       "that says not how it ended",

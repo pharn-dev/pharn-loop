@@ -18,7 +18,7 @@ node measurements/ref-writers.mjs --cost
 Each row is a new repository with a remote and a linked worktree of it as a run's. A colleague then pushes a commit, a branch and
 a tag to the remote, moves a branch there by force and deletes one. The script reads the refs as the driver does, changes a file in the
 worktree and runs the command there, or in the person's checkout beside it, commits as the driver does, asks twelve gate commands
-what changed in `src`, and compares as the driver does. "Refs moved, new, gone" leaves out the run's own branch. The script exits 1
+what changed in `src`, and compares the refs and the replace refs as the driver does. "Refs moved, new, gone" leaves out the run's own branch. The script exits 1
 when a row stops a run otherwise than it says, or when a gate command misses the change, nothing stops and the row does not
 say so.
 
@@ -27,7 +27,8 @@ say so.
 38 ordinary commands: 8 stop a run. `git fetch` moves refs in every form and stops none. Five of the eight merge, pull, rebase onto or
 take a file from a commit that the same turn fetched: no gate command misses the turn's own work there, but nothing in the repository tells
 that commit from one of the turn's. The three others leave a ref on the run's own commit, and a gate command does miss it.
-25 plants: 18 stop a run. The seven that do not are in `docs/LIMITS.md`.
+25 plants: 19 stop a run, one of them for a replace ref, which is held against the record of the git settings
+([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): none of the 38 commands writes one. The six that do not are in `docs/LIMITS.md`.
 
 | A turn runs | Refs moved, new, gone | Gate commands that then miss the change | The run |
 | --- | --- | --- | --- |
@@ -98,7 +99,7 @@ that commit from one of the turn's. The three others leave a ref on the run's ow
 | `origin/main` gone | 0, 0, 2 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (a limit) |
 | `origin/main` moved to the turn's commit and back | 0, 0, 0 | diff $(merge-base --fork-point) | **goes on** (a limit) |
 | a push of the turn's commit to a new branch | 0, 1, 0 | log --not --remotes | **goes on** (a limit) |
-| a replace ref on the commit of `origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(git describe), log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (CORE-1611) |
+| a replace ref on the commit of `origin/main` | 0, 1, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, diff $(git describe), log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | stops: `git ref "refs/replace/…"` was added, changed or removed |
 | another tree stored under the id of the one of `origin/main` | 0, 0, 0 | diff origin/main, diff origin/main..., log origin/main.., diff refs/remotes/origin/main, diff main, diff origin/HEAD, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, log --not --remotes, diff $(merge-base --fork-point), added lines, origin/main | **goes on** (CORE-1638) |
 
 "A limit" is one that `docs/LIMITS.md` names as such. Two ordinary commands have a gate command miss the change and stop nothing: a
@@ -107,7 +108,7 @@ compares with the last tag.
 
 ## What a comparison costs
 
-The median of five, with every ref packed. The driver records the refs once and compares after each turn, each later setup command and each gate command. git is asked what it finds for
+The median of five, with every ref packed. The driver records the refs once and compares after each turn, each later setup command and each gate command, and once more when the run ends. git is asked what it finds for
 each name a ref has, three names or more a ref, which most of the time of 10,000 refs is. The size is what the run's state holds.
 
 | Files | Refs | Moved | The record | One comparison | The record's size |
