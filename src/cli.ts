@@ -2501,8 +2501,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
       clear: clearCoverage,
     },
     store,
-    commit: (root, message, conversions, before, programs) =>
-      git.commitAll(root, message, conversions, before, undefined, programs),
+    commit: (root, branch, message, conversions, before, programs) =>
+      git.commitAll(root, message, conversions, before, undefined, programs, { root: commonDir, branch }),
     cleanPrograms: (root) => git.cleanPrograms(root),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(commonDir, root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, commonDir, commits, trees),
