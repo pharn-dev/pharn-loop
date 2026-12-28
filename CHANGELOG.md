@@ -293,8 +293,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   there, though git tracks it. The run stops `needs-person (gate-command-changed)` and names the file. A new line that names no
   file of the commit stops nothing, so an agent or an editor can keep its own files out of `git status` there. Two kinds do
   stop the run: a line that git cannot be asked about, such as one with a brace alone, and a line with `!` where another line
-  names a file of the commit (`docs/LIMITS.md`). `.ignore` and `.rgignore` are gate files now, as `.gitignore` is: a turn
-  that changes one stops the run. Not covered: a file in a submodule
+  names a file of the commit, unless plain lines with `!` take each such file back (`docs/LIMITS.md`). `.ignore` and
+  `.rgignore` are gate files now, as `.gitignore` is: a turn that changes one stops the run. Not covered: a file in a submodule
   ([CORE-1666](https://linear.app/pharn-dev/issue/CORE-1666)), and an `info/exclude` that a test makes in a directory `.git`
   further down in the work tree ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)).
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a

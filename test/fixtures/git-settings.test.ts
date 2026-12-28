@@ -721,7 +721,7 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
     ["a pattern for every file", "*\n"],
     ["a class", "*.[cx]fg\n"],
     ["a byte order mark first", "\ufeffcfg/a.cfg\n"],
-    // The rest hide the file from ripgrep 14.1.1 and Biome 2.6.11, or by its letter case from Prettier, and git does not say so.
+    // The rest hide the file from ripgrep 14.1.1 and Biome 2.6.11, or by its letter case from a tool that does not tell it apart, and git does not say so.
     ["a brace", "cfg/a.{cfg,x}\n"],
     // ripgrep from 15.0.0 on leaves out each byte order mark at the start (played with 15.0.0 and 16.0.0).
     ["a brace after a byte order mark", "\ufeffcfg/a.{cfg,x}\n"],
@@ -790,14 +790,41 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
   );
 
   test.each([
-    ["a line that takes it back goes", "*.cfg\n!a.cfg\n", "*.cfg\n"],
+    ["the line that takes it back goes", "*.cfg\n!a.cfg\n", "*.cfg\n"],
     ["a line comes after the one that takes it back", "*.cfg\n!a.cfg\n", "*.cfg\n!a.cfg\ncfg/\n"],
+    ["the line that names it comes again after", "a.cfg\n!a.cfg\n", "a.cfg\n!a.cfg\na.cfg\n"],
+    ["a line comes before the one that takes its directory back", "/*\n!/cfg/\n", "/*\na.cfg\n!/cfg/\n"],
+    ["only some tools take it back, for its letter case", "a.cfg\n!a.cfg\n", "a.cfg\n!A.cfg\n"],
+  ])("one that a line names and another took back is new when %s", async (_, before, after) => {
+    await inRepository(async () => {
+      exclude(before);
+      const recorded = await record();
+      exclude(after);
+      const { says } = (await changes(recorded)).find(({ name }) => name === NAMED) as SettingChange;
+      expect(says).toMatch(/: was not there; is named in /);
+    })();
+  });
+
+  test(
+    "a file that a line with three stars takes back for git, and that ripgrep and Biome pass over",
+    inRepository(async () => {
+      track(Buffer.from("cfg/deep/b.cfg"));
+      exclude("");
+      const recorded = await record();
+      for (const line of ["!cfg/***", "!/***"]) {
+        exclude(`*.cfg\n${line}\n`);
+        expect(await since(recorded)).toContain('git exclusion of "cfg/deep/b.cfg"');
+      }
+      exclude("*.cfg\n!cfg/**\n");
+      expect(await since(recorded)).toEqual([]);
+    }),
+  );
+
+  test.each([
     ["the line that takes it back has a brace, which git does not follow", "*.cfg\n!a.{cfg,x}\n", "*.cfg\n"],
     ["a line in another letter case was there", "A.CFG\n", "A.CFG\na.cfg\n"],
     ["a line that git reads otherwise was there", "a.{cfg,x}\n", "a.{cfg,x}\na.cfg\n"],
-    ["the line that names it comes again after", "a.cfg\n!a.cfg\n", "a.cfg\n!a.cfg\na.cfg\n"],
-    ["one that git follows comes beside one with a brace", "a.{cfg,x}\n!a.cfg\n", "a.{cfg,x}\na.cfg\n!a.cfg\n"],
-    ["a line comes before the one that takes its directory back", "/*\n!/cfg/\n", "/*\na.cfg\n!/cfg/\n"],
+    ["one that git follows comes beside one with a brace", "a.{cfg,x}\n!a.{cfg,y}\n", "a.{cfg,x}\na.cfg\n!a.{cfg,y}\n"],
     [
       "a line comes after one that git cannot be asked about",
       "a.cfg\n!a.[[:alpha:]]*\n",
@@ -822,14 +849,14 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
   test(
     "with the line that took it back, so that a person sees what to undo",
     inRepository(async () => {
-      exclude("*.cfg\n!a.cfg\n");
+      exclude("*.cfg\n!a.{cfg,x}\n");
       const recorded = await record();
       exclude("*.cfg\n");
       const where = 'named in ".git/info/exclude"';
-      const id = "(its lines: sha256 7a70c0e50c73)";
+      const id = "(its lines: sha256 8f2288bd94e6)";
       const why = "and tools that search or check the project can pass over it";
       expect((await changes(recorded)).map(({ says }) => says)).toEqual([
-        `${NAMED}: was ${where} ${id}, but for what is taken back by "!a.cfg", ${why}, though not all of them; is ${where}, ${why}`,
+        `${NAMED}: was ${where} ${id}, but for what is taken back by "!a.{cfg,x}", ${why}, though not all of them; is ${where}, ${why}`,
       ]);
       const long = `!${"x".repeat(300)}`;
       exclude(`*.cfg\n${long}\n`);
@@ -838,12 +865,20 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
   );
 
   test(
-    "one that a turn adds, and that one line names and another takes back",
+    "none that a turn adds and a line takes back, unless a tool may read that line otherwise than git",
     inRepository(async () => {
-      exclude("*.cfg\n!*.cfg\n");
+      const taken = ".env.*\n!.env.example\nout/*\n!out/.gitkeep\n";
+      exclude(taken);
       const recorded = await record();
+      track(Buffer.from(".env.example"), Buffer.from("out/.gitkeep"));
+      expect(await since(recorded)).toEqual([]);
+      const withThem = await record();
+      exclude(`${taken}*.log\n!keep.log\n`);
+      expect(await since(withThem)).toEqual([]);
+      exclude("*.cfg\n!*.[c]fg\n");
+      const withClass = await record();
       track(Buffer.from("new.cfg"));
-      expect(await since(recorded)).toEqual(['git exclusion of "new.cfg"']);
+      expect(await since(withClass)).toEqual(['git exclusion of "new.cfg"']);
     }),
   );
 

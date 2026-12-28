@@ -208,6 +208,12 @@ const OTHER_THAN = /(\[[!^](?:[a-z]-[a-z]|[A-Z]-[A-Z]|[0-9]-[0-9]|[^\][!^\-/\\])
 const SPELLED_AT_MOST = 100;
 const LINE_AT_MOST = 4096;
 
+/**
+ * A line with `!` that git, ripgrep and Biome read alike: names, `*`, `**` and single slashes. `src/***` is every file below
+ * for git, and those of the one directory for the others.
+ */
+const PLAIN_BACK = /^!(?!.*\*{3})\/?[\w.*-]+(?:\/[\w.*-]+)*\/?$/;
+
 /** `line` without the blanks at its end. By hand: a pattern would try again from each blank of a long run. */
 function withoutBlanks(line: string): string {
   const chars = text(line);
@@ -435,7 +441,7 @@ async function readSettings(
   };
   /**
    * Adds the files of the commit that `info/exclude` of the git directory `dir` names. git goes on tracking them and says
-   * nothing, and ripgrep, Biome, Prettier and other tools of a gate pass over them. A line that names no such file adds
+   * nothing, and ripgrep, Biome and other tools of a gate pass over them. A line that names no such file adds
    * nothing: tools write their own there, Claude Code among them. In a shared reading the files are those of the main work
    * tree's index.
    */
@@ -467,7 +473,12 @@ async function readSettings(
     }
     const all = asked.flatMap((patterns) => patterns ?? []);
     const naming = all.filter((pattern) => !isBack(pattern));
-    const hidden = [...(await namedBy(naming, true))];
+    const byAny = await namedBy(naming, true);
+    const inCase = back.length === 0 ? byAny : await namedBy(all, false);
+    // Where every tool reads the lines with `!` as git does, a file that they take back is hidden from none.
+    const isTaken = back.length > 0 && back.every((line) => PLAIN_BACK.test(line));
+    const left = isTaken ? [await namedBy(all, true), inCase] : [byAny];
+    const hidden = [...byAny].filter((file) => left.some((names) => names.has(file)));
     if (hidden.length === 0) return;
     // One that only some tools pass over may be hidden from the others later: for its letter case, for how they read the
     // line, or since a line with `!` takes it back. So a file counts with who finds it named. It counts with the lines with
@@ -475,7 +486,7 @@ async function readSettings(
     const asWritten = lines.filter((line, at) => !isBack(line) && asked[at] !== null);
     const written = await namedBy(asWritten, false);
     const spelled = naming.length > asWritten.length ? await namedBy(naming, false) : written;
-    const readings = [written, spelled, back.length === 0 ? spelled : await namedBy(all, false)];
+    const readings = [written, spelled, back.length === 0 ? spelled : inCase];
     const isUnsure = lines.some((line, at) => isBack(line) && asked[at] === null);
     // A hash, since it is a part of what each file counts with.
     const taking = hashOf(isUnsure ? lines : back);

@@ -1785,10 +1785,13 @@
       - A line names what git says it names, and what those tools make of it: `{a,b}` stands for either, `[!a]` for a `/`
         too, `\/` for a `/`, a blank at its end and a byte order mark at the start of the file for nothing, and another letter
         case for the same.
-      - Where a line names a file, a line with `!` that is added, changed or taken out stops the run, since the tools read some
-        of these otherwise too, and so does a line that names the file again in spite of one. Where git cannot be asked about
-        one of them (next item), any change of a line that is no comment does. A file that the turn adds, and that one line
-        names and another takes back, stops the run too.
+      - A file that a later line with `!` takes back, as `.env.example` with `.env.*` and `!.env.example`, counts as not named
+        while each line with `!` holds only letters, digits, `_`, `.`, `-`, `*`, never three in a row, and single slashes,
+        which git and the tools read alike.
+      - Where a line names a file and none takes it back so, a line with `!` that is added, changed or taken out stops the run,
+        since the tools read some of these otherwise. Where git cannot be asked about one of them (next item), any change of a
+        line that is no comment does. Where a line with `!` holds more than the item above says, a file that the turn adds and
+        that such a line takes back stops the run too.
       - A line that git cannot be asked about, such as one with a brace alone, with `[[:alpha:]]` or that is not UTF-8, stops
         the run by its text when it was not there before the first agent turn. While one is there, taking out another or
         changing a line with `!` stops it too, and so does another order of these. A file that the turn adds and that such a
