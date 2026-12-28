@@ -28,7 +28,7 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { type FakePharnGuard, fakePharnGuard } from "../support/fake-pharn-guard.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, findsAnyLetterCase } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 
 const TASK = "Make the feature";
@@ -141,6 +141,23 @@ describe("a test script the turn edits to always pass", () => {
     expectStoppedAfterBuild(ran, 'package.json script "test"');
     expect(ran.state.watch.scripts).toEqual(["posttest", "pretest", "test"]);
   });
+
+  // The disk still has package.json, and the commit the name the turn gave it. Where the two names are two files, git takes
+  // the one on disk for a new file, and the commit holds what the base does.
+  test.runIf(findsAnyLetterCase())(
+    "stops it too when the turn renames package.json in the index alone, and commits that (CORE-1601)",
+    async () => {
+      const renames =
+        "id=$(git rev-parse HEAD:package.json) && git update-index --force-remove package.json && " +
+        'git update-index --add --cacheinfo "100644,$id,Package.json" && ' +
+        "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message renamed";
+      const repo = newRepo();
+      const ran = await run(repo, renames);
+      expectStoppedAfterBuild(ran, 'package.json script "lint"', 'package.json script "test"');
+      const listed = repo.git("ls-tree", "--name-only", ran.state.branch).split("\n");
+      expect(listed.filter((name) => /^package/i.test(name))).toEqual(["Package.json"]);
+    },
+  );
 });
 
 // npm, pnpm and `node --run` read a package.json that starts with a byte order mark as if it were not there; the gate
@@ -1027,7 +1044,7 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
       "commands, changed since the run recorded them, by the run, by you or by a tool of yours:\n" +
       '  git hook ".git/hooks/pre-commit": was not there; is a file of 1 byte, sha256 2d711642b726, mode 644\n' +
       '  git setting "core.hookspath": was "hooks" in ".git/config"; is "x\\u001b" in ".git/config"\n' +
-      "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is refused " +
+      "to go on: undo what you do not want, with git config, git replace -d or by removing the hook, and start a new run. It is refused " +
       "while any of that is still there outside this run's worktree, until pharn-loop git-settings accept takes it as yours. " +
       "The driver did not commit the turn's work\n";
     expect(ran.stdout).toContain(says);

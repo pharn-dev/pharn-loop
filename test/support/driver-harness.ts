@@ -26,7 +26,7 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "../../src/gate/pharn-guard.js";
-import { hidingRefs, refsOf } from "../../src/gate/refs.js";
+import { hidingRefs, refsLeft, refsOf } from "../../src/gate/refs.js";
 import { findSandbox } from "../../src/gate/sandbox.js";
 import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.js";
 import { createGateChangesPort, createWatchAfterSetupPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
@@ -240,9 +240,12 @@ export function fixturePorts(
       : gate,
     check: createCheckPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
     store: fixtureStore(repo),
-    commit: (root, branch, message, conversions, before, programs) =>
-      git.commitAll(root, message, conversions, before, undefined, programs, { root: join(repo.dir, ".git"), branch }),
+    commit: (root, branch, message, conversions, before, programs, unlisted) => {
+      const place = { root: join(repo.dir, ".git"), branch };
+      return git.commitAll(root, message, conversions, before, undefined, programs, place, unlisted);
+    },
     cleanPrograms: (root) => git.cleanPrograms(root),
+    unlisted: (root) => git.unlisted(root),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(join(repo.dir, ".git"), root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, join(repo.dir, ".git"), commits, trees),
     copyTrees: ({ commits, trees }) =>
@@ -267,6 +270,7 @@ export function fixturePorts(
       settingChanges(before, await gitSettings(root, env, { of, keep, before }), leaves),
     refs: ({ root }) => refsOf(root, env),
     hidingRefs: ({ root, ...request }) => hidingRefs(root, env, request),
+    refsLeft: ({ root, ...request }) => refsLeft(root, env, request),
     settingsLeft: fixtureLeft(repo, (text) => {
       collected += text;
     }),

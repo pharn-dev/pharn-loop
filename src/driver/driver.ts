@@ -19,6 +19,7 @@ import {
   type FileStats,
   type GateResult,
   iterationsRef,
+  type LeftRef,
   type LeftRunning,
   type ObjectCopy,
   type Ports,
@@ -237,6 +238,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     replacedBeforeTurns: null,
     refsBeforeTurns: null,
     refChanges: [],
+    refsMoved: [],
     gitSettings: null,
     submoduleSettings: null,
     gitSettingChanges: [],
@@ -328,13 +330,17 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     const left = await leftBy(state, inFlight, ports);
     // Not `stepMark`: no step runs any more, and the next `run` looks by the one that driver gave for what the turn left.
     const { driverPid, driverStart } = self;
+    const steps = [...state.steps, record];
+    // The summary names what moved here too. What hides the change is not kept: nothing was compared after the turn.
+    const { moved } = await readRefsLeft(ports, { ...state, steps });
     state = {
       ...state,
       driverPid,
       driverStart,
       inFlight: null,
       phase: "stopped",
-      steps: [...state.steps, record],
+      steps,
+      refsMoved: [...moved],
       stop: withLeft(stopReason("interrupted-agent-turn", stepName(inFlight)), left),
     };
     ports.store.write(state);
@@ -703,11 +709,17 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // that was there leaves a file the turn left alone as it was (CORE-1532). Held in memory only: the driver that starts a
     // turn is the one that commits it.
     let programs: ReadonlyMap<string, string> = new Map();
+    // And the files on disk that git does not list by their name there: one that a setup command, a gate command or a person
+    // renamed in letter case alone is no change of the turn's (CORE-1601).
+    let unlisted: ReadonlySet<string> = new Set();
     if (promptPath !== null) {
+      let what = "git's filters";
       try {
         programs = ports.cleanPrograms(state.root);
+        what = "the work tree";
+        unlisted = await ports.unlisted(state.root);
       } catch (error) {
-        ports.output(`pharn-loop: cannot read git's filters before ${stepName(step)}: ${message(error)}\n`);
+        ports.output(`pharn-loop: cannot read ${what} before ${stepName(step)}: ${message(error)}\n`);
         state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
         ports.store.write(state);
         break;
@@ -888,7 +900,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const altered = promptPath === null ? [] : await readSettingChanges(ports, state, step, leaves);
     const held = altered === "unreadable" || (altered.length > 0 && !asked);
     const uncommitted =
-      promptPath === null || asked || untestable || held ? null : await commitTurn(ports, state, step, programs);
+      promptPath === null || asked || untestable || held
+        ? null
+        : await commitTurn(ports, state, step, programs, unlisted);
     const notCommitted = uncommitted?.why ?? null;
     const committed = uncommitted === null && !held;
     left = bothLeft(left, uncommitted?.left ?? null);
@@ -1109,7 +1123,15 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     if (!othersFiles) ports.markIdle({ root: state.root });
   }
   // Compared there once more, whatever the steps said: one that did not start by its exit code was compared with nothing.
-  if (state.gitSettings !== null) await ports.settingsLeft.close(state.id, mayStillRun);
+  if (state.gitSettings !== null) {
+    const { hiding, moved } = await readRefsLeft(ports, state);
+    // Also when none did, where a run that went on after a question had noted one.
+    if (moved.length + state.refsMoved.length > 0) {
+      state = { ...state, refsMoved: [...moved] };
+      ports.store.write(state);
+    }
+    await ports.settingsLeft.close(state.id, mayStillRun, hiding);
+  }
   const done = state.stop?.stop === "green" ? squashTo(seen, state, ports) : state;
   if (!othersFiles) ports.markIdle({ root: state.root });
   return done;
@@ -1661,6 +1683,24 @@ async function readHidingRefs(
 }
 
 /**
+ * What the refs are once the run has ended, against its record: those that hide part of its change, which the next `run`
+ * asks about, and what the summary says of each that moved. When git cannot say, the summary says that, and the next `run`
+ * asks too: a gate command can break packed-refs beside the ref it moved, and a turn can make so many tags that the reading
+ * reaches its limit.
+ */
+async function readRefsLeft(
+  ports: Pick<Ports, "refsLeft">,
+  { root, base, refsBeforeTurns: before, steps }: RunState,
+): Promise<{ hiding: readonly LeftRef[] | "unreadable"; moved: readonly string[] }> {
+  if (before === null) return { hiding: [], moved: [] };
+  try {
+    return await ports.refsLeft({ root, before, base, commit: steps.at(-1)?.commit ?? base });
+  } catch (error) {
+    return { hiding: "unreadable", moved: [`(the refs cannot be read: ${oneLine(error)})`] };
+  }
+}
+
+/**
  * What of the repository's hooks and git settings is not as the run recorded it after `step`, and after a gate command what
  * of its submodules': nothing before that record. `leaves` is as `gitSettingChanges` takes it. "unreadable" when the port
  * could not say: why is written to the output.
@@ -1793,6 +1833,7 @@ async function commitTurn(
   state: RunState,
   step: Step,
   programs: ReadonlyMap<string, string>,
+  unlisted: ReadonlySet<string>,
 ): Promise<{ why: string; left?: LeftRunning } | null> {
   try {
     await ports.commit(
@@ -1802,6 +1843,7 @@ async function commitTurn(
       state.conversions,
       state.steps.at(-1)?.commit ?? state.base,
       programs,
+      unlisted,
     );
     return null;
   } catch (error) {

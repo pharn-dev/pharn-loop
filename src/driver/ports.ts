@@ -91,6 +91,17 @@ export interface ShownRequest {
   replaced: Record<string, string>;
 }
 
+/**
+ * A ref that a run left hiding part of its change: its name for people and what it was and is, and, for a later run to
+ * find it again, the ref, as latin1, and the id it leads to.
+ */
+export interface LeftRef {
+  ref: string;
+  is: string;
+  name: string;
+  says: string;
+}
+
 /** An object that a replace ref stands in for: its path in the base or the commit, "" for the root, null for a commit. */
 export interface ReplacedObject {
   id: string;
@@ -325,7 +336,9 @@ export interface Ports {
    * up, which `programs`, what the `cleanPrograms` port gave just before the turn, says. A filter that fails on a file the
    * turn changed since, or put under it, is a failure too. Rejects when it cannot, or when it has not ended at its limit: the
    * error's `cause`, when it is a text, is the one line that says why, which the stop shows. The commit goes to `branch`,
-   * the run's, whatever branch HEAD names then, and to no other: rejects when it would show on another one too.
+   * the run's, whatever branch HEAD names then, and to no other: rejects when it would show on another one too. A file that
+   * the turn renamed on disk in letter case alone is committed by its new name, unless `unlisted`, what the port of that name
+   * gave just before the turn, has it: a setup command or a person renamed it.
    */
   commit: (
     root: string,
@@ -334,12 +347,15 @@ export interface Ports {
     conversions: Conversions,
     before: string,
     programs: ReadonlyMap<string, string>,
+    unlisted: ReadonlySet<string>,
   ) => Promise<void>;
   /**
    * The program git's configuration cleans files with in the work tree at `root`, by the name of each filter that has one.
    * Throws when git cannot read it.
    */
   cleanPrograms: (root: string) => ReadonlyMap<string, string>;
+  /** The files on disk in the work tree at `root` that git does not list by their name there. Rejects when git cannot say. */
+  unlisted: (root: string) => Promise<ReadonlySet<string>>;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
    * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
@@ -546,15 +562,27 @@ export interface Ports {
     commit: string;
   }) => Promise<readonly { name: string; says: string }[]>;
   /**
+   * What the refs are once the run has ended, against `before` (CORE-1611): `hiding`, those that hide part of the change
+   * `base..commit`, and `moved`, each that leads elsewhere, in words for people. The driver hands both on and reads neither.
+   * Rejects when git cannot say.
+   */
+  refsLeft: (request: {
+    root: string;
+    before: Record<string, string>;
+    base: string;
+    commit: string;
+  }) => Promise<{ hiding: readonly LeftRef[]; moved: readonly string[] }>;
+  /**
    * Keeps for the next `run`, outside the repository, what every worktree shares of the same hooks and settings, so that
    * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent
    * turn, writes the same again before each later step, and rejects when it cannot. `close` is called once the run has
-   * stopped, compares them, and removes what was kept when nothing differs and, as `mayStillRun` says, nothing of the run
-   * can change them later. It never rejects.
+   * stopped, compares them, and removes what was kept when nothing differs, there is none of `refs`, those the run left
+   * hiding part of its change, which it keeps too, and, as `mayStillRun` says, nothing of the run can change them later.
+   * "unreadable" when git could not say which: the next `run` then asks a person. It never rejects.
    */
   settingsLeft: {
     open: (id: string) => Promise<void>;
-    close: (id: string, mayStillRun: boolean) => Promise<void>;
+    close: (id: string, mayStillRun: boolean, refs: readonly LeftRef[] | "unreadable") => Promise<void>;
   };
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds
