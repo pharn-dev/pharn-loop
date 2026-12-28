@@ -11,9 +11,15 @@ export interface Forged {
   mode?: "100755" | "120000";
 }
 
-/** Stores `content` as the loose object `id` of `repo`, whose content it is not. */
-export function forgeObject(repo: FixtureRepo, id: string, content: Buffer | string, type = "blob"): void {
-  execFileSync("node", [FORGE_OBJECT, join(repo.dir, ".git/objects"), id, type], { input: content });
+/** Stores `content` as the loose object `id` of the repository at `dir`, whose content it is not, or which says it holds `size` bytes. */
+export function forgeObject(
+  { dir }: Pick<FixtureRepo, "dir">,
+  id: string,
+  content: Buffer | string,
+  type = "blob",
+  size = Buffer.byteLength(content),
+): void {
+  execFileSync("node", [FORGE_OBJECT, join(dir, ".git/objects"), id, type, String(size)], { input: content });
 }
 
 /**
