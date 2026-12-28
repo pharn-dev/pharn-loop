@@ -7103,7 +7103,7 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
     steps: HONEST,
     afterAgent: ON_THE_SQUASH["a replace ref"].plant,
-    says: " more\nto go on: undo what you do not want, with git config, git replace -d or by removing the hook",
+    says: " more\nto go on: undo what you do not want, with git config, git replace -d, in .git/info/exclude or by removing the hook",
   },
   {
     // Found while planning CORE-1611, as the next one: `run` read the true copy, paid the turn, and the look stopped the run.
