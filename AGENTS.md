@@ -101,7 +101,8 @@ and reads `status`.
   and the one that adds what the entry's setup command reaches in the submodules it checked out; `writes.ts` takes the stat of the files
   git does not ignore before each gate command and
   names those it wrote and the directories it moved away and back; `git-settings.ts` records the hooks, the git
-  settings and the replace refs that no commit holds, says which settings are harmless and why, and what changed since; `refs.ts` records where
+  settings and the replace refs that no commit holds, with the files of the commit that `.git/info/exclude` names, says which
+  settings are harmless and why, and what changed since; `refs.ts` records where
   each ref leads, and says which then hides the run's change from a gate command that compares with it, which else moved by the run's end, and which of
   those that an earlier run left hiding its change are still there; `stale-coverage.ts` says whether a
   round's coverage report was written for the run's change, against the base round's report, and names files as the
