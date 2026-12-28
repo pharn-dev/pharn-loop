@@ -126,7 +126,7 @@ runners', build tools', linters' and type checkers' settings and ignore files pl
 `gateFiles` (`--gate-file`) and the files the setup command reaches (those its text, its scripts and
 the package managers' settings name, to any depth), in the repository or a checked-out submodule,
 the install scripts and `bin` of every `package.json` when the setup command installs, and from the run's first agent turn
-on also one git ignores, one of the repository's hooks, a setting in its `.git/config`, a file of the commit named in `.git/info/exclude`, or a ref that then hides the run's change from a gate command that compares with it. An agent turn, or the setup command or a gate command after one, that does
+on also one git ignores, one of the repository's hooks, a setting in its `.git/config`, a replace ref, a file of the commit named in `.git/info/exclude`, or a ref that then hides the run's change from a gate command that compares with it. An agent turn, or the setup command or a gate command after one, that does
 stops the run `needs-person (gate-command-changed)`; the setup command or an entry command before any
 turn, which run on the base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. The setup command may write hooks and git settings, as an install of husky does, when it writes the same ones each time; a turn that
 installs a hook tool for the first time stops the run, and the next run starts once you undo it or say with

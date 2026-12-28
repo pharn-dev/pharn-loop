@@ -227,7 +227,8 @@ describe("validateState", () => {
     ],
     ["version 30, from before a run recorded what its steps are marked with", { version: 30 }, notNow(30)],
     ["version 31, from before a run recorded where the refs lead", { version: 31 }, notNow(31)],
-    ["version 32, from before a run recorded what info/exclude names", { version: 32 }, notNow(32)],
+    ["version 32, from before a run kept which refs moved", { version: 32 }, notNow(32)],
+    ["version 33, from before a run recorded what info/exclude names", { version: 33 }, notNow(33)],
     ["no mark of its steps", { stepMark: undefined }, /stepMark is not a whole number/],
     ["a mark that is no whole number", { stepMark: 6.5 }, /stepMark is not a whole number/],
     ["a list of processes a step left with none", left({ left: [] }), /stop\.left is not a list of processes/],
@@ -564,6 +565,8 @@ describe("validateState", () => {
     ],
     ["no word of the refs that hide the change", { refChanges: undefined }, /refChanges is not a list/],
     ["one of those that is no text", { refChanges: [1] }, /refChanges\[0\] is not a (text|string)/],
+    ["no word of the refs that moved", { refsMoved: undefined }, /refsMoved is not a list/],
+    ["one of those that is no text", { refsMoved: [null] }, /refsMoved\[0\] is not a (text|string)/],
     ["a squash that is not a string", { squash: 1 }, /squash is not a string/],
     ["a squash on a run that has not stopped", { squash: "abc" }, /did not stop green/],
     [
@@ -941,6 +944,7 @@ describe("validateState", () => {
       gitSettingChanges: ['git setting "core.pager": was "less" in ".git/config"; is not there'],
       refsBeforeTurns: { "refs/heads/main": "a".repeat(40), "origin/main": "b".repeat(64) },
       refChanges: ['git ref "refs/heads/main": was not there; is x, which holds the commit x of the run\'s branch'],
+      refsMoved: ['"refs/heads/main" (was x, is y)', "2 other refs, as git fetch moves remote-tracking ones"],
       steps: [
         sampleStep({ kind: "build", iteration: 1, unrecordedSubmodules: [] }),
         sampleStep({ seq: 2, kind: "setup", iteration: 1, unrecordedSubmodules: ["lib"] }),

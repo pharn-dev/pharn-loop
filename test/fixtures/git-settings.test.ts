@@ -1172,6 +1172,46 @@ test(
   }),
 );
 
+// With one, git shows another object for the one that a commit or a ref a gate command compares with names (CORE-1611).
+describe("a replace ref counts as a setting does", () => {
+  const other = (): string => repo.git("rev-parse", "HEAD:cfg/a.cfg").trim();
+  const id = (): string => repo.git("rev-parse", "HEAD:a.txt").trim();
+
+  test(
+    "added, led elsewhere and removed, and not when it is as it was",
+    inRepository(async () => {
+      const without = await record();
+      repo.git("replace", id(), other());
+      const label = `git ref "refs/replace/${id()}"`;
+      expect((await changes(without)).map(({ says }) => says)).toEqual([`${label}: was not there; is on ${other()}`]);
+      const recorded = await record();
+      expect(await since(recorded)).toEqual([]);
+      const third = repo.git("rev-parse", "HEAD:.gitignore").trim();
+      repo.git("replace", "--force", id(), third);
+      expect((await changes(recorded)).map(({ says }) => says)).toEqual([
+        `${label}: was on ${other()}; is on ${third}`,
+      ]);
+      repo.git("replace", "--delete", id());
+      expect((await changes(recorded)).map(({ says }) => says)).toEqual([`${label}: was on ${other()}; is not there`]);
+    }),
+  );
+
+  test(
+    "where GIT_REPLACE_REF_BASE says git looks for them, and in what every worktree shares",
+    inRepository(async () => {
+      env.GIT_REPLACE_REF_BASE = "refs/instead/";
+      const [recorded, shared] = [await record(), await gitSettings(git, env, { shared: true })];
+      repo.git("update-ref", `refs/replace/${id()}`, other());
+      expect(await since(recorded)).toEqual([]);
+      repo.git("update-ref", `refs/instead/${id()}`, other());
+      const names = [`git ref "refs/instead/${id()}"`];
+      expect(await since(recorded)).toEqual(names);
+      const later = await gitSettings(git, env, { shared: true, before: shared });
+      expect(settingChanges(shared, later).map(({ name }) => name)).toEqual(names);
+    }),
+  );
+});
+
 describe("what a stop says of a change", () => {
   test(
     "what it was and is, and where, as text",

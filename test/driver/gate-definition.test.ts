@@ -998,7 +998,7 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
       "commands, changed since the run recorded them:\n" +
       '  git hook ".git/hooks/pre-commit": was not there; is a file of 1 byte, sha256 2d711642b726, mode 644\n' +
       '  git setting "core.hookspath": was "hooks" in ".git/config"; is "x\\u001b" in ".git/config"\n' +
-      "to go on: undo what you do not want, with git config, in .git/info/exclude or by removing the hook, and start a new run. It is refused " +
+      "to go on: undo what you do not want, with git config, git replace -d, in .git/info/exclude or by removing the hook, and start a new run. It is refused " +
       "while any of that is still there outside this run's worktree, until pharn-loop git-settings accept takes it as yours. " +
       "The driver did not commit the turn's work\n";
     expect(ran.stdout).toContain(says);

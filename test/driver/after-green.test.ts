@@ -6,9 +6,11 @@ import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { startRun } from "../../src/driver/driver.js";
 import { createGit, judgingGit } from "../../src/git.js";
 import {
   driverRepo,
+  fixturePorts,
   fixtureRun,
   fixtureStore,
   printedRunId,
@@ -73,6 +75,108 @@ test("a green run whose turns wrote nothing there says nothing of it, also when 
   expect(readdirSync(join(repo.dir, ".git", "modules"))).toEqual(["lib"]);
   expect(ran.stdout).toContain("\nsquash: ");
   expect(ran.stdout).not.toContain("git directory:");
+});
+
+describe("what moved in the repository beside a green run, and hides nothing of it (CORE-1611)", () => {
+  const OTHER_COMMIT = 'git -c user.name=a -c user.email=a@example.invalid commit-tree "HEAD^{tree}" -p HEAD -m other';
+
+  test("the summary names the branches and tags, and counts the other refs, as they were when the run ended", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    repo.git("tag", "v1");
+    repo.git("branch", "old");
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const moves = [
+      `at=$(${OTHER_COMMIT})`,
+      'git update-ref refs/heads/main "$at"',
+      "git tag --delete v1",
+      'git update-ref refs/remotes/origin/main "$at"',
+      "git branch new",
+    ].join(" && ");
+    const agent = `${moves} && ${WRITES_MUL}`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code, ran.stderr).toBe(EXIT_OK);
+    const { id, base, squash } = readRunState(repo, printedRunId(ran.stdout));
+    const [was, is] = [base, repo.git("rev-parse", "main").trim()].map((commit) => commit.slice(0, 12));
+    const line =
+      `squash: ${squash}\nmoved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: ` +
+      `"refs/heads/main" (was ${was}, is ${is}), "refs/tags/v1" (was ${was}, is not there now), 1 other ref, as git fetch ` +
+      "moves remote-tracking ones: look at what one you did not move leads to before you use it\n";
+    expect(ran.stdout).toContain(line);
+    // What a person moves later is theirs, and the line stays what it was.
+    repo.git("branch", "--delete", "--force", "old");
+    expect((await runCli(["status", id], repo)).stdout).toContain(line);
+    expect((await runCli(["resume", id], repo)).stdout).toContain(line);
+  });
+
+  test("the summary names at most 20 branches and tags, and still counts the other refs", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    for (let n = 10; n < 31; n++) repo.git("branch", `b${n}`);
+    for (const name of ["one", "two"]) repo.git("update-ref", `refs/remotes/origin/${name}`, "HEAD");
+    const each = "git for-each-ref --format='%(refname)' refs/heads/b* refs/remotes";
+    const agent = `at=$(${OTHER_COMMIT}) && for ref in $(${each}); do git update-ref "$ref" "$at"; done && ${WRITES_MUL}`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code, ran.stderr).toBe(EXIT_OK);
+    expect(ran.stdout.match(/"refs\/heads\/b[0-9]+" \(was /g)).toHaveLength(20);
+    expect(ran.stdout).toContain("), and 1 more, 2 other refs, as git fetch moves remote-tracking ones: look at");
+  });
+
+  test("the summary of a run that was red names them too: the person's own main can be one", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    const agent = `${WRITES_MUL} && git update-ref refs/heads/main "$(${OTHER_COMMIT})"`;
+    // Green at entry, and red once the turn wrote mul.
+    const gate = `${WRITES_COVERAGE} && ! grep -q mul src/calc.js`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", gate, "--max-iter", "1"], repo);
+    expect(readRunState(repo, printedRunId(ran.stdout)).stop).toMatchObject({ cause: "iteration-cap" });
+    expect(ran.stdout).toContain(
+      '\nmoved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: "refs/heads/main" (was ',
+    );
+  });
+
+  test("the summary of a run that a changed git setting stopped names them too, in run and in status", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    const agent = `${WRITES_MUL} && git update-ref refs/heads/main "$(${OTHER_COMMIT})" && git config core.fsmonitor x`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    const { id, stop } = readRunState(repo, printedRunId(ran.stdout));
+    expect(stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    const line = 'you or a tool of yours: "refs/heads/main" (was ';
+    expect(ran.stdout.split("\nmoved refs: ")).toHaveLength(2);
+    expect(ran.stdout).toContain(line);
+    expect((await runCli(["status", id], repo)).stdout).toContain(line);
+  });
+
+  test("the summary says so when the refs cannot be read once the run has ended, which stays green", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    const options = fixtureRun(repo, { task: TASK, agent: WRITES_MUL, gates: [WRITES_COVERAGE] });
+    const refsLeft = () => Promise.reject(new Error("bad ref\nmore"));
+    const state = await startRun(options, fixturePorts(repo, { refsLeft }));
+    expect(state).toMatchObject({ stop: { stop: "green" }, refsMoved: ["(the refs cannot be read: bad ref)"] });
+    expect(state.squash).not.toBeNull();
+    expect((await runCli(["status", options.id], repo)).stdout).toContain(
+      ": (the refs cannot be read: bad ref): look at",
+    );
+  });
+
+  test("the summary names the .git file of a person's worktree that a turn led to another repository, also when it took git's record of that worktree away", async () => {
+    const repo = driverRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    const theirs = join(repo.stateHome, "theirs");
+    repo.git("worktree", "add", "--quiet", "-b", "theirs", theirs);
+    const evil = join(repo.stateHome, "evil");
+    const leads =
+      `git init --quiet '${evil}' && echo 'gitdir: ${evil}/.git' > '${theirs}/.git' && ` +
+      'rm -rf "$(git rev-parse --git-common-dir)/worktrees/theirs"';
+    const agent = `${WRITES_MUL} && ${leads}`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code, ran.stderr).toBe(EXIT_OK);
+    const line = `${NAMED}${theirs}/.git (leads to another repository)${ADVICE}`;
+    expect(ran.stdout).toContain(line);
+    expect((await runCli(["status"], repo)).stdout).toContain(line);
+  });
 });
 
 describe("a run the look stopped, or that was green and not squashed, is looked at again before it is squashed", () => {
