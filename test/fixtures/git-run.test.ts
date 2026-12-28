@@ -27,7 +27,6 @@ import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
-import { runStep } from "../../src/process.js";
 import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import {
   createFixtureRepo,
