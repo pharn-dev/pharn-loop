@@ -196,6 +196,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- Git LFS or git-crypt that did not end while the driver read the work tree, or checked a round's commit out, held the run
+  for good, and went on running after SIGTERM to the driver ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). So did a
+  git that waited for a FIFO which a gate command left in the place of a `.gitignore` or a `.gitattributes`. Each such git
+  now has a limit of 30 minutes, past which the run stops `terminal (git-error)`, and ends with what it started when the
+  driver does, by SIGKILL too. After a driver that was stopped in a round's checkout, `resume` goes on: it stopped at the
+  lock that git had left ([limits](./docs/LIMITS.md#the-driver-today)).
 - On macOS a file or a directory that a turn renamed on disk in letter case alone kept its old name in the run's commits
   ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). The run was green on a squash without the rename, or stopped
   at its cap when the turn changed nothing else. With `core.ignoreCase=false` in your configuration the squash held both
@@ -325,6 +331,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   something it left running, whatever changed since that run recorded them counts, your own changes too, such as a
   `git push -u`, and `run` waits up to a minute for what that run left running, and says so. After any other run nothing changes for you. A file `commondir` in the repository's git directory, with which git takes its
   hooks and settings from elsewhere, stops every command that reads a run until you remove it.
+- A build or fix turn that runs pytest, ruff or `python3 -m venv`, or that installs husky 9 where `core.hooksPath` names its
+  directory already, no longer stops the run for the new `.gitignore` that such a tool writes in its own directory
+  ([CORE-1625](https://linear.app/pharn-dev/issue/CORE-1625)). The start of the next round removes that file with what it ignores.
+- A turn that makes git's configuration unreadable with a pipe stops the run: the driver waited for good before, and recorded
+  no stop. `run`, `status`, `resume` and `clean` then say so in place of waiting too. `clean <id>` keeps a run that has not
+  stopped when git is that slow once. A program in `.git` that a setting names after a command, in quotes, with a backslash or
+  with a space in its name, and the file `GIT_CONFIG` names, are held against the run's record too ([CORE-1625](https://linear.app/pharn-dev/issue/CORE-1625)).
 - An agent turn, or a test, can no longer change what git runs or says in the next setup and gate commands
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git
   ignores, and the gate ran on it; with a `core.whitespace` a gate command's `git diff --check` passed. The run now records the

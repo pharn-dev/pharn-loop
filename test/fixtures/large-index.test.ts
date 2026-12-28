@@ -91,6 +91,18 @@ describe("an index whose listings are longer than 1 MiB", () => {
     expect(createGit(repo.env).isClean(repo.dir)).toBe(false);
   });
 
+  test("the files not in the index are listed before a turn though they take more than git's output may be in memory", async () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const bin = join(repo.stateHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    // Stands in for git where it lists them: 700,000 paths of 99 bytes.
+    const lists = `case "$*" in *--others*) exec perl -e 'printf "%099d\\0", $_ for 1 .. 700000';; esac`;
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n${lists}\nPATH="\${PATH#*:}"\nexec git "$@"\n`, { mode: 0o755 });
+    const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
+    expect((await git.unlisted(repo.dir)).size).toBe(700_000);
+  });
+
   test("a listing git fails to give throws with what git said, and so does a git that does not start", () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);

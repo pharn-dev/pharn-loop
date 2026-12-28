@@ -96,7 +96,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    git-crypt, as the run recorded them before its first step, whatever configuration defines another, gives
    Git LFS its settings in a file of the driver's, so that it starts no extension and downloads nothing
    (`run`'s own checkout downloaded the base's objects), and
-   writes line ends as a clone does. A submodule the run
+   writes line ends as a clone does. A git there that does not end, or in another read of the work tree, is ended after
+   30 minutes, which stops the run, or with the driver. A submodule the run
    moved or added stays checked out, at its recorded commit. Then it reads every file of the commit back, and checks that git would record
    the commit's tree there: a file git wrote otherwise than the commit holds it, through an
    attribute, a setting or a filter no committed `.gitattributes` holds, one git-crypt
@@ -294,7 +295,8 @@ interface, and a test checks the import boundary.
   tools, and the gate files, a default list of runners' and tools' settings plus the project's own
   (`gateFiles`), every program git holds in a `node_modules/.bin`, with the file a link there leads to, and the
   files the setup command reaches, followed by the words that name them to any depth, with those git ignores held
-  against a record taken before the first agent turn. The repository's
+  against a record taken before the first agent turn, but for a new `.gitignore` that a build or fix turn leaves there,
+  which the round's start removes. The repository's
   hooks, git settings and replace refs, which no commit holds, are held against a record too, taken once,
   just before the first agent turn: a turn, a later setup command or a gate command that changes one,
   or names a file of the commit in `.git/info/exclude`, which a search or a linter then passes over,

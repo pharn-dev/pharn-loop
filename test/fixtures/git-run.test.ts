@@ -27,7 +27,7 @@ import type { LeftRunning, SquashRequest } from "../../src/driver/ports.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
-import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { createGit, type Git, gitProgram, LOCATION_VARIABLES, ReadTimeLimitError, worktreeEnv } from "../../src/git.js";
 import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import {
   createFixtureRepo,
@@ -964,19 +964,37 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
 });
 
 describe("two names that differ only in letter case, under core.ignoreCase=true (CORE-1372)", () => {
-  /** A run's worktree whose repository sets core.ignoreCase and whose base holds src/impl.js and src/Dir/a.js. */
-  function ignoringCase(): Setup & { apart: boolean; paths: () => string[] } {
+  /** A volume of macOS that tells letter case apart, until the test ends. Skips the test where none can be made. */
+  function lettersApart(skip: (condition: boolean, note: string) => void): string {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-volume-")));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const [image, volume] = [join(dir, "letters.dmg"), join(dir, "letters")];
+    mkdirSync(volume);
+    const hdiutil = (...args: string[]): boolean => spawnSync("hdiutil", args).status === 0;
+    const create = ["create", "-quiet", "-size", "20m", "-fs", "Case-sensitive APFS", "-volname", "letters", image];
+    skip(!hdiutil(...create), "hdiutil makes no case-sensitive volume here");
+    // Before the directory is removed: what is registered last runs first.
+    onTestFinished(() => void hdiutil("detach", "-quiet", "-force", volume));
+    skip(!hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", volume, image), "hdiutil mounts no volume here");
+    return volume;
+  }
+
+  /**
+   * A run's worktree whose repository sets core.ignoreCase and whose base holds src/impl.js and src/Dir/a.js; on `volume`
+   * (lettersApart), where one is given.
+   */
+  function ignoringCase(volume?: string): Setup & { apart: boolean; paths: () => string[] } {
     const repo = createFixtureRepo({ "src/impl.js": "base\n", "src/Dir/a.js": "a\n" });
     onTestFinished(repo.cleanup);
     repo.git("config", "core.ignoreCase", "true");
     const git = createGit(repo.env);
     const base = git.head(repo.dir);
-    const within = join(repo.stateHome, "worktrees");
+    const within = volume ?? join(repo.stateHome, "worktrees");
     const path = join(within, RUN);
     git.addWorktree(repo.dir, path, BRANCH, base);
     const apart = !existsSync(join(path, "SRC"));
     // The required macOS job cannot take the other branch unseen.
-    if (process.platform === "darwin") expect(apart).toBe(false);
+    if (process.platform === "darwin") expect(apart).toBe(volume !== undefined);
     const paths = (): string[] => repo.git("-C", path, "ls-tree", "-r", "--name-only", "HEAD").trim().split("\n");
     return { repo, git, base, within, path, apart, paths };
   }
@@ -1036,6 +1054,23 @@ describe("two names that differ only in letter case, under core.ignoreCase=true 
     linkSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
     await git.commitAll(path, "turn", undefined, base);
     expect(paths()).toEqual(["src/Dir/a.js", "src/Impl.js", "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  // `git add` does not take back a file that git ignores.
+  test("so is one beside a file that git tracks and ignores, and neither is taken for the other (CORE-1601)", async ({
+    skip,
+  }) => {
+    const { git, base, path, apart, paths } = ignoringCase(
+      process.platform === "darwin" ? lettersApart(skip) : undefined,
+    );
+    skip(!apart, "the file system does not tell letter case apart");
+    writeFileSync(join(path, ".gitignore"), "src/impl.js\n/src/Dir/\n");
+    linkSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    mkdirSync(join(path, "src/dir"));
+    linkSync(join(path, "src/Dir/a.js"), join(path, "src/dir/a.js"));
+    await git.commitAll(path, "turn", undefined, base);
+    expect(paths()).toEqual([".gitignore", "src/Dir/a.js", "src/Impl.js", "src/dir/a.js", "src/impl.js"]);
     expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
   });
 
@@ -1166,6 +1201,22 @@ describe("two names that differ only in letter case, under core.ignoreCase=true 
     renameSync(join(path, "src/Dir"), join(path, "src/dir"));
     await git.commitAll(path, "turn", undefined, base, undefined, undefined, undefined, known);
     expect(paths()).toEqual([apart ? "src/Impl.js" : "src/dir/a.js", apart ? "src/dir/a.js" : "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("a file that a turn renames in a directory renamed before it stays beside the others of that one (CORE-1601)", async () => {
+    const { repo, git, path, apart, paths } = ignoringCase();
+    writeFileSync(join(path, "src/Dir/b.js"), "b\n");
+    repo.git("-C", path, "add", "src/Dir/b.js");
+    repo.git("-C", path, "commit", "--quiet", "--message", "two in it");
+    const base = git.head(path);
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    const known = await git.unlisted(path);
+    renameSync(join(path, "src/dir/a.js"), join(path, "src/dir/A.js"));
+    await git.commitAll(path, "turn", undefined, base, undefined, undefined, undefined, known);
+    // Where the two are one, the directory keeps the name it has in the base.
+    const dir = apart ? "src/dir" : "src/Dir";
+    expect(paths()).toEqual([`${dir}/A.js`, `${dir}/b.js`, "src/impl.js"]);
     expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
   });
 
@@ -4616,5 +4667,36 @@ describe("hooks", () => {
     // git run by hand in that repository runs it, as before.
     repo.git("-C", nested, "status", "--porcelain");
     expect(existsSync(marker)).toBe(true);
+  });
+});
+
+describe("head", () => {
+  test("gives up at its limit where git does not say which commit HEAD names, as when the configuration includes a pipe (CORE-1625)", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const commit = repo.git("rev-parse", "HEAD").trim();
+    expect(git.head(repo.dir)).toBe(commit);
+    repo.git("config", "include.path", "pipe");
+    execFileSync("mkfifo", [join(repo.dir, ".git/pipe")]);
+    let error: unknown;
+    try {
+      git.head(repo.dir, 300);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ReadTimeLimitError);
+    expect((error as Error).message).toBe(
+      "git did not say in 0.3s which commit HEAD names: a file it reads, such as .git/config or one that includes, may be a pipe",
+    );
+    rmSync(join(repo.dir, ".git/pipe"));
+    expect(git.head(repo.dir)).toBe(commit);
+  });
+
+  test("gives git's own error where there is no commit", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("symbolic-ref", "HEAD", "refs/heads/none");
+    expect(() => createGit(repo.env).head(repo.dir)).toThrow(/git rev-parse HEAD failed: /);
   });
 });

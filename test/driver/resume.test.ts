@@ -5,9 +5,18 @@
 // what a killed process does. With the built binary, the process group is killed with SIGKILL.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
@@ -45,6 +54,7 @@ import {
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
+import { installFakeCrypt } from "../support/fake-filters.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { plantPs } from "../support/planted-ps.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
@@ -1073,6 +1083,63 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     expect(resumed.stdout).toContain("stop: terminal (interrupted-agent-turn): build (iteration 1)\n");
   });
 
+  // The driver waits in such a git, with no handler of its own running, so the end of the driver is what ends it.
+  test.each([
+    ["SIGTERM", "while it reads the work tree after a turn", READS_TREE, INTERRUPTED],
+    ["SIGKILL", "while it reads the work tree after a turn", READS_TREE, INTERRUPTED],
+    ["SIGTERM", "during a round's checkout", CHECKS_OUT, "stop: green (gate-passed): gate (iteration 1)\n"],
+  ] as const)("%s to the driver %s ends git and the filter it runs (CORE-1606)", async (signal, _, hangs, stop) => {
+    const { repo, marker, flag, turn } = hangingCrypt(hangs);
+    const { driver, exited, id } = await startUntil(
+      repo,
+      ["--agent-command", turn, "--gate", WRITES_COVERAGE, "--max-iter", "1"],
+      marker,
+      // The round at entry, the turn and its commit go before.
+      30_000,
+    );
+    const pids = readFileSync(marker, "utf8").trim().split(" ").map(Number);
+    onTestFinished(() => {
+      // The group of the git, and with it the filter, when it leads one; and each by itself.
+      for (const pid of pids) killGroupOf(pid);
+      spawnSync("kill", ["-9", ...pids.map(String)]);
+    });
+    // The filter, the git that started it, and what the filter started.
+    expect(pids.map((pid) => isAlive(pid))).toEqual([true, true, true]);
+    driver.kill(signal);
+    expect(await exited).toEqual([null, signal]);
+    await waitFor(() => !pids.some((pid) => isAlive(pid)), "git, its filter and what that started to be gone");
+    rmSync(flag);
+    expect(pharnLoop(repo, "resume", id).stdout).toContain(stop);
+  });
+
+  // Nothing ever writes to it, so git waits for it until something ends git.
+  const PLANTS = "mkdir sub && touch sub/a.txt && mkfifo sub/.gitignore";
+  test.each([
+    ["an agent turn", PLANTS, "true"],
+    ["a gate command", "true", `[ ! -e feature.txt ] || { ${PLANTS}; }`],
+  ])(
+    "SIGTERM to the driver ends it and the git that waits for a FIFO which %s left as a .gitignore (CORE-1606)",
+    async (_, turn, gate) => {
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      // With a clean filter the commit of the turn lists the files git does not track once more.
+      repo.git("config", "filter.x.clean", "cat");
+      const marker = markerPath();
+      const marks = `if [ -p sub/.gitignore ]; then touch ${shellQuote(marker)}; fi`;
+      const agent = `echo built > feature.txt; ${turn}; ${marks}`;
+      const gates = `${WRITES_COVERAGE} && { ${gate}; } && ${marks}`;
+      const { driver, exited } = await startUntil(repo, ["--agent-command", agent, "--gate", gates], marker, 30_000);
+      const pids = await waitingBelow(driver.pid as number);
+      onTestFinished(() => void spawnSync("kill", ["-9", ...pids.map(String)]));
+      driver.kill("SIGTERM");
+      expect(await exited).toEqual([null, "SIGTERM"]);
+      await waitFor(
+        () => !pids.some((pid) => isAlive(pid)),
+        "the git that waits, and what stands beside it, to be gone",
+      );
+    },
+  );
+
   test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {
     const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
@@ -1141,6 +1208,13 @@ async function startAndKillBinary(repo: FixtureRepo, args: string[], marker: str
 
 /** Starts `pharn-loop run` as its own process group and waits for `marker` and for the step's process id in the state. */
 async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
+  const started = await startUntil(repo, args, marker);
+  await waitFor(() => readRunState(repo, started.id).inFlight?.pid != null, "the step's process id in the state");
+  return { ...started, stepPid: readRunState(repo, started.id).inFlight?.pid as number };
+}
+
+/** Starts `pharn-loop run` as its own process group and waits for `marker`: the round at entry goes before, 5 s on a slow machine. */
+async function startUntil(repo: FixtureRepo, args: string[], marker: string, timeoutMs = 30_000) {
   // The built binary calls the pinned pharn-guard itself, on the coverage report the gate commands write.
   const driver = spawn(process.execPath, [BIN, "run", "Remove the bug", "--coverage", TEST_COVERAGE, ...args], {
     cwd: repo.dir,
@@ -1154,13 +1228,65 @@ async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
     killGroup(driver);
     killRecordedSteps(repo);
   });
-  await waitFor(() => existsSync(marker), "the step to start");
+  await waitFor(() => existsSync(marker), "the step to start", timeoutMs);
 
   const [id] = readdirSync(fixtureRunsDir(repo));
   if (id === undefined) throw new Error("no run directory");
-  await waitFor(() => readRunState(repo, id).inFlight?.pid != null, "the step's process id in the state");
-  const stepPid = readRunState(repo, id).inFlight?.pid as number;
-  return { driver, exited, id, stepPid };
+  return { driver, exited, id };
+}
+
+/** What runs below the process `driver`, once a git there that lists or stages files has run for half a second: it waits. */
+async function waitingBelow(driver: number): Promise<number[]> {
+  const since = new Map<number, number>();
+  const below = new Set<number>();
+  await waitFor(() => {
+    below.clear();
+    below.add(driver);
+    const seen = spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).stdout.split("\n");
+    const rows = seen.map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? []);
+    for (let size = 0; size !== below.size; ) {
+      size = below.size;
+      for (const [, pid, parent] of rows) if (below.has(Number(parent))) below.add(Number(pid));
+    }
+    below.delete(driver);
+    const gits = rows.filter(([, pid, , command = ""]) => {
+      return below.has(Number(pid)) && /^\S*git .*(?: ls-files | add )/.test(command);
+    });
+    return gits.some(([, pid]) => {
+      const first = since.get(Number(pid)) ?? Date.now();
+      since.set(Number(pid), first);
+      return Date.now() - first > 500;
+    });
+  }, "a git of the driver that waits");
+  return [...below];
+}
+
+const INTERRUPTED = "stop: terminal (interrupted-agent-turn): build (iteration 1)\n";
+/** Which calls of git-crypt hang, as a pattern of a shell's `case` for its first argument and the index of its git. */
+const READS_TREE = "clean:*pharn-loop-index-*";
+const CHECKS_OUT = "smudge:*";
+
+/**
+ * A repository with a file under git-crypt, whose turn writes one more and touches that one. From the end of the turn on, as
+ * long as `flag` is there, each git-crypt that `hangs` names writes the ids of itself, of its git and of a process it
+ * started to `marker`, and does not end.
+ */
+function hangingCrypt(hangs: string) {
+  const repo = driverRepo({ "code.txt": "ok\n", ".gitattributes": "secret.txt filter=git-crypt\n" });
+  onTestFinished(repo.cleanup);
+  installFakeCrypt(repo, { "secret.txt": "secret\n" });
+  const program = join(dirname(repo.dir), "bin/git-crypt");
+  renameSync(program, `${program}.real`);
+  const marker = markerPath();
+  const flag = `${marker}.flag`;
+  const script =
+    `if [ -e ${shellQuote(flag)} ]; then case "$1:$GIT_INDEX_FILE" in ${hangs}) sleep 600 & ` +
+    `echo $$ $PPID $! > ${shellQuote(`${marker}.new`)}; mv ${shellQuote(`${marker}.new`)} ${shellQuote(marker)}; wait;; ` +
+    `esac; fi\nexec ${shellQuote(`${program}.real`)} "$@"\n`;
+  writeFileSync(program, `#!/bin/sh\n${script}`, { mode: 0o755 });
+  // A time later than any index has git read the file again.
+  const turn = `echo built > feature.txt; touch -t 203001010000 secret.txt; touch ${shellQuote(flag)}`;
+  return { repo, marker, flag, turn };
 }
 
 /** Kills the process group of every step the runs of `repo` record in flight. */

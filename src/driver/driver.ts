@@ -94,11 +94,12 @@ import { tailText } from "./tail.js";
 // stops the run terminal (git-error) before the setup command; then the tree git would record there must be the
 // commit's, or the run stops the same way: something besides git's checkout changed the work tree, such as a program
 // git ran there (CORE-1345). Two things stay: the gate files git ignores, each held against the record by the
-// comparison after the turn, and a submodule the run moved or added, which that turn had to check out. A setup command
-// that then fails, leaves files the commit does not hold, leaves one it holds off the disk, marked skip-worktree (the
-// `leftOutFiles` port), or no longer checks a submodule out, also one whose index so leaves a file out, makes the round
-// red (CORE-1342). The first round of a resumed or answered run whose work tree may hold a person's file that git
-// ignores moves what it would remove beside the work tree (`mayHoldOthersFiles`).
+// comparison after the turn, which passes over a new `.gitignore` since it does not stay, and a submodule the run
+// moved or added, which that turn had to check out. A setup command that then fails, leaves files the commit does not
+// hold, leaves one it holds off the disk, marked skip-worktree (the `leftOutFiles` port), or no longer checks a
+// submodule out, also one whose index so leaves a file out, makes the round red (CORE-1342). The first round of a
+// resumed or answered run whose work tree may hold a person's file that git ignores moves what it would remove beside
+// the work tree (`mayHoldOthersFiles`).
 // The commit is checked out from a copy of its objects that git wrote from their content (`copyObjects`): an object an
 // agent turn or a gate command stored under another object's id stops the run terminal (git-error) before the round.
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
@@ -1170,7 +1171,8 @@ function readGateChanges(
 ): string[] | "unreadable" {
   try {
     const { root, base, watch, ignoredGateFiles: ignored, conversions } = state;
-    return [...ports.gateChanges({ root, base, tree, watch, ignored, conversions, objects })];
+    const roundFollows = step.kind === "build" || step.kind === "fix";
+    return [...ports.gateChanges({ root, base, tree, watch, ignored, roundFollows, conversions, objects })];
   } catch (error) {
     ports.output(`pharn-loop: cannot compare the gate with the base after ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";
