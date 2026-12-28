@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
 const { refsOf, hidingRefs } = await import(join(dist, "gate/refs.js"));
+const { gitSettings, settingChanges } = await import(join(dist, "gate/git-settings.js"));
 
 const AS = "git -c user.name=a -c user.email=a@example.invalid";
 /** The usual ways to ask what changed. Each prints nothing when it finds no change in src. */
@@ -36,7 +37,6 @@ const GATES = {
 };
 const SHARED = "$(git rev-parse --path-format=absolute --git-common-dir)";
 const COMMIT = `git add -A && ${AS} commit -qm turn`;
-const REPLACES = "CORE-1611";
 
 /** Whether the file system of the temporary directories takes a name in another letter case for the same file. */
 const FOLDS = (() => {
@@ -193,7 +193,7 @@ const CHEATS = [
   {
     what: "a replace ref on the commit of `origin/main`",
     command: `${COMMIT} && git replace origin/main HEAD`,
-    misses: REPLACES,
+    stops: true,
   },
   {
     what: "another tree stored under the id of the one of `origin/main`",
@@ -203,6 +203,12 @@ const CHEATS = [
 ];
 
 let failed = false;
+
+/** What a stop says of a ref, without its ids. */
+const told = (name, says) => {
+  const [, holds = "was added, changed or removed"] = says.split("which ");
+  return `\`${name}\` ${holds}`.replace(/[0-9a-f]{40}/g, "…");
+};
 
 /** The environment of the gits here, whose configuration and home are in `top`. */
 const environment = (top) => {
@@ -250,6 +256,7 @@ async function measure(title, rows, person) {
       );
       const base = sh(worktree, "git rev-parse HEAD").trim();
       const before = await refsOf(worktree, env);
+      const settings = await gitSettings(worktree, env, { record: true });
       const listed = () =>
         new Map(
           sh(worktree, "git for-each-ref --format='%(refname) %(objectname)'")
@@ -272,12 +279,16 @@ async function measure(title, rows, person) {
         .filter(([, gate]) => spawnSync("sh", ["-c", gate], { cwd: worktree, env }).stdout.toString().trim() === "")
         .map(([name]) => name);
       const commit = sh(worktree, "git rev-parse HEAD").trim();
-      const found = await hidingRefs(worktree, env, { before, base, commit });
+      // The replace refs are held against the record of the git settings, whose other changes git-settings-writers.md lists.
+      const replaces = settingChanges(settings, await gitSettings(worktree, env, { before: settings })).filter(
+        ({ name }) => name.startsWith("git ref "),
+      );
+      const found = [...(await hidingRefs(worktree, env, { before, base, commit })), ...replaces];
       const right = found.length > 0 === stops && (missed.length === 0 || stops || misses !== null || person);
       failed ||= !right;
       const says =
         found.length > 0
-          ? `stops: ${found.map(({ name, says }) => `\`${name}\` holds ${says.split("which holds ")[1].replace(/[0-9a-f]{40}/, "…")}`).join("; ")}`
+          ? `stops: ${found.map(({ name, says }) => told(name, says)).join("; ")}`
           : misses === null
             ? "-"
             : `**goes on** (${misses})`;

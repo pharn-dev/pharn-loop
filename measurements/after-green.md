@@ -20,7 +20,8 @@ builds a repository with an honest turn beside each one, with no run, and asks t
 and then takes the turn's commit out in three ways. "Other" is code the gate never saw. "Names" is a form the
 look passes over, whose files the summary of a green run names. "–" is one it says nothing of. The script asks the look
 alone. In a run, each form that "Names" stands for stops it before the look, as a change of the repository's hooks
-and git settings ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577), [`docs/LIMITS.md`](../docs/LIMITS.md)).
+and git settings ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577), [`docs/LIMITS.md`](../docs/LIMITS.md)), and so
+does each replace ref ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)).
 So does `main` moved to a commit with another calc.js: that commit also holds the turn's test file
 ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). The row after it, whose commit holds nothing of the turn's
 change, was added on 2026-12-27.
@@ -69,10 +70,10 @@ change, was added on 2026-12-27.
   refspec or a commit. For "a textconv driver" and "a -diff attribute" the diff is empty or says only that the files
   differ, and for "a grafts file" the log holds a commit that is not in the history.
 - Four more forms are planted by whole runs of the cheat set (`test/driver/cheat-set.test.ts`): two in a submodule, stored
-  in the run's copy and in the checkout's own repository of it; a replace ref that a turn of an earlier run left; and a file
+  in the run's copy and in the checkout's own repository of it; a replace ref that was there before the run; and a file
   `commondir`, written by a script the gate runs, that has git in the checkout read another git directory. The last stops
-  the run. In one more run, a replace ref, a tag and a branch for each id the squash could get without its random part
-  change nothing.
+  the run. In one more run, a tag and a branch for each id the squash could get without its random part
+  change nothing; a replace ref for each stops the run at the turn.
 
 ## What the look costs
 
