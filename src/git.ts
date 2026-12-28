@@ -53,6 +53,7 @@ import {
   smudges,
   transportSettings,
 } from "./conversions.js";
+import { type IndexEntry, type NamedOtherwise, renamesOnDisk } from "./disk-names.js";
 import { CHECK_TIMEOUT_MS } from "./driver/gate-timeout.js";
 import type { LeftRunning, SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
@@ -1193,13 +1194,6 @@ function tellsLetterCaseApart(dir: string): boolean {
 /** The git that lists the files on disk that the index does not hold by the name they have there, those git ignores left out. */
 const UNLISTED = ["-c", "core.ignoreCase=false", "ls-files", "--others", "--exclude-standard", "-z"];
 
-/** The files of an index, as namedOtherwise reads them: `files` with their name on disk, the others, and the submodules. */
-interface NamedOtherwise {
-  files: (IndexEntry & { to: string })[];
-  others: IndexEntry[];
-  submodules: string[];
-}
-
 const NO_NAMES: ReadonlySet<string> = new Set();
 
 /** True when the work tree at `cwd` finds by `path` the entry that it lists as `listed`: no hard link to that file. */
@@ -1229,13 +1223,6 @@ interface StagingCall {
 
 /** Runs one git of a turn's commit (runGit), with the environment of that commit or the one it is given. */
 type RunStaging = (call: StagingCall, env?: NodeJS.ProcessEnv) => Promise<void>;
-
-/** A regular file as an index holds it: its path as pathText gives it, its mode and its id. */
-interface IndexEntry {
-  path: string;
-  mode: string;
-  id: string;
-}
 
 /** One that an index holds otherwise than a commit, with the id the commit holds it with, null for none. */
 interface StagedFile extends IndexEntry {
@@ -2462,64 +2449,14 @@ export function createGit(
     });
     return found;
   };
-  /**
-   * The records `git update-index --index-info` takes to give each file of the index the name it has on disk, as `git mv`
-   * would: a turn renamed it there in letter case or Unicode form alone, and `git add` keeps the old name where the file
-   * system finds the file by both (CORE-1601). `named` is what namedOtherwise gives, `held` the names that the commit the
-   * turn's is made on holds, and those of the commit the turn started from.
-   *
-   * Not one whose name on disk the turn did not give it. One that was there just before the turn, a file's or a directory's
-   * above it, is of a setup command or a person (`known`), and stays as the index has it. One that `held` holds, or a directory of it, is what the last checkout wrote: `git mv` or the turn's
-   * own index renamed the file since, or the commit holds a pair such as `Lib/a.js` and `lib/b.js`, of which a checkout makes
-   * one directory, by one of the two names.
-   *
-   * A directory is renamed whole, with the files in it that git both tracks and ignores, which UNLISTED leaves out, or, with a
-   * submodule in it, whose path `.gitmodules` names, not at all: in two directories, its files would not find each other on Linux.
-   */
+  /** The records `git update-index --index-info` takes to give each file that renamesOnDisk gives the name it has on disk. */
   const renamedOnDisk = (
     cwd: string,
-    { files, others, submodules }: NamedOtherwise,
+    named: NamedOtherwise,
     held: ReadonlySet<string>,
     known: ReadonlySet<string>,
   ): Buffer[] => {
-    if (files.length === 0) return [];
-    const dirs = new Map<string, string>();
-    // By the directory in any letter case: the turn can have renamed that one.
-    const place = (names: readonly string[]): string => `${foldedPath(names.slice(0, -1).join("/"))}/${names.at(-1)}`;
-    const wereThere = new Set<string>();
-    for (const path of known) {
-      const names = path.split("/");
-      for (let end = names.length; end > 0; end--) wereThere.add(place(names.slice(0, end)));
-    }
-    const renamed = files.flatMap((file) => {
-      const [was, is] = [file.path.split("/"), file.to.split("/")];
-      const now = [...was];
-      const places: [string, string][] = [];
-      for (const [at, name] of is.entries()) {
-        const upTo = (names: readonly string[]): string => names.slice(0, at + 1).join("/");
-        if (name !== was[at]) {
-          if (held.has(upTo(is))) return [];
-          if (!wereThere.has(place(is.slice(0, at + 1)))) {
-            now[at] = name;
-            if (held.has(upTo(now)) || submodules.some((submodule) => submodule.startsWith(`${upTo(was)}/`))) return [];
-          }
-        }
-        if (at < is.length - 1 && upTo(was) !== upTo(now)) places.push([upTo(was), upTo(now)]);
-      }
-      const to = now.join("/");
-      if (to === file.path) return [];
-      for (const [from, dir] of places) dirs.set(from, dir);
-      return [{ ...file, to }];
-    });
-    if (dirs.size > 0) {
-      for (const file of others) {
-        let end = file.path.lastIndexOf("/");
-        while (end > 0 && !dirs.has(file.path.slice(0, end))) end = file.path.lastIndexOf("/", end - 1);
-        const dir = end > 0 ? dirs.get(file.path.slice(0, end)) : undefined;
-        const to = `${dir}${file.path.slice(end)}`;
-        if (dir !== undefined && isOneFile(cwd, file.path, to)) renamed.push({ ...file, to });
-      }
-    }
+    const renamed = renamesOnDisk(named, held, known, (path, listed) => isOneFile(cwd, path, listed));
     return renamed.flatMap(({ path, to, mode, id }) => [
       indexRecord(path, "0", "0".repeat(id.length)),
       indexRecord(to, mode, id),
