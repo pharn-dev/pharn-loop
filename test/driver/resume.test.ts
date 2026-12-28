@@ -26,7 +26,7 @@ import { isAlive, processStart } from "../../src/command-ports.js";
 import { resumeBlocker, resumeRun, startRun } from "../../src/driver/driver.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { Store } from "../../src/driver/run-store.js";
-import type { RunState } from "../../src/driver/state.js";
+import { type RunState, STATE_VERSION } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { gitProgram } from "../../src/git.js";
 import { lockPath } from "../../src/lock.js";
@@ -738,7 +738,7 @@ describe("resume refuses", () => {
     writeRunState(repo, { ...readRunState(repo, id), version: 28 } as unknown as RunState);
     const before = readFileSync(statePath(repo, id), "utf8");
     const reason =
-      "cannot read its state: version is 28, not 33: the pharn-loop that started the run can go on with it or clean it, " +
+      `cannot read its state: version is 28, not ${STATE_VERSION}: the pharn-loop that started the run can go on with it or clean it, ` +
       "or remove it by hand as docs/LIMITS.md says";
     expect(await resumeRun(id, fixturePorts(repo))).toEqual({ kind: "refused", reason });
     expect(await runCli(["resume", id], repo)).toEqual({
