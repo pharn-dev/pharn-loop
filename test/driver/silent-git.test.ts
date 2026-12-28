@@ -149,7 +149,7 @@ describe("while git's configuration is a pipe", () => {
     shorten({ head: 1_000 });
     expect(await runCli(["clean"], repo)).toEqual({
       code: EXIT_STOPPED,
-      stdout: "removed 0 runs; kept 2\n",
+      stdout: `kept run ${ids[1]}: not looked at, since git gave no answer for run ${ids[0]}\nremoved 0 runs; kept 2\n`,
       stderr: `pharn-loop: cannot clean run ${ids[0]}: ${SILENT}. Look at that file, then try again\n`,
     });
     expect(ids.every((id) => existsSync(join(fixtureRunsDir(repo), id)))).toBe(true);

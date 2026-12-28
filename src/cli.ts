@@ -2349,7 +2349,11 @@ async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Con
       io.stderr(`pharn-loop: cannot clean run ${id}: ${outcome.why}\n`);
     }
     if (outcome.kind === "silent") {
-      kept += ids.length - at - 1;
+      // One answer that did not come is enough: each further run would wait as long for the same git.
+      for (const next of ids.slice(at + 1)) {
+        kept++;
+        io.stdout(`${keep} run ${next}: not looked at, since git gave no answer for run ${id}\n`);
+      }
       break;
     }
   }

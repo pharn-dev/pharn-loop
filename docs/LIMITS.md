@@ -1728,7 +1728,8 @@
     a pipe or includes one, the run stops within about five minutes and says why. The summary, `run`, `status`, `resume` and
     `clean` say it too where the git of your checkout reads that file, after 30 seconds or, where they read all this, 2 minutes,
     and `clean` keeps the run: look at that file first. `clean` also keeps a run that has not stopped while git is that slow,
-    since a `resume` may go on with it.
+    since a `resume` may go on with it. `clean` without a run id waits once, for the first run, and names each further
+    run as kept and not looked at.
     - **Not every read has such a limit** ([CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)), since a checkout can take
       long. Where a pipe stands for another file that git reads, such as `.git/info/exclude`, `.git/packed-refs`, a `.gitignore`
       or `.gitattributes` in the run's worktree or the configuration of a submodule checked out there, the commit of an agent
