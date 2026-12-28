@@ -186,6 +186,14 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- The driver no longer commits a turn on a branch of yours ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). It
+  committed on the branch HEAD named, so a turn or a clean filter that pointed HEAD at `main` had `main` move, and the run said green and
+  could not be squashed. It now moves the run's branch alone, by its name. A turn that switched to a new branch,
+  or detached HEAD, is squashed like any other. A run stops when HEAD names a branch that another worktree has checked out,
+  or when something else, such as `main` made another name for the run's branch or a link to its file, would move with it: such a
+  run could end green with the change on your `main`. The squash is not made then either, and one that all the same moved another
+  name in your repository is taken back: that run is green, not squashed, and exits 1. **A later turn that goes
+  back to a branch an earlier turn made stops the run too**, since that branch lacks the driver's commit ([limits](./docs/LIMITS.md#the-driver-today)).
 - A run now follows what the setup command reaches in a submodule that your checkout does not hold, or holds without
   the commit the base records ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)): it reads that in the run's own
   worktree, once the entry's setup command has checked the submodule out, and prints the files and package scripts it
