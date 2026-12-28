@@ -10,6 +10,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import type { RunState } from "../../src/driver/state.js";
 import { gitSettings } from "../../src/gate/git-settings.js";
+import { ReadTimeLimitError } from "../../src/git.js";
 import {
   driverRepo,
   fixtureRunsDir,
@@ -278,21 +279,22 @@ test("a reading of the git settings ends at its limit between two values that na
   const { env } = repo;
   const config = join(repo.dir, ".git/config");
   const before = readFileSync(config, "utf8");
-  /** How long the reading of `count` such values takes, and whether it ended by itself. */
-  const reads = async (count: number): Promise<{ ms: number; ended: boolean }> => {
+  /** How long the reading of `count` such values takes, and what ended it when it did not end by itself. */
+  const reads = async (count: number): Promise<{ ms: number; error: unknown }> => {
     const values = Array.from({ length: count }, (_, at) => `\tx${at} = "${"/".repeat(100_000)}${at}"\n`);
     writeFileSync(config, `${before}[long]\n${values.join("")}`);
     const started = performance.now();
-    const ended = await gitSettings(repo.dir, env).then(
-      () => true,
-      () => false,
+    const error = await gitSettings(repo.dir, env).then(
+      () => null,
+      (thrown: unknown) => thrown,
     );
-    return { ms: performance.now() - started, ended };
+    return { ms: performance.now() - started, error };
   };
   const one = await reads(1);
-  expect(one.ended).toBe(true);
+  expect(one.error).toBeNull();
   shorten({ reading: Math.ceil(one.ms) });
   const many = await reads(20);
-  expect(many.ended).toBe(false);
+  // The limit, and not another failure that would also be quick.
+  expect(many.error).toBeInstanceOf(ReadTimeLimitError);
   expect(many.ms).toBeLessThan(8 * one.ms);
 });

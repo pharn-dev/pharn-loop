@@ -65,6 +65,10 @@ test.each([
   ["https://u:p@h/x?a=b&c=d 'https://v:q@i/y?e'", "https://h/x?… 'https://i/y?…'"],
   ["a https://u:p@h/x\nb https://i/y?t end", "a https://h/x\nb https://i/y?… end"],
   ["https://h/x https://i://j?t", "https://h/x https://i://j?…"],
+  // A quote inside a query is part of it; one that closes the word stays.
+  ["https://h/x?token=ab'cd", "https://h/x?…"],
+  ['https://h/x?token=ab"cd end', "https://h/x?… end"],
+  ["git 'https://h/x?a=1' x", "git 'https://h/x?…' x"],
   ["a@b //c", "a@b //c"],
   ["x?y", "x?y"],
 ])("%j is shown as %j, with no user, password and query of a URL", (value, shown) => {

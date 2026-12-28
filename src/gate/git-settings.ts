@@ -139,7 +139,8 @@ export const withoutCredentials = (text: string): string =>
       const end = word.lastIndexOf("@");
       return word.includes("//") && end >= user ? word.slice(0, user) + word.slice(end + 1) : word;
     })
-    .replace(/(:\/\/(?:(?!:\/\/)[^\s?])*)\?[^\s'"]*/g, "$1?…");
+    // Up to the end of the word, a quote inside the query too, but for one that closes the word.
+    .replace(/(:\/\/(?:(?!:\/\/)[^\s?])*)\?\S*?(?=['"]?(?:\s|$))/g, "$1?…");
 const SHOWN_AT_MOST = 200;
 
 /** What a stop shows of the value of the setting `key`, as text. */
