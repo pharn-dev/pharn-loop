@@ -31,7 +31,9 @@ jobs:
     runs-on: ubuntu-latest
     # The job took 9 to 13 minutes on 25 and 26 December 2026 and was cut off at 15 on #131 (15m07s, 15m17s) and on
     # #134, where all 4410 tests had passed in 14m31s and the pack check and pharn-guard had not run yet.
-    timeout-minutes: 30
+    # On 28 December 2026 its test step took 19 to 26 minutes on the open pull requests (26m20s on #159, 25 on #149),
+    # and 30 minutes cut it off twice on #147, during the tests, before the pack check and pharn-guard.
+    timeout-minutes: 45
     permissions:
       contents: read
       pull-requests: write # pharn-guard's sticky PR comment and its accept-label lookup
