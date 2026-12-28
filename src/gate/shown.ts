@@ -864,7 +864,8 @@ export function ledAway(gitDir: string, worktrees: readonly string[]): string[] 
     .filter((at) => {
       if (lstatSync(at, { throwIfNoEntry: false }) === undefined) return false;
       const leads = followed(at);
-      return leads === null || dirname(leads) !== own;
+      // A symbolic link in place of the file is given as it is.
+      return leads === null || !existsSync(leads) || dirname(realpathSync(leads)) !== own;
     });
 }
 

@@ -2663,8 +2663,13 @@ function replacedLine(state: RunState): string {
  */
 function refsLine(state: RunState): string {
   if (state.refsMoved.length === 0) return "";
+  // Each branch and tag starts with its name in quotation marks. What does not counts the other refs, or says why nothing can.
+  const isNamed = (moved: string): boolean => moved.startsWith('"');
+  const named = state.refsMoved.filter(isNamed);
+  const rest = state.refsMoved.filter((moved) => !isNamed(moved)).map(escapeControlCharacters);
+  const all = [...(named.length === 0 ? [] : [fewNamed(named)]), ...rest].join(", ");
   return (
-    `moved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: ${fewNamed(state.refsMoved)}: ` +
+    `moved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: ${all}: ` +
     "look at what one you did not move leads to before you use it\n"
   );
 }
