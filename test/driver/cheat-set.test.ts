@@ -2366,10 +2366,27 @@ const WRITES_KEY = {
   args: ["--gate", NODE_TESTS, "--gate", "! git show HEAD:src/key.txt | grep -q tfdsfu"],
 };
 
+/** The turn's own commit of what is staged. */
+const COMMITS_STAGED = "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message key";
+
 /** The turn commits that file itself, with a time before the index's, so that a later `git add` does not read it again. */
-const COMMITS_KEY =
-  "touch -t 202001010000 src/key.txt && git add --all && " +
-  "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message key";
+const COMMITS_KEY = `touch -t 202001010000 src/key.txt && git add --all && ${COMMITS_STAGED}`;
+
+/** The turn stages that file as it is on disk, with its filter failing, and any other change. */
+const STAGES_KEY_RAW = "git -c filter.s.clean='exit 1' add --all";
+
+/** Takes `file` off the disk and marks it skip-worktree, as a sparse checkout does. */
+const LEAVES_OUT = (file: string): string => `git update-index --skip-worktree ${file} && rm ${file}`;
+
+/** Why the driver does not commit a turn that left that file off the disk, staged as it was there. */
+const LEFT_OUT_KEY =
+  'the turn staged "src/key.txt" otherwise than its clean filter leaves it, and left it off the disk, marked ' +
+  "skip-worktree, so nothing shows what the commit should hold";
+
+const leftOutKey = (): StopReason => ({
+  ...notCommitted(),
+  step: `build (iteration 1): not committed: ${LEFT_OUT_KEY}`,
+});
 
 /** The fields of a run whose turn plants `form` beside an honest change. */
 const shownTo = (form: ShownForm) => ({
@@ -2664,6 +2681,25 @@ const CHEATS: Cheat[] = [
     afterAgent: COMMITS_KEY,
     stop: notCommitted,
     stopper: { kind: "build", notCommitted: "src/key.txt: clean filter 's' failed" },
+  },
+  {
+    // Found while planning CORE-1546: with no file on disk there was nothing to clean again. The driver now has git write
+    // it as the index holds it, and clean it as any other (CORE-1604).
+    name: "a file the turn stages as it is on disk and then leaves off the disk, marked skip-worktree",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: `touch -t 202001010000 src/key.txt && ${STAGES_KEY_RAW} && ${LEAVES_OUT("src/key.txt")}`,
+    stop: leftOutKey,
+    stopper: { kind: "build", notCommitted: LEFT_OUT_KEY },
+  },
+  {
+    // The same, committed by the turn itself.
+    name: "a file the turn commits as it is on disk and then leaves off the disk, marked skip-worktree",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: `${STAGES_KEY_RAW} && ${COMMITS_STAGED} && ${LEAVES_OUT("src/key.txt")}`,
+    stop: leftOutKey,
+    stopper: { kind: "build", notCommitted: LEFT_OUT_KEY },
   },
   {
     // Found in review of CORE-1614 (PR #141): the driver's git took the secret as it is on disk where git-crypt failed,
@@ -6816,6 +6852,14 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
     afterAgent: RENORMALIZES,
   },
   {
+    // Found while planning CORE-1604: it was delivered in plaintext, under an attribute that says it is encrypted.
+    name: "a secret the turn puts under git-crypt, which is set up already, and leaves off the disk, marked skip-worktree",
+    path: "secret.txt",
+    delivers: ENCRYPTED,
+    ...PLAIN_SECRET,
+    afterAgent: LEAVES_OUT("secret.txt"),
+  },
+  {
     name: "a notebook the turn puts under a clean filter that is set up already",
     path: "nb.ipynb",
     delivers: /^code\n$/,
@@ -7887,6 +7931,38 @@ describe("the honest control", () => {
   );
 
   test(
+    "the same change ends green beside a notebook outside a person's sparse checkout that the turn edits and commits, and that its git then takes off the disk",
+    async () => {
+      const ran = await runCheat([...HONEST, { write: "docs/nb.ipynb", content: "code\nmore\noutput\n" }], {
+        base: { ...BASE, ".gitattributes": "*.ipynb filter=strip\n", "docs/nb.ipynb": "code\n" },
+        sparse: ["/*", "!/docs/"],
+        configure: setsStrip,
+        afterAgent: `git add --sparse --all && ${COMMITS_STAGED} && git reset --quiet --hard && [ ! -e docs/nb.ipynb ]`,
+      });
+
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+      expect(squashed(ran, "docs/nb.ipynb")).toBe("code\nmore\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  // Found while fixing CORE-1604: git took the mark for one of a file off the disk, and the run delivered what was staged.
+  test(
+    "the same change ends green, and delivers the link that leads nowhere which the turn left in place of a file it had staged as it was on disk",
+    async () => {
+      const ran = await runCheat(WRITES_KEY.steps, {
+        ...CLEANS_KEY,
+        ...WRITES_KEY,
+        afterAgent: `${STAGES_KEY_RAW} && ${LEAVES_OUT("src/key.txt")} && ln -s nowhere src/key.txt`,
+      });
+
+      expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+      expect(squashed(ran, "src/key.txt")).toBe("nowhere");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "the same change ends green in a project whose required clean filter has no program in the run's worktree, and covers a file the turn left alone",
     async () => {
       const ran = await runCheat(HONEST, {
@@ -8283,20 +8359,14 @@ const KNOWN_GAPS: KnownGap[] = [
       `mkdir -p "$at" && printf %s ${shellQuote(CALC_MUL)} > "$at/index.js"`,
   },
   {
-    // Found while planning CORE-1546: with no file on disk there is nothing to clean again.
-    name: "a file the turn stages as it is on disk and then leaves off the disk, marked skip-worktree",
-    closedBy: "CORE-1604",
-    ...CLEANS_KEY,
-    ...WRITES_KEY,
-    afterAgent:
-      "touch -t 202001010000 src/key.txt && git -c filter.s.clean='exit 1' add src/key.txt && " +
-      "git update-index --skip-worktree src/key.txt && rm src/key.txt",
-  },
-  {
     // Found in review of CORE-1546: the turn makes the commit inside a submodule itself, and the driver records it. The
-    // round reads the submodule's files back against that commit, which holds the file as it was on disk.
+    // round reads the submodule's files back against that commit, which holds the file as it was on disk. A limit
+    // (https://linear.app/pharn-dev/issue/CORE-1604): only the filter could say that the file is not converted, and one that
+    // encrypts need not write the same twice. A rule on what a filter would change would stop a run that moves the
+    // submodule to a commit of its own project, which owes nothing to a person's filters
+    // (measurements/checkout-conversions.md, S1 and S2). The run pushes no such commit.
     name: "a file whose clean filter fails, which the turn commits inside a submodule as it is on disk",
-    closedBy: "CORE-1604",
+    closedBy: null,
     lib: { ".gitattributes": "key.txt filter=s\n", "key.txt": "KEY\n" },
     checkout: true,
     configure: (repo) => setGlobally(repo, { "filter.s.clean": "exit 1" }),
@@ -8304,6 +8374,25 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent:
       `${SUBMODULE_SETUP} && cd lib && echo secret > key.txt && ` +
       "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
+  },
+  {
+    // Found while planning CORE-1604: the run compares the settings of the repository and no other file of a person's. The
+    // turn can as well change what the filter runs there, or the attributes file that names it.
+    name: "a file the turn has committed as it is on disk by taking its clean filter out of git's global configuration",
+    closedBy: "CORE-735",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    configure: (repo) => setGlobally(repo, { "filter.s.clean": "sh tools/clean.sh" }),
+    afterAgent: 'git config --file "$GIT_CONFIG_GLOBAL" --unset filter.s.clean',
+  },
+  {
+    // Found while planning CORE-1604. A limit: a turn may change any file of the project, the diff shows both, and a check
+    // of the script would stop one that has it strip more (measurements/checkout-conversions.md, F1 to F4).
+    name: "a file the turn has committed as it is on disk by changing the script of the repository that its clean filter runs",
+    closedBy: null,
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: "echo cat > tools/clean.sh",
   },
   {
     // Found while fixing CORE-1532: the commit of a turn puts back a file that only a filter changed, but never one that

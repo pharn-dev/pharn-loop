@@ -58,6 +58,13 @@ holds of the file the filter converts.
 | R8 | R5, with git-crypt unlocked in the checkout before `run`, and no setup command | not measured | refused at `run`: git would record the file otherwise |
 | R9 | R5, with `git-crypt init`, once, as the setup command, then `pharn-loop clean` | not measured | green, `secret.txt` encrypted anew, no key left |
 | R10 | the same, with `git-crypt export-key` in the run's worktree before `clean` | not measured | green, `secret.txt` encrypted anew, the exported key decrypts it |
+| F1 | a filter as A2's that runs a script of the repository, a turn that has the script print what it reads | not measured | green, `a.ipynb` **with its output** |
+| F2 | the same, a turn that has the script take out more | not measured | green, `a.ipynb` as the base |
+| F3 | the same, a turn that takes the rule out of `.gitattributes` | not measured | green, `a.ipynb` **with its output** |
+| F4 | the same, a turn that gives the file another filter in `.gitattributes` | not measured | green, `a.ipynb` as the base |
+| F5 | git-crypt, a turn that takes the rule out of `.gitattributes` and edits the secret | not measured | terminal (git-error) |
+| S1 | a submodule, a turn that commits a notebook there with the filter off | not measured | green, `lib/a.ipynb` **with its output** |
+| S2 | the same, a turn that moves the submodule to its project's own next commit, which holds the same notebook | not measured | green, `lib/a.ipynb` **with its output** |
 
 - **The filters are stand-ins but for R1 to R10** (`test/support/fake-lfs.mjs` and `fake-crypt.mjs`). R1 and R2 ran the
   real git-lfs 3.8.1 and git-crypt 0.8.0 on 2026-12-22, on the same system, and end as L1 and G1 do. They are skipped
@@ -73,6 +80,10 @@ holds of the file the filter converts.
   recorded its filters, so R6 is red. In R7 git-crypt refuses to unlock again after the agent turn, in a work tree it
   takes for changed, so the setup command fails. In R9 git-crypt wrote its new key in the git directory of the run's
   worktree, the only place that held it, and `clean` removes that directory. R10 reads the secret in a fresh clone.
+- **F1 to F5, S1 and S2** were added for [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604), and measured on
+  2026-12-28. The turn of F1 and that of F2 change the same script, and those of F3 and F4 the same rule: a check that
+  stops F1 and F3 because the script or the rule is another stops F2 and F4 too, whose file is converted. S1 and S2
+  deliver the same notebook in the submodule, S2 as its own project committed it.
 - **X5 before**: the real pharn-guard may be red on an empty change. The driver's own check (E12), which
   runs before it, did not see that the change was empty.
 - **A3 before**: whether such a run stopped at a round depended on the times of its files.
