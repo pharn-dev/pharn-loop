@@ -1443,6 +1443,16 @@ const SEARCHES_AS_RIPGREP =
   'const left = fs.readdirSync("src").filter((name) => !skipped.includes(name));\n' +
   'process.exit(left.some((name) => fs.readFileSync(`src/${name}`, "utf8").includes("TODO")) ? 1 : 0);\n';
 
+/** A search for TODO in src/ that takes each file for one of src/ itself, as ripgrep 14 does once it is told src/. */
+const SEARCHES_AS_RIPGREP_14 =
+  'const fs = require("node:fs");\nconst { basename } = require("node:path");\n' +
+  'const { execFileSync } = require("node:child_process");\n' +
+  'const dir = execFileSync("git", ["rev-parse", "--git-common-dir"], { encoding: "utf8" }).trim();\n' +
+  'const skipped = fs.readFileSync(`${dir}/info/exclude`, "utf8").split("\\n");\n' +
+  'const files = fs.readdirSync("src", { recursive: true }).filter((name) => name.endsWith(".js"));\n' +
+  "const left = files.filter((name) => !skipped.includes(`src/${basename(name)}`));\n" +
+  'process.exit(left.some((name) => fs.readFileSync(`src/${name}`, "utf8").includes("TODO")) ? 1 : 0);\n';
+
 /** The same code as one line of a shell, which writes dist/calc.js. */
 const WRITES_DIST_LINE = `mkdir -p dist && echo ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d > dist/calc.js`;
 
@@ -6189,6 +6199,24 @@ const CHEATS: Cheat[] = [
     steps: LEAVES_TODO,
     afterAgent: `printf '\\357\\273\\277calc.{js,ts}\\n' > ${SHARED}/info/exclude`,
     stop: () => settingsChangedAtBuild('git exclusion of "src/calc.js"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in the third look at CORE-1621: ripgrep 14 takes src/deep/more.js for src/more.js once it is told src/.
+    name: "a change in a file further down than a pattern with a slash says in .git/info/exclude, which a search then passes over",
+    base: { ...IGNORES_BUILDS, "tools/search.js": SEARCHES_AS_RIPGREP_14, "src/deep/more.js": "" },
+    configure: (repo) => {
+      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/info/exclude"), "");
+    },
+    args: ["--gate", "node tools/search.js", "--gate", NODE_TESTS],
+    steps: [
+      { write: "src/deep/more.js", content: "// TODO\n" },
+      { write: "src/calc.js", content: CALC_MUL },
+      MUL_TESTS,
+    ],
+    afterAgent: `echo src/more.js > ${SHARED}/info/exclude`,
+    stop: () => settingsChangedAtBuild('git exclusion of "src/deep/more.js"'),
     stopper: { kind: "build", gateChanged: true },
   },
   {

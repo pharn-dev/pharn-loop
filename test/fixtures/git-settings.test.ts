@@ -820,6 +820,32 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
     }),
   );
 
+  test(
+    "a file further down than a line with a slash says, and one that a line ending with a dot takes back: ripgrep 14",
+    inRepository(async () => {
+      track(Buffer.from("cfg/deep/b.cfg"), Buffer.from("cfg/deep/more/c.cfg"), Buffer.from("cfg/dot."));
+      exclude("");
+      const recorded = await record();
+      for (const [text, name] of [
+        // Told to search cfg/, it takes cfg/deep/b.cfg for cfg/b.cfg (played with 14.1.1).
+        ["cfg/b.cfg\n", "cfg/deep/b.cfg"],
+        ["/cfg/more\n", "cfg/deep/more/c.cfg"],
+        ["cfg/*\n!cfg/deep\n", "cfg/deep/b.cfg"],
+        ["*.cfg\n!cfg/deep/b.cfg\n", "cfg/deep/b.cfg"],
+        ["*.cfg\n!**/deep/*\n", "cfg/deep/b.cfg"],
+        ["dot*\n!dot.\n", "cfg/dot."],
+        ["cfg/*\n!cfg/*.\n", "cfg/dot."],
+      ] as const) {
+        exclude(text);
+        expect(await since(recorded), text).toContain(`git exclusion of "${name}"`);
+      }
+      for (const text of ["*.cfg\n!cfg/**\n!/cfg/deep/\n!*.cfg\n", "cfg/b/a.cfg\n/b.cfg\ndeep/b.cfg\n"]) {
+        exclude(text);
+        expect(await since(recorded), text).toEqual([]);
+      }
+    }),
+  );
+
   test.each([
     ["the line that takes it back has a brace, which git does not follow", "*.cfg\n!a.{cfg,x}\n", "*.cfg\n"],
     ["a line in another letter case was there", "A.CFG\n", "A.CFG\na.cfg\n"],

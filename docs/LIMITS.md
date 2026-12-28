@@ -1800,10 +1800,11 @@
       named before the first agent turn does not, and neither does a line taken out.
       - A line names what git says it names, and what those tools make of it: `{a,b}` stands for either, `[!a]` for a `/`
         too, `\/` for a `/`, a blank at its end and a byte order mark at the start of the file for nothing, and another letter
-        case for the same.
+        case for the same. `src/a.js` names each `a.js` below `src/`, since ripgrep 14 takes it so when it is told to
+        search `src`.
       - A file that a later line with `!` takes back, as `.env.example` with `.env.*` and `!.env.example`, counts as not named
-        while each line with `!` holds only letters, digits, `_`, `.`, `-`, `*`, never three in a row, and single slashes,
-        which git and the tools read alike.
+        while git and the tools read each line with `!` alike: it holds only letters, digits, `_`, `.`, `-`, `*`, never
+        three in a row, and single slashes, at most one of them between two names, and its last name does not end with a dot.
       - Where a line names a file and none takes it back so, a line with `!` that is added, changed or taken out stops the run,
         since the tools read some of these otherwise. Where git cannot be asked about one of them (next item), any change of a
         line that is no comment does. Where a line with `!` holds more than the item above says, a file that the turn adds and
@@ -1820,6 +1821,10 @@
         further down in the work tree, which ripgrep reads ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)); and what
         your own ignore file names, `~/.config/git/ignore` or the one your global `core.excludesFile` leads to
         ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)).
+      - Not covered either: ripgrep 14 and 15 told to search two directories or more, as in `rg TODO src test`. Now and then
+        they take a file of one for a file of the other, so a line `test/calc.js` hides `src/calc.js`, in 7 to 15 of 40
+        searches here. 16.0.0 did not, and neither did one directory or `-j1`
+        ([CORE-1789](https://linear.app/pharn-dev/issue/CORE-1789)).
       - Not covered either: an `info/exclude` that takes all of the driver's memory. A line with braces is spelled out in up to
         100 patterns, and 10 MB of such lines ended a driver with a heap of 1 GB. No run ends green for it, but the driver ends
         with no stop, and so do `resume` and the next `run` until you empty the file.

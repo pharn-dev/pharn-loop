@@ -209,10 +209,17 @@ const SPELLED_AT_MOST = 100;
 const LINE_AT_MOST = 4096;
 
 /**
- * A line with `!` that git, ripgrep and Biome read alike: names, `*`, `**` and single slashes. `src/***` is every file below
- * for git, and those of the one directory for the others.
+ * A line with `!` that git, ripgrep and Biome read alike: names, `*`, `**` and one slash between two of them. `src/***` is
+ * every file below for git, and those of the one directory for the others. ripgrep 14 finds no name that ends with a
+ * dot, and no `a/b/c` where it is told to search `a` (`deeper`).
  */
-const PLAIN_BACK = /^!(?!.*\*{3})\/?[\w.*-]+(?:\/[\w.*-]+)*\/?$/;
+const PLAIN_BACK = /^!(?!.*\*{3})\/?(?:[\w.*-]+\/)?[\w.*-]*[\w*-]\/?$/;
+
+/**
+ * What `pattern` names, and what ripgrep 14 makes of one with a slash in it, where it is told to search a directory: it
+ * takes `src/deep/a.js` for `src/a.js` when it searches `src`, so git is asked for each `a.js` below `src`.
+ */
+const deeper = (pattern: string): string => pattern.replace(/^(.+\/)(?!\*\*\/?$)([^/]+\/?)$/s, "$1**/$2");
 
 /** `line` without the blanks at its end. By hand: a pattern would try again from each blank of a long run. */
 function withoutBlanks(line: string): string {
@@ -459,7 +466,7 @@ async function readSettings(
     /** What git is asked for each line. One with `!` is not to take back more than the tools do, and `//` would. */
     const asked = lines.map((line) => {
       inTime();
-      if (!isBack(line)) return spelledOut(line);
+      if (!isBack(line)) return spelledOut(line)?.map(deeper) ?? null;
       return line.includes("//") ? null : (spelledOut(line.slice(1))?.map((pattern) => `!${pattern}`) ?? null);
     });
     // A line that git cannot be asked about counts itself, with those that may take back what it names.
@@ -486,7 +493,8 @@ async function readSettings(
     // `!` too, since a tool can follow one where git does not, and with every line where git cannot be asked about one.
     const asWritten = lines.filter((line, at) => !isBack(line) && asked[at] !== null);
     const written = await namedBy(asWritten, false);
-    const spelled = naming.length > asWritten.length ? await namedBy(naming, false) : written;
+    const isAsWritten = naming.join("\n") === asWritten.join("\n");
+    const spelled = isAsWritten ? written : await namedBy(naming, false);
     const readings = [written, spelled, back.length === 0 ? spelled : inCase];
     const isUnsure = lines.some((line, at) => isBack(line) && asked[at] === null);
     // A hash, since it is a part of what each file counts with.
