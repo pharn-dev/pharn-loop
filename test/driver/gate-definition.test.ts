@@ -699,6 +699,95 @@ describe("the driver", () => {
     expect(readRunLog(repo, options.id).at(-1)?.gateChanges).toBeNull();
   });
 
+  test("compares what the entry's setup command reaches in the submodules too, from that command on (CORE-1603)", async () => {
+    const repo = newRepo();
+    const asked: { setup: string; tree: string }[] = [];
+    const compared: string[][] = [];
+    const ignored: string[][] = [];
+    const watch = { scripts: ["test"], keys: ["jest"], files: ["x.cfg"] };
+    const wider = { ...watch, files: ["x.cfg", "lib/install.sh"] };
+    const options = fixtureRun(repo, { task: TASK, setup: "true", gates: [WRITES_COVERAGE], watch });
+    const state = await startRun(
+      options,
+      fixturePorts(repo, {
+        check: createCheckPort(repo.env, newFake().argv, join(repo.dir, ".git")),
+        watchAfterSetup: ({ setup, tree }) => {
+          asked.push({ setup, tree });
+          return wider;
+        },
+        gateChanges: (request) => {
+          compared.push(request.watch.files);
+          return [];
+        },
+        ignoredGateFiles: (request) => {
+          ignored.push(request.watch.files);
+          return {};
+        },
+      }),
+    );
+    expect(state.stop?.stop).toBe("green");
+    // Once: a later round's setup command runs on a commit of the turn's.
+    expect(asked).toEqual([{ setup: "true", tree: state.baseTree }]);
+    expect(state.steps.filter(({ kind }) => kind === "setup")).toHaveLength(2);
+    expect(compared.length).toBeGreaterThan(3);
+    for (const files of compared) expect(files).toEqual(wider.files);
+    expect(ignored).toEqual([wider.files]);
+    expect(state.watch).toEqual(wider);
+  });
+
+  test("stops the run terminal (git-error) when what the setup command reaches cannot be told, and says why (CORE-1603)", async () => {
+    const repo = newRepo();
+    const ports = fixturePorts(repo, {
+      watchAfterSetup: () => {
+        throw new Error("bad object");
+      },
+    });
+    const state = await startRun(fixtureRun(repo, { task: TASK, setup: "true", gates: [WRITES_COVERAGE] }), ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true"' });
+    expect(ports.collected()).toContain(
+      "pharn-loop: cannot tell what the setup command reaches in the submodules: bad object\n",
+    );
+  });
+
+  test("a setup command that fails is not asked about (CORE-1603)", async () => {
+    const repo = newRepo();
+    const ports = fixturePorts(repo, {
+      watchAfterSetup: () => {
+        throw new Error("asked");
+      },
+    });
+    const state = await startRun(fixtureRun(repo, { task: TASK, setup: "false", gates: [WRITES_COVERAGE] }), ports);
+    expect(state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "setup-failed" });
+  });
+
+  test("a setup command that changes a script it reaches in a submodule the checkout does not hold stops at entry (CORE-1603)", async () => {
+    const setsUp = "false && npm run hooks\necho : >> lib/install.sh\nsh lib/install.sh\n";
+    const lib = createFixtureRepo({ "setup.sh": setsUp, "install.sh": ":\n" });
+    onTestFinished(lib.cleanup);
+    const repo = newRepo({ "package.json": manifest({ ...SCRIPTS, hooks: "sh hooks.sh" }), "hooks.sh": ":\n" });
+    repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib.dir, "lib");
+    repo.git("commit", "--quiet", "--message", "lib");
+    repo.git("submodule", "--quiet", "deinit", "--force", "lib");
+    const setup = "git -c protocol.file.allow=always submodule --quiet update --init && sh lib/setup.sh";
+    const { state, stdout } = await run(repo, "true", [
+      "--setup",
+      setup,
+      "--gate",
+      WRITES_COVERAGE,
+      "--coverage",
+      TEST_COVERAGE,
+    ]);
+    expect(state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-at-entry",
+      step: `setup ${JSON.stringify(setup)}: file "lib/install.sh" changed from the base`,
+    });
+    expect(stdout).toContain(
+      "gate scripts compared with the base too: hooks, posthooks, prehooks\n" +
+        "gate files the setup command reaches through a submodule it checked out: hooks.sh, lib/install.sh\n",
+    );
+  });
+
   test("asks the port after every step but the check, with the work tree's tree, and the ignored files from the build", async () => {
     const repo = newRepo();
     const asked: { tree: string; ignored: Record<string, string> | null }[] = [];

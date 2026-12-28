@@ -17,6 +17,7 @@ import {
   MANIFEST_KEYS,
   manifestChanges,
   manifestRepeats,
+  repeatsProblem,
   type SetupBase,
   setupReach,
   watchedScripts,
@@ -477,6 +478,17 @@ describe("a package.json that writes a key twice", () => {
     expect(manifestRepeats(base, watched, MANIFEST_KEYS)).toEqual([]);
     expect(manifestRepeats(null, watched, MANIFEST_KEYS)).toEqual([]);
     expect(manifestRepeats('{"scripts":{"test":1,"test":2}', watched, MANIFEST_KEYS)).toEqual([]);
+  });
+
+  test("repeatsProblem shows a control character of a script's name as text, for the driver and for run alike", () => {
+    // JSON.stringify leaves U+007F to U+009F as they are, and U+009B starts a terminal's control sequence.
+    const name = "te\u009bst\u007f";
+    const key = JSON.stringify(name);
+    const text = `{"scripts":{${key}:"exit 0",${key}:"exit 1"}}`;
+    const problem = repeatsProblem("abc1234", text, { scripts: [name], keys: [] });
+    expect(problem).toContain('package.json script "te\\u009bst\\u007f"');
+    expect(problem).not.toMatch(/[\u007f-\u009f]/);
+    expect(repeatsProblem("abc1234", text, { scripts: ["lint"], keys: [] })).toBeNull();
   });
 });
 

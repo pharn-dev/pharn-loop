@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
 import { namesPlaceholder } from "./agents/template.js";
@@ -66,10 +66,11 @@ import { shellWord } from "./gate/shell.js";
 import { otherGitDir, readAsShown, replacedObjects, writtenSince } from "./gate/shown.js";
 import {
   createGateChangesPort,
+  createWatchAfterSetupPort,
   gateWatch,
   ignoredGateFiles,
-  manifestRepeats,
   namesLocalProgram,
+  repeatsProblem,
   setupBaseOf,
   setupReach,
 } from "./gate/watch.js";
@@ -154,7 +155,13 @@ import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
 import { asidesOf, markIdle, removeStamp, touchedSince } from "./work-tree-files.js";
-import { foldsLetterCase, placeRefusal, type RepositoryPlaces, worktreePath } from "./worktree-path.js";
+import {
+  foldsLetterCase,
+  placeRefusal,
+  programsFoldLetterCase,
+  type RepositoryPlaces,
+  worktreePath,
+} from "./worktree-path.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
 export interface Io {
@@ -330,7 +337,8 @@ one with / is relative to the repository root, and * matches within a name. A fi
 that is none of these is not compared. pharn-guard reads .pharn/ci.yml from the starting commit; a
 run that changes it, or ${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of
 those written twice in package.json counts as changed, and a starting commit that has one is
-refused: node --run reads the first value, npm and pnpm the last.
+refused, or stops at the setup command when only what that command checks out leads to it: node
+--run reads the first value, npm and pnpm the last.
 
 A gate command that changes or writes a file git does not ignore, even when it puts the bytes back
 before it exits, or moves HEAD, stops the run needs-person (gate-changed-files), or
@@ -779,7 +787,7 @@ async function runFrom(
   // A name finds a file, and a program, in any letter case where the file system that holds it does not tell case apart. The
   // worktree's is asked again once the worktree is there: before, no name may tell. A shell is in /bin, npm beside node.
   const guessed = foldsLetterCase(path);
-  const programsFold = ["/bin", dirname(process.execPath)].some(foldsLetterCase);
+  const programsFold = programsFoldLetterCase();
   const reachOf = (reads: Git, copy: string, hidden: readonly string[] = [], folds = guessed) => {
     if (setup === null) return { files: [], commands: [], unread: [] };
     const held = setupBaseOf(reads, root, base, copy, hidden, folds);
@@ -789,18 +797,9 @@ async function runFrom(
   let { files: named, commands } = reached;
   const watchOf = () => gateWatch(manifest, discovered, [...gates, ...commands], [...gateFiles, ...named]);
   let watch = watchOf();
-  // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
-  // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
-  // cannot be told, so the run is refused before anything is made.
-  const repeats = (): string | null => {
-    const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
-    if (repeated.length === 0) return null;
-    return (
-      `package.json at ${base} writes twice a script or key the run compares with the base, in ` +
-      `${escapeControlCharacters(repeated.join(", "))}: readers of package.json do not agree on which value counts ` +
-      "(npm and pnpm read the last, node --run the first); keep one and commit it"
-    );
-  };
+  // What the gate of a base that writes twice a script or key the run compares runs cannot be told, so the run is refused
+  // before anything is made.
+  const repeats = (): string | null => repeatsProblem(base, manifest, watch);
   const twice = repeats();
   if (twice !== null) return refuse(io, twice);
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
@@ -2445,6 +2444,17 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
+    watchAfterSetup: (request) => {
+      const watch = createWatchAfterSetupPort(git)(request);
+      const added = (of: "scripts" | "files"): string =>
+        escapeControlCharacters(watch[of].filter((name) => !request.watch[of].includes(name)).join(", "));
+      const [scripts, files] = [added("scripts"), added("files")];
+      if (scripts !== "") io.stdout(`gate scripts compared with the base too: ${scripts}\n`);
+      if (files !== "") {
+        io.stdout(`gate files the setup command reaches through a submodule it checked out: ${files}\n`);
+      }
+      return watch;
+    },
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
