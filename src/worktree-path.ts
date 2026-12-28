@@ -221,6 +221,12 @@ export function foldsLetterCase(path: string): boolean {
   return true;
 }
 
+/**
+ * True when a program is found by its name in any letter case where a shell, in /bin, or npm, beside node, is: `NPM ci` in
+ * a setup script then runs npm.
+ */
+export const programsFoldLetterCase = (): boolean => ["/bin", dirname(process.execPath)].some(foldsLetterCase);
+
 /** `name` with each ASCII letter in its other case. */
 function inOtherCase(name: string): string {
   return name.replace(/[A-Za-z]/gu, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));

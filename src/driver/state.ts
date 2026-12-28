@@ -120,7 +120,8 @@ export type PersonFix = (typeof PERSON_FIXES)[number];
 /**
  * What a run compares with its base after each step but the check: the package scripts the gate depends on, by name,
  * the keys of the root package.json that configure the gate's tools, and the patterns of the gate files. The command
- * line works it out from the base; the driver passes it to the `gateChanges` port and never reads it.
+ * line works it out from the base, and the `watchAfterSetup` port adds what the entry's setup command reaches in the
+ * submodules it checked out; the driver passes it to the `gateChanges` port and never reads it.
  */
 export interface GateWatch {
   scripts: string[];
