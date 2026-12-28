@@ -549,12 +549,12 @@ export interface Ports {
    * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent
    * turn, writes the same again before each later step, and rejects when it cannot. `close` is called once the run has
    * stopped, compares them, and removes what was kept when nothing differs, there is none of `refs`, those the run left
-   * hiding part of its change, which it keeps too, and, as `mayStillRun` says, nothing of the run can change them later. It
-   * never rejects.
+   * hiding part of its change, which it keeps too, and, as `mayStillRun` says, nothing of the run can change them later.
+   * "unreadable" when git could not say which: the next `run` then asks a person. It never rejects.
    */
   settingsLeft: {
     open: (id: string) => Promise<void>;
-    close: (id: string, mayStillRun: boolean, refs: readonly LeftRef[]) => Promise<void>;
+    close: (id: string, mayStillRun: boolean, refs: readonly LeftRef[] | "unreadable") => Promise<void>;
   };
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds

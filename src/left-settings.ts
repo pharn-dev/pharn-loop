@@ -51,8 +51,8 @@ interface Kept {
   ended: boolean;
   /** What was there before the run's first agent turn. */
   before: Record<string, GitSetting>;
-  /** The refs that hid part of the run's change once it ended; none before. */
-  refs: LeftRef[];
+  /** The refs that hid part of the run's change once it ended; none before. "unreadable" when git could not say which did. */
+  refs: LeftRef[] | "unreadable";
 }
 
 export interface LeftSettings {
@@ -63,14 +63,14 @@ export interface LeftSettings {
   open: (id: string) => Promise<void>;
   /**
    * Ends what `open` kept, with `refs`, those that hide part of the run's change: removes it when nothing differs and there
-   * is none of those. `mayStillRun` says whether something of the run may still run, and so change them later: it then stays.
-   * Never rejects.
+   * is none of those. `mayStillRun` says whether something of the run may still run, and so change them later: it then stays,
+   * as it does with refs that nobody could read. Never rejects.
    */
-  close: (id: string, mayStillRun: boolean, refs?: readonly LeftRef[]) => Promise<void>;
+  close: (id: string, mayStillRun: boolean, refs?: readonly LeftRef[] | "unreadable") => Promise<void>;
   /** The runs that kept something, oldest first. Throws when nothing can say so. */
   runs: () => string[];
   /** What run `id` kept, or null when it kept nothing. Throws when that cannot be read. */
-  found: (id: string) => { ended: boolean; before: Record<string, GitSetting>; refs: LeftRef[] } | null;
+  found: (id: string) => Pick<Kept, "ended" | "before" | "refs"> | null;
   /** Those of `refs`, what a run kept, by which git still finds what that run left there. Rejects when git cannot say. */
   refsThere: (refs: readonly LeftRef[]) => Promise<LeftRef[]>;
   /**
@@ -133,7 +133,7 @@ export function leftSettings(
       const { version, run, ended, before, refs } = JSON.parse(bytes.toString("utf8"));
       if (version !== KEPT_VERSION || run !== id || typeof ended !== "boolean") throw new Error("another form");
       checkSettings(before, "before");
-      if (!Array.isArray(refs) || !refs.every(isLeftRef)) throw new Error("another form");
+      if (refs !== "unreadable" && !(Array.isArray(refs) && refs.every(isLeftRef))) throw new Error("another form");
       return { version, run, ended, before, refs };
     } catch {
       throw new Error(`${pathOf(id)} is not one this pharn-loop writes`);
@@ -153,7 +153,8 @@ export function leftSettings(
         const kept = opened.get(id);
         if (kept === undefined) throw new Error("this run kept none");
         // Written first: it stays when the comparison fails.
-        write({ ...kept, ended: !mayStillRun, refs: [...refs] });
+        write({ ...kept, ended: !mayStillRun, refs: refs === "unreadable" ? refs : [...refs] });
+        if (refs === "unreadable") return;
         if (!mayStillRun && refs.length === 0 && (await changes(kept.before)).length === 0) drop(id);
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);

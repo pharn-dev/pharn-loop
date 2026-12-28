@@ -207,6 +207,12 @@ describe("a run that left refs holding part of its change (CORE-1611)", () => {
     expect(await another().refsThere(refs)).toEqual(refs);
     expect(await another().refsThere(hiding("1".repeat(40)))).toEqual([]);
   });
+
+  test("stays when git could not say which they are, though no setting differs", async () => {
+    await kept.open(ID);
+    await kept.close(ID, false, "unreadable");
+    expect(another().found(ID)).toMatchObject({ ended: true, refs: "unreadable" });
+  });
 });
 
 test("all that is there is shown for a person whose run's file cannot be read, but for the samples", async () => {

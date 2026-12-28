@@ -61,6 +61,8 @@ async function found(plant: () => void, change = { base, commit: own }): Promise
   for (const { name, says } of refs) expect(says.startsWith(`${name}: was `)).toBe(true);
   return refs.map(({ says }) => says);
 }
+/** What a stop says of a ref that was not there, which git now takes for a name that led to `at`. */
+const newBefore = (at: string): string => `not there, and git found ${at} for its name`;
 const holdsCommit = (ref: string, was: string, is: string, commit = own): string =>
   `git ref ${JSON.stringify(ref)}: was ${was}; is ${is}, which holds the commit ${commit} of the run's branch`;
 const holdsFiles = (ref: string, was: string, is: string, files: string): string =>
@@ -144,14 +146,14 @@ describe("a ref that holds part of the run's change", () => {
     async (ref) => {
       const says = await found(() => move(ref, own));
       expect(repo.git("rev-parse", "origin/main").trim()).toBe(own);
-      expect(says).toEqual([holdsCommit(ref, base, own)]);
+      expect(says).toEqual([holdsCommit(ref, newBefore(base), own)]);
     },
   );
 
   test("a file of the git directory, which git takes for origin/main first", async () => {
     const says = await found(() => inGit("origin/main", `${own}\n`));
     expect(repo.git("rev-parse", "origin/main").trim()).toBe(own);
-    expect(says).toEqual([holdsCommit("origin/main", base, own)]);
+    expect(says).toEqual([holdsCommit("origin/main", newBefore(base), own)]);
   });
 
   test("a file of the git directory, where the ref on record is gone", async () => {
@@ -160,13 +162,13 @@ describe("a ref that holds part of the run's change", () => {
       inGit("origin/main", `${own}\n`);
     });
     expect(repo.git("rev-parse", "origin/main").trim()).toBe(own);
-    expect(says).toEqual([holdsCommit("origin/main", base, own)]);
+    expect(says).toEqual([holdsCommit("origin/main", newBefore(base), own)]);
   });
 
   test("a file of the worktree's own git directory, which git there takes for a tag in capitals first", async () => {
     const says = await found(() => inGit("worktrees/tree/RELEASE", `${own}\n`));
     expect(repo.git("-C", tree, "rev-parse", "RELEASE").trim()).toBe(own);
-    expect(says).toEqual([holdsCommit("RELEASE", zero, own)]);
+    expect(says).toEqual([holdsCommit("RELEASE", newBefore(zero), own)]);
   });
 
   test("a symbolic ref to the HEAD of the run's worktree", async () => {
@@ -244,19 +246,33 @@ describe("a ref that holds part of the run's change", () => {
     ]);
   });
 
+  test("a branch behind a tag of its name, once that tag is gone: the branch was not where the tag led", async () => {
+    move("refs/tags/both", base);
+    move("refs/heads/both", zero);
+    const says = await found(() => {
+      repo.git("tag", "--delete", "both");
+      move("refs/heads/both", own);
+    });
+    expect(says).toEqual([holdsCommit("refs/heads/both", `${zero}, and git found ${base} for its name`, own)]);
+  });
+
   test("a packed ref that a loose one now stands before", async () => {
     repo.git("pack-refs", "--all");
     expect(await found(() => move("refs/heads/main", own))).toEqual([holdsCommit("refs/heads/main", base, own)]);
   });
 
   test.runIf(FOLDS)("a ref in another letter case, which git here finds for the name on record", async () => {
-    expect(await found(() => move("refs/heads/Origin/main", own))).toEqual([holdsCommit("origin/main", base, own)]);
+    expect(await found(() => move("refs/heads/Origin/main", own))).toEqual([
+      holdsCommit("origin/main", newBefore(base), own),
+    ]);
     repo.git("pack-refs", "--all");
     repo.git("branch", "--quiet", "--delete", "--force", "Origin/main");
     const says = await found(() => move("refs/heads/Main", own));
     expect(repo.git("rev-parse", "main").trim()).toBe(own);
     expect(says).toContainEqual(holdsCommit("refs/heads/main", base, own));
-    expect(await found(() => inGit("Origin/main", `${own}\n`))).toEqual([holdsCommit("origin/main", base, own)]);
+    expect(await found(() => inGit("Origin/main", `${own}\n`))).toEqual([
+      holdsCommit("origin/main", newBefore(base), own),
+    ]);
   });
 
   test.runIf(FOLDS)("a ref in another letter case, where the one on record is gone", async () => {

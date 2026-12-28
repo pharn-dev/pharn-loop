@@ -174,7 +174,7 @@ export async function hidingRefs(
   if (base === commit) return [];
   return await readAsJudge(root, env, about(limitMs), async (git) => {
     const moved = movedIn(before, await readRefs(git, before));
-    return moved.length === 0 ? [] : withoutHeads(await hidingOf(git, moved, base, commit));
+    return moved.length === 0 ? [] : withoutHeads(await hidingOf(git, moved, before, base, commit));
   });
 }
 
@@ -196,7 +196,7 @@ export async function refsLeft(
     const after = await readRefs(git, before);
     const elsewhere = movedIn(before, after);
     const all = base === commit ? [] : [...elsewhere, ...(await behindIn(git, before, after, elsewhere))];
-    const hiding = all.length === 0 ? [] : await hidingOf(git, all, base, commit);
+    const hiding = all.length === 0 ? [] : await hidingOf(git, all, before, base, commit);
     const now = leads(after);
     const moved: string[] = [];
     let others = 0;
@@ -334,7 +334,13 @@ async function behindIn(
   return found;
 }
 
-async function hidingOf(git: ReadGit, moved: readonly Moved[], base: string, commit: string): Promise<LeftRef[]> {
+async function hidingOf(
+  git: ReadGit,
+  moved: readonly Moved[],
+  before: Readonly<Refs>,
+  base: string,
+  commit: string,
+): Promise<LeftRef[]> {
   const ids = [...new Set([commit, base, ...moved.flatMap(({ was, is }) => (was === null ? [is] : [was, is]))])];
   // A tag leads to its commit, and one to a tree or a file has none.
   const peel = async (type: string): Promise<Map<string, string>> => {
@@ -396,7 +402,11 @@ async function hidingOf(git: ReadGit, moved: readonly Moved[], base: string, com
     }
     if (holds === null) continue;
     const name = `git ref ${shownBytes(ref)}`;
-    found.set(ref, { ref, name, is, says: `${name}: was ${was ?? "not there"}; is ${is}, which holds ${holds}` });
+    // A person puts it back by this: one put where only its name led would stand before the ref that led there from then on,
+    // and a branch behind a tag that is gone would be moved to where the tag led.
+    const led = before[ref] ?? "not there";
+    const from = was === null || was === led ? led : `${led}, and git found ${was} for its name`;
+    found.set(ref, { ref, name, is, says: `${name}: was ${from}; is ${is}, which holds ${holds}` });
   }
   return [...found.values()];
 }

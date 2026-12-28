@@ -202,7 +202,9 @@ describe("a turn that left a ref holding part of its change (CORE-1611)", () => 
       1,
       "pharn-loop: refs that hold part of an earlier run's change, and so hide it from a gate command that checks only what " +
         `changed since one, still lead where it left them:${LEFT}${id}:\n  ${says}\ngit update-ref --no-deref <ref> <what it was> puts one ` +
-        "back, and git update-ref --no-deref -d <ref> removes a new one\nundo or end what is not yours and try again",
+        "back, and git update-ref --no-deref -d <ref> removes one that was not there. One whose name does not start with refs/ is " +
+        "a file of that name in the git directory, or a ref in another letter case: remove that instead\nundo or end what is not " +
+        "yours and try again",
     );
     expect(refused.stderr).not.toContain("hooks or git settings are not as");
     const cleaned = await runCli(["clean", id], repo);
@@ -235,6 +237,38 @@ describe("a turn that left a ref holding part of its change (CORE-1611)", () => 
     const { stdout } = await accept(repo);
     expect(stdout).toContain(`yours now: ${says}\n`);
     expect(stdout).toContain(`yours now: ${head}`);
+    await expectStarts(repo);
+  });
+
+  // Put "back" to where the name led, it would stand before origin/main from then on, and a fetch would not move it.
+  test("a new tag, and a file of the git directory, that git takes for origin/main are said to be new", async () => {
+    const inGit = '"$(git rev-parse --path-format=absolute --git-common-dir)"';
+    const repo = newRepo();
+    const base = repo.git("rev-parse", "HEAD").trim();
+    repo.git("update-ref", MAIN, base);
+    const plants = `git tag origin/main HEAD && mkdir ${inGit}/origin && git -c user.name=a -c user.email=a@example.invalid commit-tree HEAD^{tree} -p HEAD~1 -m other > ${inGit}/origin/main`;
+    const ran = await run(repo, `${WRITES_FEATURE} && ${COMMITS} && ${plants}`);
+    expect(stopOf(repo, ran)).toMatchObject({ cause: "gate-command-changed" });
+    const isNew = (ref: string): string => `git ref "${ref}": was not there, and git found ${base} for its name; is `;
+    expectRefused(repo, await run(repo), 1, isNew("origin/main"), isNew("refs/tags/origin/main"));
+    rmSync(join(repo.dir, ".git/origin"), { recursive: true });
+    repo.git("update-ref", "--no-deref", "-d", "refs/tags/origin/main");
+    expectGreen(await run(repo));
+  });
+
+  test("a run whose refs git could not read once it ended has the next one ask, until a person takes them", async () => {
+    const repo = newRepo();
+    repo.git("update-ref", MAIN, "HEAD");
+    repo.git("pack-refs", "--all");
+    const packed = join(repo.dir, ".git/packed-refs");
+    const breaks = `[ ! -e feature.txt ] || { git update-ref ${MAIN} HEAD; echo garbage >> '${packed}'; }`;
+    const ran = await run(repo, WRITES_FEATURE, "--gate", breaks);
+    expect(stopOf(repo, ran)).toMatchObject({ stop: "terminal", cause: "git-error" });
+    writeFileSync(packed, readFileSync(packed, "utf8").replace("garbage\n", ""));
+    const says = `git could not read the refs when run ${printedRunId(ran.stdout)} ended`;
+    expectRefused(repo, await run(repo), 1, `\n  ${says}\n`);
+    const stdout = `yours now: every ref as it leads now: ${says}\n`;
+    expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout, stderr: "" });
     await expectStarts(repo);
   });
 
@@ -308,6 +342,17 @@ describe("a run that ended before it compared", () => {
     expect(kept(repo)).toEqual([id]);
     expectGreen(await run(repo));
     expect(kept(repo)).toEqual([]);
+  });
+
+  test("has its resume, which ends it, name the branch that moved until then", async () => {
+    const repo = newRepo();
+    const to = repo.git("commit-tree", "HEAD^{tree}", "-m", "other").trim();
+    const { id } = await killed(repo, () => repo.git("update-ref", "refs/heads/main", to));
+    const { stdout } = await runCli(["resume", id], repo);
+    expect(stdout).toContain("(interrupted-agent-turn)");
+    expect(stdout).toContain(
+      '\nmoved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: "refs/heads/main" (was ',
+    );
   });
 
   test("has every change since counted, and resume says nothing of it", async () => {

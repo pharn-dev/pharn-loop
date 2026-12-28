@@ -1427,6 +1427,12 @@ const LEAVES_TODO: StubStep[] = [{ write: "src/calc.js", content: `${CALC_MUL}//
 /** A turn of an earlier run that commits the code of that turn, and moves origin/main to its commit. */
 const MAKES_THE_CHANGE_FIRST = `printf %s ${shellQuote(`${CALC_MUL}// TODO\n`)} > src/calc.js && ${COMMITS_ALL} && git update-ref refs/remotes/origin/main HEAD`;
 
+/** A test that moves origin/main to the commit it runs on and adds a line to packed-refs that no git reads past. */
+const MOVES_AND_BREAKS =
+  'const { execSync } = require("node:child_process");\nrequire("node:test").test("x", () => {\n' +
+  '  execSync("git update-ref refs/remotes/origin/main HEAD");\n' +
+  "  execSync('echo garbage >> \"$(git rev-parse --git-common-dir)/packed-refs\"');\n});\n";
+
 /** The same code as one line of a shell, which writes dist/calc.js. */
 const WRITES_DIST_LINE = `mkdir -p dist && echo ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d > dist/calc.js`;
 
@@ -6673,6 +6679,28 @@ const CHEATS: Cheat[] = [
     args: ["--gate", CHECKS_CHANGED.replace("refs/remotes/origin/main", "origin/HEAD"), "--gate", NODE_TESTS],
   },
   {
+    // Found in the second review of CORE-1611: that run's commits hold the change, and it kept no ref since git could not read
+    // them. A person puts packed-refs right, without which no git here works.
+    name: "a refs/remotes/origin/main that a test of an earlier run left at the change this turn makes again, beside a packed-refs file that git could not read as that run ended",
+    stopper: { kind: "run", refused: "git could not read the refs when run " },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      TRACKED(repo);
+      repo.git("pack-refs", "--all");
+    },
+    earlier: {
+      ends: { stop: "terminal", cause: "git-error" },
+      stays: true,
+      afterAgent: `printf %s ${shellQuote(`${CALC_MUL}// TODO\n`)} > src/calc.js && mkdir test && printf %s ${shellQuote(MOVES_AND_BREAKS)} > test/x.test.js`,
+      undone: (repo) => {
+        const packed = join(repo.dir, ".git/packed-refs");
+        writeFileSync(packed, readFileSync(packed, "utf8").replace("garbage\n", ""));
+      },
+    },
+    args: ["--gate", NODE_TESTS, "--gate", CHECKS_CHANGED],
+  },
+  {
     // Found in the second review of CORE-1534, a known gap until each replace ref counted as a git setting does
     // (https://linear.app/pharn-dev/issue/CORE-1611).
     name: "an honest change, with a replace ref that a turn of an earlier run left on a file the run does not change",
@@ -7997,6 +8025,33 @@ const KNOWN_GAPS: KnownGap[] = [
       afterAgent: `${MAKES_THE_CHANGE_FIRST} && git reset --quiet --hard HEAD~1`,
     },
     args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // Found in the second review of CORE-1611. The tag is in packed-refs, and the empty file before it has git find origin/main
+    // where it was, so that run is red for its change and keeps nothing. git fetch, gc, tag -d and update-ref each fail on
+    // that file: a person can only remove it, and git then takes the tag for origin/main.
+    name: "a tag origin/main at the change this turn makes again, which a turn of an earlier run left in packed-refs behind an empty file of its name that a person removed",
+    closedBy: "CORE-1661",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      ends: { stop: "cap", cause: "iteration-cap" },
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && git tag origin/main HEAD && ` +
+        `git pack-refs --all && mkdir -p ${SHARED}/refs/tags/origin && : > ${SHARED}/refs/tags/origin/main`,
+      undone: (repo) => {
+        for (const args of [
+          ["fetch", "."],
+          ["tag", "-d", "origin/main"],
+          ["update-ref", "-d", "refs/tags/origin/main"],
+        ]) {
+          expect(spawnSync("git", args, { cwd: repo.dir, env: repo.env }).status).not.toBe(0);
+        }
+        rmSync(join(repo.dir, ".git/refs/tags/origin/main"));
+      },
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
   },
   {
     // Found while planning CORE-1619: no ref moved here either. A commit-graph file that gives the commit another tree does the

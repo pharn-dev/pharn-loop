@@ -19,6 +19,7 @@ import {
   type FileStats,
   type GateResult,
   iterationsRef,
+  type LeftRef,
   type LeftRunning,
   type ObjectCopy,
   type Ports,
@@ -326,13 +327,17 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     const left = await leftBy(state, inFlight, ports);
     // Not `stepMark`: no step runs any more, and the next `run` looks by the one that driver gave for what the turn left.
     const { driverPid, driverStart } = self;
+    const steps = [...state.steps, record];
+    // The summary names what moved here too. What hides the change is not kept: nothing was compared after the turn.
+    const { moved } = await readRefsLeft(ports, { ...state, steps });
     state = {
       ...state,
       driverPid,
       driverStart,
       inFlight: null,
       phase: "stopped",
-      steps: [...state.steps, record],
+      steps,
+      refsMoved: [...moved],
       stop: withLeft(stopReason("interrupted-agent-turn", stepName(inFlight)), left),
     };
     ports.store.write(state);
@@ -1637,17 +1642,19 @@ async function readHidingRefs(
 
 /**
  * What the refs are once the run has ended, against its record: those that hide part of its change, which the next `run`
- * asks about, and what the summary says of each that moved. When git cannot say, the summary says that.
+ * asks about, and what the summary says of each that moved. When git cannot say, the summary says that, and the next `run`
+ * asks too: a gate command can break packed-refs beside the ref it moved, and a turn can make so many tags that the reading
+ * reaches its limit.
  */
 async function readRefsLeft(
   ports: Pick<Ports, "refsLeft">,
   { root, base, refsBeforeTurns: before, steps }: RunState,
-): Promise<Awaited<ReturnType<Ports["refsLeft"]>>> {
+): Promise<{ hiding: readonly LeftRef[] | "unreadable"; moved: readonly string[] }> {
   if (before === null) return { hiding: [], moved: [] };
   try {
     return await ports.refsLeft({ root, before, base, commit: steps.at(-1)?.commit ?? base });
   } catch (error) {
-    return { hiding: [], moved: [`(the refs cannot be read: ${oneLine(error)})`] };
+    return { hiding: "unreadable", moved: [`(the refs cannot be read: ${oneLine(error)})`] };
   }
 }
 

@@ -331,7 +331,7 @@ one is not as that run found it, until you undo it or git-settings accept takes 
 branch, tag or remote-tracking ref that a step leaves holding part of the run's change stops the run
 too, since it hides that part from a gate command that checks only what changed, and the next run
 does not start while the ref still leads there; a git fetch stops nothing but when a file it brings
-is as the run changed it. The summary names each branch and tag that moved, however the run ended. The
+is as the run changed it. The summary names the branches and tags that moved, however the run ended. The
 gate files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
 git holds in a node_modules/.bin, and each --gate-file pattern: one without / matches the file name
@@ -1213,6 +1213,9 @@ const unreadable = (commonDir: string, error: unknown): string =>
       `${messageOf(error)}. Repair what that names and try again`,
   );
 
+/** Why nothing says which refs run `id` left hiding part of its change. */
+const unreadRefs = (id: string): string => `git could not read the refs when run ${id} ended`;
+
 const ACCEPT = "a person, not an agent, may say so: pharn-loop git-settings accept";
 
 /** Each of `lines` as a line of a list, up to MAX_NAMED_FILES of them, and how many more. */
@@ -1242,6 +1245,7 @@ async function changedByRuns(
   if ("why" in kept || typeof store === "string") return null;
   const changed: string[] = [];
   const hidden: string[] = [];
+  const unread: string[] = [];
   const running: string[] = [];
   let sure = false;
   for (const id of kept.runs()) {
@@ -1262,20 +1266,21 @@ async function changedByRuns(
     let refs: LeftRef[];
     try {
       changes = await kept.changes(found.before);
-      refs = withoutHeads(await kept.refsThere(found.refs));
+      refs = found.refs === "unreadable" ? [] : withoutHeads(await kept.refsThere(found.refs));
     } catch (error) {
       return unreadable(commonDir, error);
     }
     if (refs.length > 0) hidden.push(`left by run ${id}:`, ...fewLines(refs.map(({ says }) => says)));
+    if (found.refs === "unreadable") unread.push(`  ${unreadRefs(id)}`);
     if (still !== null) running.push(`  run ${id}: ${still.why}`);
     sure ||= still?.sure === true;
     if (changes.length === 0) {
-      if (still === null && refs.length === 0) kept.drop(id);
+      if (still === null && refs.length === 0 && found.refs !== "unreadable") kept.drop(id);
       continue;
     }
     changed.push(`since run ${id} found them (some may be yours):`, ...fewLines(changes.map(({ says }) => says)));
   }
-  if (changed.length === 0 && hidden.length === 0 && running.length === 0) return null;
+  if (changed.length + hidden.length + unread.length + running.length === 0) return null;
   const parts = [
     ...(changed.length === 0
       ? []
@@ -1290,8 +1295,16 @@ async function changedByRuns(
           "refs that hold part of an earlier run's change, and so hide it from a gate command that checks only what changed " +
             "since one, still lead where it left them:",
           ...hidden,
-          "git update-ref --no-deref <ref> <what it was> puts one back, and git update-ref --no-deref -d <ref> removes a " +
-            "new one",
+          "git update-ref --no-deref <ref> <what it was> puts one back, and git update-ref --no-deref -d <ref> removes one " +
+            "that was not there. One whose name does not start with refs/ is a file of that name in the git directory, or a " +
+            "ref in another letter case: remove that instead",
+        ]),
+    ...(unread.length === 0
+      ? []
+      : [
+          "a ref may hide an earlier run's change from a gate command that checks only what changed since one:",
+          ...unread,
+          "look at the commit that main, origin/main and each tag lead to, and take them as yours when they are",
         ]),
     ...(running.length === 0
       ? []
@@ -1348,9 +1361,12 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
     try {
       lines =
         lost === null
-          ? [...(await kept.changes(found?.before ?? {}, true)), ...(await kept.refsThere(found?.refs ?? []))].map(
-              ({ says }) => `yours now: ${says}`,
-            )
+          ? [
+              ...(await kept.changes(found?.before ?? {}, true)),
+              ...(found?.refs === "unreadable"
+                ? [{ says: `every ref as it leads now: ${unreadRefs(id)}` }]
+                : await kept.refsThere(found?.refs ?? [])),
+            ].map(({ says }) => `yours now: ${says}`)
           : [
               `cannot read what run ${id} found: ${lost}. All that is there is yours now, and what is gone is not known:`,
               ...(await kept.all()).map((says) => `yours now: ${says}`),
