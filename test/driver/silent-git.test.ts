@@ -141,6 +141,20 @@ describe("while git's configuration is a pipe", () => {
     expectKept(repo, state);
   });
 
+  test("clean without a run id asks once, and keeps every run", async () => {
+    const repo = newRepo();
+    const ids = [printedRunId((await runCli(RUN, repo)).stdout), printedRunId((await runCli(RUN, repo)).stdout)].sort();
+    repo.git("config", "include.path", "pipe");
+    plantPipe(join(repo.dir, ".git/pipe"));
+    shorten({ head: 1_000 });
+    expect(await runCli(["clean"], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "removed 0 runs; kept 2\n",
+      stderr: `pharn-loop: cannot clean run ${ids[0]}: ${SILENT}. Look at that file, then try again\n`,
+    });
+    expect(ids.every((id) => existsSync(join(fixtureRunsDir(repo), id)))).toBe(true);
+  });
+
   test.each(Object.keys(PIPES))("%s: status and resume say so, whatever the run's state says", async (where) => {
     const { repo, id, state } = await stopped(where);
     // As a stop that names the pipe leaves it, as one of the setup command at entry, and as a run that never stopped.

@@ -2064,7 +2064,9 @@ async function clean(rest: readonly string[], dryRun: boolean, io: Io, context: 
     io.stdout(`${outcome.line}\n`);
     return EXIT_OK;
   }
-  if (outcome.kind === "kept" || outcome.kind === "failed") return refuse(io, `cannot clean run ${id}: ${outcome.why}`);
+  if (outcome.kind === "kept" || outcome.kind === "failed" || outcome.kind === "silent") {
+    return refuse(io, `cannot clean run ${id}: ${outcome.why}`);
+  }
   return EXIT_OK;
 }
 
@@ -2083,6 +2085,8 @@ type CleanOutcome =
   | { kind: "would-remove"; line: string }
   | { kind: "kept"; why: string }
   | { kind: "unfinished"; unresumable: string }
+  /** git gives no answer in the repository (noAnswer), as it would not for any other run. */
+  | { kind: "silent"; why: string }
   | { kind: "failed"; why: string };
 
 /**
@@ -2127,7 +2131,7 @@ async function cleanOne(
       if (oldGit !== null) return { kind: "failed", why: `${escapeControlCharacters(problem.why)}, and ${oldGit}` };
     }
     const silent = noAnswer(git, root);
-    if (silent !== null) return { kind: "failed", why: lookAt(silent) };
+    if (silent !== null) return { kind: "silent", why: lookAt(silent) };
     const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
@@ -2313,14 +2317,15 @@ export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string, root:
 /**
  * `clean` without an id: every run of the repository, oldest first, one at a time. Removes the runs that have stopped and
  * keeps and names every other. A run it cannot read or remove is named on the error output, and it goes on with the
- * next. Exits 1 when there was such a run.
+ * next, but not where git gives no answer: each would wait as long. Exits 1 when there was such a run.
  */
 async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context): Promise<number> {
   const keep = dryRun ? "would keep" : "kept";
   let removed = 0;
   let kept = 0;
   let failed = false;
-  for (const id of where.store.list()) {
+  const ids = where.store.list();
+  for (const [at, id] of ids.entries()) {
     let outcome: CleanOutcome;
     try {
       outcome = await cleanOne(id, where, { dryRun, removeUnfinished: false }, io, context);
@@ -2339,9 +2344,13 @@ async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Con
         `${keep} run ${id}: it has not stopped and ${outcome.unresumable}; pharn-loop clean ${id} removes it\n`,
       );
     }
-    if (outcome.kind === "failed") {
+    if (outcome.kind === "failed" || outcome.kind === "silent") {
       failed = true;
       io.stderr(`pharn-loop: cannot clean run ${id}: ${outcome.why}\n`);
+    }
+    if (outcome.kind === "silent") {
+      kept += ids.length - at - 1;
+      break;
     }
   }
   const runs = `${removed} ${removed === 1 ? "run" : "runs"}`;
