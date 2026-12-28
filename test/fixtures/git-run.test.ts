@@ -1,6 +1,6 @@
 // The git writes of a run, against a real repository: its worktree and branch, a commit per agent turn, the squash, and
 // what `clean` removes. None of them pushes, runs a hook or signs.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -997,13 +998,286 @@ describe("two names that differ only in letter case, under core.ignoreCase=true 
     expect(() => git.tree(path)).toThrow("invalid path '.GIT'");
   });
 
-  test("a renamed file and a renamed directory keep their files, under the new names where they are two", async () => {
-    const { git, path, apart, paths } = ignoringCase();
+  test.each<[string, (setup: ReturnType<typeof ignoringCase>) => void]>([
+    ["", () => {}],
+    [
+      ", with a clean filter that no round runs",
+      ({ repo }) => {
+        mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+        writeFileSync(join(repo.dir, ".git/info/attributes"), "*.js filter=x\n");
+        repo.git("config", "filter.x.clean", "cat");
+      },
+    ],
+    [", where the person sets core.ignoreCase to false", ({ repo }) => repo.git("config", "core.ignoreCase", "false")],
+    [
+      ", which the turn committed",
+      ({ repo, path }) => {
+        repo.git("-C", path, "add", "--all");
+        repo.git("-C", path, "commit", "--quiet", "--allow-empty", "--message", "the turn's own");
+      },
+    ],
+  ])("a file and a directory renamed on disk are in the commit by their new names%s (CORE-1601)", async (_, sets) => {
+    const setup = ignoringCase();
+    const { git, base, path, paths } = setup;
     renameSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
     renameSync(join(path, "src/Dir"), join(path, "src/dir"));
-    await git.commitAll(path, "turn");
-    expect(paths()).toEqual(apart ? ["src/Impl.js", "src/dir/a.js"] : ["src/Dir/a.js", "src/impl.js"]);
+    sets(setup);
+    await git.commitAll(path, "turn", undefined, base);
+    expect(paths()).toEqual(["src/Impl.js", "src/dir/a.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
   });
+
+  // Two entries of one file, which the look at a name on disk takes for one that was renamed.
+  test("a hard link to a file under its name in another letter case is in the commit beside it where they are two (CORE-1601)", async ({
+    skip,
+  }) => {
+    const { git, base, path, apart, paths } = ignoringCase();
+    skip(!apart, "the file system does not tell letter case apart");
+    linkSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    await git.commitAll(path, "turn", undefined, base);
+    expect(paths()).toEqual(["src/Dir/a.js", "src/Impl.js", "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("a file renamed and renamed back leaves the commit with the base's tree (CORE-1601)", async () => {
+    const { git, base, path } = ignoringCase();
+    for (const [from, to] of [
+      ["impl.js", "Impl.js"],
+      ["Impl.js", "impl.js"],
+    ] as const) {
+      renameSync(join(path, "src", from), join(path, "src", to));
+    }
+    await git.commitAll(path, "turn");
+    expect(git.treeId(path, "HEAD")).toBe(git.treeId(path, base));
+  });
+
+  /** The same, at a commit that holds src/Dir/a.js and src/dir/b.js: where the file system folds them, in one directory. */
+  function withPair(): ReturnType<typeof ignoringCase> {
+    const setup = ignoringCase();
+    const { repo, git, path } = setup;
+    const blob = repo.git("rev-parse", "HEAD:src/Dir/a.js").trim();
+    repo.git("-C", path, "update-index", "--add", "--cacheinfo", `100644,${blob},src/dir/b.js`);
+    repo.git("-C", path, "commit", "--quiet", "--message", "a pair");
+    git.checkOutAlone(repo.dir, path, { keep: [], before: "HEAD", setAside: false });
+    return { ...setup, base: git.head(path) };
+  }
+
+  test.each(["true", "false"])(
+    "a pair of directories the base holds stays, and so does what a turn edits there, with core.ignoreCase=%s (CORE-1601)",
+    async (value) => {
+      const { repo, git, base, path, paths } = withPair();
+      repo.git("config", "core.ignoreCase", value);
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+      writeFileSync(join(path, "src/dir/b.js"), "b\n");
+      await git.commitAll(path, "turn", undefined, base);
+      expect(paths()).toEqual(["src/Dir/a.js", "src/dir/b.js", "src/impl.js"]);
+      expect(repo.git("-C", path, "show", "HEAD:src/dir/b.js")).toBe("b\n");
+    },
+  );
+
+  // The disk keeps the old name of the directory where the two are one, until the next round's checkout.
+  test.each([
+    ["", false],
+    [" and commits it", true],
+  ])(
+    "a pair that a turn makes one directory with git mv%s is so in the commit, and in the tree id read after it (CORE-1601)",
+    async (_, commits) => {
+      const { repo, git, base, path, paths } = withPair();
+      repo.git("-C", path, "mv", "src/Dir/a.js", "src/dir/a.js");
+      if (commits) repo.git("-C", path, "commit", "--quiet", "--message", "the turn's own");
+      await git.commitAll(path, "turn", undefined, base);
+      expect(paths()).toEqual(["src/dir/a.js", "src/dir/b.js", "src/impl.js"]);
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    },
+  );
+
+  // The disk has the name the checkout gave it, so the turn renamed nothing there.
+  test.each([
+    ["", false],
+    [" and commits", true],
+  ])(
+    "a file that a turn renames in the index alone%s is renamed in the commit, and in the tree id read after it (CORE-1601)",
+    async (_, commits) => {
+      const { repo, git, base, path, apart, paths } = ignoringCase();
+      const blob = repo.git("rev-parse", "HEAD:src/impl.js").trim();
+      repo.git("-C", path, "update-index", "--force-remove", "src/impl.js");
+      repo.git("-C", path, "update-index", "--add", "--cacheinfo", `100644,${blob},src/Impl.js`);
+      if (commits) repo.git("-C", path, "commit", "--quiet", "--message", "the turn's own");
+      await git.commitAll(path, "turn", undefined, base);
+      // Where the two names are two files, the disk has no src/Impl.js.
+      expect(paths()).toEqual(["src/Dir/a.js", apart ? "src/impl.js" : "src/Impl.js"]);
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    },
+  );
+
+  // `git mv` leaves the directory under its old name on disk, where the two are one.
+  test.each([
+    ["", false],
+    [" and commits", true],
+  ])(
+    "a file that a turn moves with git mv to its directory's name in another letter case%s is there in the commit, and in that of the next turn (CORE-1601)",
+    async (_, commits) => {
+      const { repo, git, base, path, paths } = ignoringCase();
+      mkdirSync(join(path, "src/dir"), { recursive: true });
+      repo.git("-C", path, "mv", "src/Dir/a.js", "src/dir/a.js");
+      if (commits) repo.git("-C", path, "commit", "--quiet", "--message", "the turn's own");
+      await git.commitAll(path, "turn", undefined, base);
+      expect(paths()).toEqual(["src/dir/a.js", "src/impl.js"]);
+      // With no round between, the disk still has the old name, which the next turn finds there.
+      const known = await git.unlisted(path);
+      await git.commitAll(path, "turn", undefined, git.head(path), undefined, undefined, undefined, known);
+      expect(paths()).toEqual(["src/dir/a.js", "src/impl.js"]);
+    },
+  );
+
+  test("a directory renamed on disk is whole in the commit, with a file in it that git tracks and ignores (CORE-1601)", async () => {
+    const { repo, git, path, apart, paths } = ignoringCase();
+    writeFileSync(join(path, ".gitignore"), "gen.json\n");
+    writeFileSync(join(path, "src/Dir/gen.json"), "{}\n");
+    repo.git("-C", path, "add", "--force", ".gitignore", "src/Dir/gen.json");
+    repo.git("-C", path, "commit", "--quiet", "--message", "ignored");
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn");
+    // Where the two are two, git sees the file gone, and ignores the new one.
+    const ignored = apart ? [] : ["src/dir/gen.json"];
+    expect(paths()).toEqual([".gitignore", "src/dir/a.js", ...ignored, "src/impl.js"]);
+  });
+
+  test("a directory with a submodule in it keeps its name in the commit where the two are one (CORE-1601)", async ({
+    skip,
+  }) => {
+    const { repo, git, path, apart, paths } = ignoringCase();
+    skip(apart, "the file system tells letter case apart");
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    const add = ["-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "src/Dir/lib"];
+    repo.git("-C", path, ...add);
+    repo.git("-C", path, "commit", "--quiet", "--message", "a submodule");
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([".gitmodules", "src/Dir/a.js", "src/Dir/lib", "src/impl.js"]);
+  });
+
+  test("a file renamed on disk before the turn, as a setup command can, keeps its name in the commit where the two are one (CORE-1601)", async () => {
+    const { git, base, path, apart, paths } = ignoringCase();
+    renameSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    const known = await git.unlisted(path);
+    expect([...known]).toEqual(["src/Impl.js"]);
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn", undefined, base, undefined, undefined, undefined, known);
+    expect(paths()).toEqual([apart ? "src/Impl.js" : "src/dir/a.js", apart ? "src/dir/a.js" : "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("a new file that a pattern of .gitignore matches in another letter case alone is in the commit with core.ignoreCase=false (CORE-1601)", async () => {
+    const { repo, git, path, paths } = ignoringCase();
+    repo.git("config", "core.ignoreCase", "false");
+    writeFileSync(join(path, ".gitignore"), "Logs/\n");
+    mkdirSync(join(path, "src/logs"));
+    writeFileSync(join(path, "src/logs/index.js"), "new\n");
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([".gitignore", "src/Dir/a.js", "src/impl.js", "src/logs/index.js"]);
+  });
+
+  // git opens a `.gitignore` to list the files it does not track, and waits for a writer that never comes (CORE-1546).
+  test.each([
+    ["", false],
+    [", with a clean filter", true],
+  ])(
+    "a FIFO in place of a .gitignore ends the commit and the look before a turn at their limit%s",
+    async (_, filter) => {
+      const { repo, git, base, path } = ignoringCase();
+      if (filter) repo.git("config", "filter.x.clean", "cat");
+      const fifo = join(path, "src/.gitignore");
+      const written = join(repo.stateHome, "written");
+      execFileSync("mkfifo", [fifo]);
+      // Written in the end, so that a git with no limit fails the test and does not hold it for ever.
+      const writes = 'sleep 15; : > "$1"; while :; do : > "$0"; done';
+      const writer = spawn("sh", ["-c", writes, fifo, written], { stdio: "ignore" });
+      onTestFinished(() => void writer.kill("SIGKILL"));
+      await expect(git.commitAll(path, "turn", undefined, base, 1000)).rejects.toThrow("killed at its limit of 1s");
+      expect(git.head(path)).toBe(base);
+      expect(existsSync(written)).toBe(false);
+      await expect(git.unlisted(path, 1000)).rejects.toThrow("killed at its limit of 1s");
+      expect(existsSync(written)).toBe(false);
+    },
+  );
+});
+
+describe("a file the base holds under a decomposed name (CORE-1601)", () => {
+  const [DECOMPOSED, COMPOSED] = ["src/cafe\u0301.js", "src/caf\u00e9.js"];
+
+  /** A repository whose base holds it, put there by the index alone: git on macOS composes a name it is given. */
+  function decomposed({ files = {}, within }: { files?: Record<string, string>; within?: string } = {}) {
+    const repo = createFixtureRepo({ "a.js": "a\n", ...files });
+    onTestFinished(repo.cleanup);
+    const call = { cwd: repo.dir, env: repo.env, encoding: "utf8" } as const;
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { ...call, input: "base\n" }).trim();
+    const records = ["update-index", "--add", "-z", "--index-info"];
+    execFileSync("git", records, { ...call, input: `100644 ${blob}\t${DECOMPOSED}\0` });
+    repo.git("commit", "--quiet", "--message", "decomposed");
+    const git = createGit(repo.env, { fetches: true });
+    const path = join(within ?? repo.stateHome, "worktrees", RUN);
+    const add = () => git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+    const paths = () =>
+      repo.git("-C", path, "ls-tree", "-r", "-z", "--name-only", "HEAD", "src").split("\0").filter(Boolean);
+    const renames = async () => {
+      renameSync(join(path, DECOMPOSED), join(path, "src/x.js"));
+      renameSync(join(path, "src/x.js"), join(path, COMPOSED));
+      await git.commitAll(path, "turn");
+    };
+    return { repo, git, path, add, paths, renames };
+  }
+
+  test("is taken by run, and stays under that name when a turn edits it and adds a file under a composed one", async () => {
+    const { git, path, add, paths } = decomposed();
+    add();
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    writeFileSync(join(path, DECOMPOSED), "edited\n");
+    writeFileSync(join(path, "src/th\u00e9.js"), "new\n");
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([DECOMPOSED, "src/th\u00e9.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("stays where a clean filter that no round runs covers it", async () => {
+    const { repo, git, path, add, paths } = decomposed({ files: { ".gitattributes": "*.js filter=x\n" } });
+    repo.git("config", "filter.x.clean", "cat");
+    add();
+    writeFileSync(join(path, "a.js"), "b\n");
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([DECOMPOSED]);
+    expect(readFileSync(join(path, DECOMPOSED), "utf8")).toBe("base\n");
+  });
+
+  test("takes the composed name when a turn renames it so", async () => {
+    const { add, paths, renames } = decomposed();
+    add();
+    await renames();
+    expect(paths()).toEqual([COMPOSED]);
+  });
+
+  // Such a volume tells letter case apart, and still takes the two Unicode forms of a name for one.
+  test.runIf(process.platform === "darwin")(
+    "takes the composed name on a case-sensitive volume too, and no second one",
+    async ({ skip }) => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-volume-")));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const [image, within] = [join(dir, "letters.dmg"), join(dir, "letters")];
+      mkdirSync(within);
+      const hdiutil = (...args: string[]): boolean => spawnSync("hdiutil", args).status === 0;
+      const create = ["create", "-quiet", "-size", "20m", "-fs", "Case-sensitive APFS", "-volname", "letters", image];
+      skip(!hdiutil(...create), "hdiutil makes no case-sensitive volume here");
+      // Before the directory is removed: what is registered last runs first.
+      onTestFinished(() => void hdiutil("detach", "-quiet", "-force", within));
+      skip(!hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", within, image), "hdiutil mounts no volume here");
+      const { path, add, paths, renames } = decomposed({ within });
+      add();
+      expect([existsSync(join(path, "SRC")), existsSync(join(path, COMPOSED))]).toEqual([false, true]);
+      await renames();
+      expect(paths()).toEqual([COMPOSED]);
+    },
+  );
 });
 
 describe("commitAll", () => {
