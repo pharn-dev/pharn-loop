@@ -419,6 +419,51 @@ const FORMS: Form[] = [
     command: "git clone --quiet . gen/copy",
     names: 'git hook ".git/template/hooks/post-checkout"',
   },
+  ...Object.entries({
+    "as it is written": '"$(git rev-parse --git-common-dir)/mine"',
+    "in quotes of its own": `"$(git rev-parse --git-common-dir)"/'mine'`,
+    "with a backslash": "$(git rev-parse --git-common-dir)/m\\ine",
+  }).map(([how, path]) => ({
+    name: `a file of the repository that a recorded alias names after a command, ${how}`,
+    before: () => {
+      harmless(join(git, "mine"));
+      set("alias.x", `!${path}`);
+    },
+    turn: () => plant(join(git, "mine")),
+    command: "git x",
+    names: 'git file ".git/mine"',
+  })),
+  // A name that holds what ends a word elsewhere.
+  ...Object.entries({
+    "with a space, in quotes": ["my tool.sh", '"$(git rev-parse --git-common-dir)/my tool.sh"'],
+    "with a space, after a backslash": ["my tool.sh", "$(git rev-parse --git-common-dir)/my\\ tool.sh"],
+    "with a space, for a shell that it starts": [
+      "my tool.sh",
+      `sh -c '"$(git rev-parse --git-common-dir)/my tool.sh" --quiet'`,
+    ],
+    "with a space, after a variable": ["my tool.sh", 'd="$(git rev-parse --git-common-dir)" && "$d/my tool.sh"'],
+    "with brackets": ["x(1).sh", '"$(git rev-parse --git-common-dir)/x(1).sh"'],
+    "with an equals sign": ["a=b.sh", '"$(git rev-parse --git-common-dir)/a=b.sh"'],
+  }).map(([how, [file = "", command = ""]]) => ({
+    name: `a file of the repository that a recorded alias names after a command, ${how}`,
+    before: () => {
+      harmless(join(git, file));
+      set("alias.x", `!${command}`);
+    },
+    turn: () => plant(join(git, file)),
+    command: "git x",
+    names: `git file ".git/${file}"`,
+  })),
+  {
+    name: "the file that GIT_CONFIG names, which git config alone reads",
+    before: () => {
+      env.GIT_CONFIG = join(git, "tools.cfg");
+      writeFileSync(env.GIT_CONFIG, "[tool]\n\tlint = true\n");
+    },
+    turn: () => writeFileSync(join(git, "tools.cfg"), `[tool]\n\tlint = ${program}\n`),
+    command: 'sh -c "$(git config tool.lint)"',
+    names: 'git file ".git/tools.cfg"',
+  },
 ];
 
 /** Runs `body` in a repository put back after it. */
@@ -1132,6 +1177,24 @@ describe("the gits of a reading", () => {
   );
 
   test(
+    "past the limit are not started, also when the reading goes on without the one it ended (CORE-1625)",
+    inRepository(async () => {
+      const said: string[] = [];
+      const note = (error: Error): void => void said.push(error.message);
+      const reading = readAsJudge(tree, env, { what: "the reading", limitMs: 300 }, async (read) => {
+        await read(["-c", "alias.wait=!sleep 60", "wait"]).catch(note);
+        await read(["config", "--file", join(top, "started"), "a.b", "c"]).catch(note);
+      });
+      await expect(reading).rejects.toThrow("the reading was ended at its limit of 0.3s");
+      expect(said).toEqual([
+        expect.stringContaining("was killed at its limit"),
+        "the reading was ended at its limit of 0.3s",
+      ]);
+      expect(existsSync(join(top, "started"))).toBe(false);
+    }),
+  );
+
+  test(
     "that fail have the reading fail, so that nothing passes for what it could not say",
     inRepository(async () => {
       harmless(join(tree, "gen/_/pre-commit"));
@@ -1456,6 +1519,18 @@ describe("what stops no run", () => {
   );
 
   test(
+    "a pattern of an alias that a file of the git directory has the name of, as a person switches the branch of their checkout",
+    inRepository(async () => {
+      const filters = ["grep -v '/HEAD'", 'grep -v "/HEAD"', "grep -v /HEAD", `sh -c 'grep -v "/HEAD"'`];
+      const aliases = filters.map((filter, at) => `\tx${at} = "!git branch -r | ${filter.replaceAll('"', '\\"')}"\n`);
+      globally(`[alias]\n${aliases.join("")}`);
+      const recorded = await record();
+      repo.git("symbolic-ref", "HEAD", "refs/heads/other");
+      expect(await since(recorded)).toEqual([]);
+    }),
+  );
+
+  test(
     "an empty core.hooksPath, with which git runs no hook, is read",
     inRepository(async () => {
       globally("[core]\n\thooksPath =\n");
@@ -1478,6 +1553,41 @@ describe("what stops no run", () => {
     }),
   );
 });
+
+test(
+  "a file that GIT_CONFIG names counts in the git directory, and not once the variable is gone or where it is the commit's (CORE-1625)",
+  inRepository(async () => {
+    env.GIT_CONFIG = join(git, "tools.cfg");
+    writeFileSync(env.GIT_CONFIG, "[tool]\n\tlint = true\n");
+    const recorded = await record();
+    expect(recorded['git file ".git/tools.cfg"']).toBeDefined();
+    writeFileSync(env.GIT_CONFIG, "[tool]\n\tlint = false\n");
+    expect(await since(recorded)).toEqual(['git file ".git/tools.cfg"']);
+    delete env.GIT_CONFIG;
+    expect(await since(recorded)).toEqual([]);
+    env.GIT_CONFIG = "cfg/a.cfg";
+    const inTree = await record();
+    writeFileSync(join(tree, "cfg/a.cfg"), "[tool]\n\tlint = false\n");
+    expect(await since(inTree)).toEqual([]);
+  }),
+);
+
+test(
+  "values of a million characters are read in seconds, and what a stop shows of them is cut (CORE-1625)",
+  inRepository(async () => {
+    const recorded = await record();
+    const long = ["a:", "\\n"].map((part) => part.repeat(500_000));
+    writeFileSync(
+      join(git, "config"),
+      `${readFileSync(join(git, "config"), "utf8")}[long]\n${long.map((value, at) => `\tx${at} = "${value}"\n`).join("")}`,
+    );
+    const started = performance.now();
+    const says = (await changes(recorded)).map((change) => change.says);
+    expect(performance.now() - started).toBeLessThan(20_000);
+    expect(says).toHaveLength(long.length);
+    for (const line of says) expect(line.length).toBeLessThan(1_000);
+  }),
+);
 
 describe("what every worktree shares (CORE-1608)", () => {
   /** What one run keeps for the next, read in the repository's git directory. */

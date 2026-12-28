@@ -42,9 +42,11 @@ and reads `status`.
   and `status` puts the one the run's state names in its place, gives a run's commands a `PATH` on which the
   repository's `node_modules/.bin` comes last, and the agent one that leads nowhere into the run's worktree,
   reads git facts, makes a run's git writes (worktree, commits, squash, clean), runs each git of a turn's
-  commit that may start a filter or reads or moves a ref through `process.ts`, in a process group of its own, and holds the oldest
+  commit that may start a filter or reads or moves a ref through `process.ts`, in a process group of its own, starts each other one that may start a recorded filter, or that
+  reads a `.gitignore` or a `.gitattributes` of the run's work tree, under a limit and beside a shell that ends it with the driver, and holds the oldest
   git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree
   and asks whether the file system there tells letter case apart, `letter-case.ts` says how two paths compare where it does not,
+  `disk-names.ts` decides from the names which files a turn renamed on disk in letter case alone,
   `work-tree-files.ts` empties it before a gate round, once `git.ts` has checked that it is the
   run's own, finds a file system mounted in it, and marks beside it when the driver last left it
   with no step running, for a resume to tell a person's files; `git.ts` then checks the commit out,

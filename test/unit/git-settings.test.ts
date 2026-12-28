@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { expect, test } from "vitest";
-import { isHarmless, spelledOut } from "../../src/gate/git-settings.js";
+import { isHarmless, spelledOut, withoutCredentials } from "../../src/gate/git-settings.js";
 
 // Which settings a turn may change with no stop (CORE-1577), against git's own list: every other one counts, and so does
 // one that a later git adds.
@@ -23,6 +23,8 @@ test("no setting of git's own list is harmless but these", () => {
 test.each([
   ["user.name", "A", true],
   ["user.name", "A\ncore.sshcommand=x", false],
+  ["user.name", "A\n\n \r\n\t core.sshcommand=x", false],
+  ["user.name", "A\n\ncore.sshcommand", true],
   ["user.signingkey", "A", false],
   ["branch.a.b.description", "two\nlines = b.c", true],
   ["branch.x.vscode-merge-base", "origin/main", true],
@@ -51,6 +53,40 @@ test.each([
 ] as const)("a change of %s to %j stops no run: %s", (key, value, harmless) => {
   expect(isHarmless(key, value)).toBe(harmless);
 });
+
+test.each([
+  ["https://h/x", "https://h/x"],
+  ["https://u@h/x", "https://h/x"],
+  ["https://u:p@h/x", "https://h/x"],
+  ["https://u:p@ss@h/x", "https://h/x"],
+  ["https://u://p@h/x", "https://h/x"],
+  ["//u:p@h/x", "//h/x"],
+  ["https://h/x?token=t", "https://h/x?…"],
+  ["https://u:p@h/x?a=b&c=d 'https://v:q@i/y?e'", "https://h/x?… 'https://i/y?…'"],
+  ["a https://u:p@h/x\nb https://i/y?t end", "a https://h/x\nb https://i/y?… end"],
+  ["https://h/x https://i://j?t", "https://h/x https://i://j?…"],
+  // A quote inside a query is part of it; one that closes the word stays.
+  ["https://h/x?token=ab'cd", "https://h/x?…"],
+  ['https://h/x?token=ab"cd end', "https://h/x?… end"],
+  ["git 'https://h/x?a=1' x", "git 'https://h/x?…' x"],
+  ["a@b //c", "a@b //c"],
+  ["x?y", "x?y"],
+])("%j is shown as %j, with no user, password and query of a URL", (value, shown) => {
+  expect(withoutCredentials(value)).toBe(shown);
+});
+
+// A turn can write a value of any length: 80,000 slashes, or line breaks, took seconds, and twice as many four times as long
+// (CORE-1625).
+test.each(["/", "//", "://", "://a", "a:", "@", "?", "\n", "\n ", "\na.", "a"])(
+  "a value of a million characters, all %j, is read at once",
+  (part) => {
+    const value = part.repeat(1_000_000 / part.length);
+    const started = performance.now();
+    withoutCredentials(value);
+    isHarmless("user.name", value);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  },
+);
 
 // The patterns for the git that lists what some tool passes over for a line of info/exclude (CORE-1621), each beside its
 // line. A string holds one character for each byte.
