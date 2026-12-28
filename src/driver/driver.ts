@@ -19,6 +19,7 @@ import {
   type FileStats,
   type GateResult,
   iterationsRef,
+  type LeftRef,
   type LeftRunning,
   type ObjectCopy,
   type Ports,
@@ -236,6 +237,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     replacedBeforeTurns: null,
     refsBeforeTurns: null,
     refChanges: [],
+    refsMoved: [],
     gitSettings: null,
     submoduleSettings: null,
     gitSettingChanges: [],
@@ -327,13 +329,17 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     const left = await leftBy(state, inFlight, ports, true);
     // Not `stepMark`: no step runs any more, and the next `run` looks by the one that driver gave for what the turn left.
     const { driverPid, driverStart } = self;
+    const steps = [...state.steps, record];
+    // The summary names what moved here too. What hides the change is not kept: nothing was compared after the turn.
+    const { moved } = await readRefsLeft(ports, { ...state, steps });
     state = {
       ...state,
       driverPid,
       driverStart,
       inFlight: null,
       phase: "stopped",
-      steps: [...state.steps, record],
+      steps,
+      refsMoved: [...moved],
       stop: withLeft(stopReason("interrupted-agent-turn", stepName(inFlight)), left),
     };
     ports.store.write(state);
@@ -1109,7 +1115,15 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     if (!othersFiles) ports.markIdle({ root: state.root });
   }
   // Compared there once more, whatever the steps said: one that did not start by its exit code was compared with nothing.
-  if (state.gitSettings !== null) await ports.settingsLeft.close(state.id, mayStillRun);
+  if (state.gitSettings !== null) {
+    const { hiding, moved } = await readRefsLeft(ports, state);
+    // Also when none did, where a run that went on after a question had noted one.
+    if (moved.length + state.refsMoved.length > 0) {
+      state = { ...state, refsMoved: [...moved] };
+      ports.store.write(state);
+    }
+    await ports.settingsLeft.close(state.id, mayStillRun, hiding);
+  }
   const done = state.stop?.stop === "green" ? squashTo(seen, state, ports) : state;
   if (!othersFiles) ports.markIdle({ root: state.root });
   return done;
@@ -1656,6 +1670,24 @@ async function readHidingRefs(
   } catch (error) {
     ports.output(`pharn-loop: cannot read the refs after ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";
+  }
+}
+
+/**
+ * What the refs are once the run has ended, against its record: those that hide part of its change, which the next `run`
+ * asks about, and what the summary says of each that moved. When git cannot say, the summary says that, and the next `run`
+ * asks too: a gate command can break packed-refs beside the ref it moved, and a turn can make so many tags that the reading
+ * reaches its limit.
+ */
+async function readRefsLeft(
+  ports: Pick<Ports, "refsLeft">,
+  { root, base, refsBeforeTurns: before, steps }: RunState,
+): Promise<{ hiding: readonly LeftRef[] | "unreadable"; moved: readonly string[] }> {
+  if (before === null) return { hiding: [], moved: [] };
+  try {
+    return await ports.refsLeft({ root, before, base, commit: steps.at(-1)?.commit ?? base });
+  } catch (error) {
+    return { hiding: "unreadable", moved: [`(the refs cannot be read: ${oneLine(error)})`] };
   }
 }
 

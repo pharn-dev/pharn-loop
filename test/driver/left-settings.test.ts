@@ -11,6 +11,7 @@ import { isAlive, processStart } from "../../src/command-ports.js";
 import { type RunOptions, resumeRun, startRun } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
+import { KEPT_VERSION } from "../../src/left-settings.js";
 import { acquireLock, lockPath } from "../../src/lock.js";
 import {
   BIN,
@@ -169,6 +170,148 @@ describe("a turn that left a git setting", () => {
   });
 });
 
+describe("a turn that left a ref holding part of its change (CORE-1611)", () => {
+  const MAIN = "refs/remotes/origin/main";
+  const COMMITS = "git add --all && git -c user.name=a -c user.email=a@example.invalid commit --quiet --message turn";
+  const MOVES = `${WRITES_FEATURE} && ${COMMITS} && git update-ref ${MAIN} HEAD`;
+  const LEFT = "\nleft by run ";
+
+  /** A repository that fetched origin/main, and a run whose turn then moved it to its own commit. */
+  async function moved(agent = MOVES): Promise<{ repo: FixtureRepo; id: string; says: string }> {
+    const repo = newRepo();
+    repo.git("clone", "--quiet", "--bare", repo.dir, join(repo.stateHome, "remote"));
+    repo.git("remote", "add", "origin", join(repo.stateHome, "remote"));
+    repo.git("fetch", "--quiet", "origin");
+    // As a fetch of git 2.48 or later makes it.
+    repo.git("remote", "set-head", "origin", "main");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await run(repo, agent);
+    expect(stopOf(repo, ran)).toMatchObject({ cause: "gate-command-changed" });
+    const at = repo.git("rev-parse", MAIN).trim();
+    expect(at).not.toBe(base);
+    const holds = `git ref "${MAIN}": was ${base}; is ${at}, which holds the commit ${at} of the run's branch`;
+    return { repo, id: printedRunId(ran.stdout), says: holds };
+  }
+
+  test("keeps the next run from starting, also once its run is cleaned, until a fetch puts the ref back", async () => {
+    const { repo, id, says } = await moved();
+    const refused = await run(repo);
+    expectRefused(
+      repo,
+      refused,
+      1,
+      "pharn-loop: refs that hold part of an earlier run's change, and so hide it from a gate command that checks only what " +
+        `changed since one, still lead where it left them:${LEFT}${id}:\n  ${says}\ngit update-ref --no-deref <ref> <what it was> puts one ` +
+        "back, and git update-ref --no-deref -d <ref> removes one that was not there. One whose name does not start with refs/ is " +
+        "a file of that name in the git directory, or a ref in another letter case: remove that instead\nundo or end what is not " +
+        "yours and try again",
+    );
+    expect(refused.stderr).not.toContain("hooks or git settings are not as");
+    const cleaned = await runCli(["clean", id], repo);
+    expect(cleaned.stdout).toContain("and each ref the run left holding part of its change\n");
+    expect((await run(repo)).stderr).toContain(says);
+    repo.git("fetch", "--quiet", "origin");
+    expectGreen(await run(repo));
+    expect(kept(repo)).toEqual([]);
+  });
+
+  test("is the person's once they accept it", async () => {
+    const { repo, says } = await moved();
+    // origin/HEAD leads there through it: what is not named is not accepted.
+    const head = says.replace(MAIN, "refs/remotes/origin/HEAD");
+    const stdout = `yours now: ${head}\nyours now: ${says}\n`;
+    expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout, stderr: "" });
+    expect(kept(repo)).toEqual([]);
+    await expectStarts(repo);
+  });
+
+  test("a remote's HEAD on the same commit is asked about once the branch is put back, and named when a person accepts both", async () => {
+    const { repo, says } = await moved(`${MOVES} && git update-ref --no-deref refs/remotes/origin/HEAD HEAD`);
+    const head = 'git ref "refs/remotes/origin/HEAD": was ';
+    const refused = await run(repo);
+    expect(refused.stderr).toContain(says);
+    expect(refused.stderr).not.toContain(head);
+    repo.git("fetch", "--quiet", "origin");
+    expectRefused(repo, await run(repo), 1, head);
+    repo.git("update-ref", MAIN, "refs/remotes/origin/HEAD");
+    const { stdout } = await accept(repo);
+    expect(stdout).toContain(`yours now: ${says}\n`);
+    expect(stdout).toContain(`yours now: ${head}`);
+    await expectStarts(repo);
+  });
+
+  // Put "back" to where the name led, it would stand before origin/main from then on, and a fetch would not move it.
+  test("a new tag, and a file of the git directory, that git takes for origin/main are said to be new", async () => {
+    const inGit = '"$(git rev-parse --path-format=absolute --git-common-dir)"';
+    const repo = newRepo();
+    const base = repo.git("rev-parse", "HEAD").trim();
+    repo.git("update-ref", MAIN, base);
+    const plants = `git tag origin/main HEAD && mkdir ${inGit}/origin && git -c user.name=a -c user.email=a@example.invalid commit-tree HEAD^{tree} -p HEAD~1 -m other > ${inGit}/origin/main`;
+    const ran = await run(repo, `${WRITES_FEATURE} && ${COMMITS} && ${plants}`);
+    expect(stopOf(repo, ran)).toMatchObject({ cause: "gate-command-changed" });
+    const isNew = (ref: string): string => `git ref "${ref}": was not there, and git found ${base} for its name; is `;
+    expectRefused(repo, await run(repo), 1, isNew("origin/main"), isNew("refs/tags/origin/main"));
+    rmSync(join(repo.dir, ".git/origin"), { recursive: true });
+    repo.git("update-ref", "--no-deref", "-d", "refs/tags/origin/main");
+    expectGreen(await run(repo));
+  });
+
+  test("a run whose refs git could not read once it ended has the next one ask, until a person takes them", async () => {
+    const repo = newRepo();
+    repo.git("update-ref", MAIN, "HEAD");
+    repo.git("pack-refs", "--all");
+    const packed = join(repo.dir, ".git/packed-refs");
+    const breaks = `[ ! -e feature.txt ] || { git update-ref ${MAIN} HEAD; echo garbage >> '${packed}'; }`;
+    const ran = await run(repo, WRITES_FEATURE, "--gate", breaks);
+    expect(stopOf(repo, ran)).toMatchObject({ stop: "terminal", cause: "git-error" });
+    writeFileSync(packed, readFileSync(packed, "utf8").replace("garbage\n", ""));
+    const says = `git could not read the refs when run ${printedRunId(ran.stdout)} ended`;
+    expectRefused(repo, await run(repo), 1, `\n  ${says}\n`);
+    const stdout = `yours now: every ref as it leads now: ${says}\n`;
+    expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout, stderr: "" });
+    await expectStarts(repo);
+  });
+
+  // The driver commits no turn that changed a setting, and compares no ref after it: the turn's own commit counts at the end.
+  test("is named beside a setting that the turn changed too, and after that is undone", async () => {
+    const { repo, says } = await moved(`${MOVES} && git config alias.x status`);
+    expectRefused(repo, await run(repo), 1, REFUSED, ALIAS, says);
+    repo.git("config", "--unset", "alias.x");
+    const again = await run(repo);
+    expect(again.stderr).toContain(says);
+    expect(again.stderr).not.toContain(ALIAS);
+  });
+
+  test("a branch that a turn which asked a question moved elsewhere is noted, and no more once a person put it back and answered", async () => {
+    const repo = newRepo();
+    const base = repo.git("rev-parse", "main").trim();
+    const ask = { steps: [{ print: JSON.stringify({ questions: ["Which one?"] }) }] };
+    const scenario = writeScenario({ turns: [ask, { steps: [{ write: "feature.txt", content: "built\n" }] }] });
+    onTestFinished(scenario.cleanup);
+    const other = 'git -c user.name=a -c user.email=a@example.invalid commit-tree "HEAD^{tree}" -p HEAD -m other';
+    const once = `f='${repo.stateHome}/asked'; [ -e "$f" ] || { touch "$f"; git update-ref refs/heads/main "$(${other})"; }`;
+    const fake = fakeAgents(repo.env, scenario.path, { rawMessage: true, after: once });
+    onTestFinished(fake.cleanup);
+    const argv = ["run", TASK, "--agent", "claude-code", "--gate", WRITES_COVERAGE];
+    const id = printedRunId((await runCli(argv, repo, fake.env)).stdout);
+    expect(readRunState(repo, id)).toMatchObject({
+      stop: { cause: "task-unclear" },
+      refsMoved: [expect.stringContaining('"refs/heads/main" (was ')],
+    });
+    expect(kept(repo)).toEqual([]);
+    repo.git("update-ref", "refs/heads/main", base);
+    const answered = await runCli(["answer", id, "This one"], repo, fake.env);
+    expectGreen(answered);
+    expect(answered.stdout).not.toContain("moved refs:");
+  });
+
+  test("says nothing of one that git finds elsewhere by the time a person starts the next run", async () => {
+    const { repo } = await moved();
+    repo.git("update-ref", "-d", MAIN);
+    expectGreen(await run(repo));
+  });
+});
+
 describe("no step more for a person", () => {
   test("after runs that ended by themselves, with hooks of their own and of the setup command and a setting changed between two runs", async () => {
     const repo = newRepo();
@@ -199,6 +342,17 @@ describe("a run that ended before it compared", () => {
     expect(kept(repo)).toEqual([id]);
     expectGreen(await run(repo));
     expect(kept(repo)).toEqual([]);
+  });
+
+  test("has its resume, which ends it, name the branch that moved until then", async () => {
+    const repo = newRepo();
+    const to = repo.git("commit-tree", "HEAD^{tree}", "-m", "other").trim();
+    const { id } = await killed(repo, () => repo.git("update-ref", "refs/heads/main", to));
+    const { stdout } = await runCli(["resume", id], repo);
+    expect(stdout).toContain("(interrupted-agent-turn)");
+    expect(stdout).toContain(
+      '\nmoved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: "refs/heads/main" (was ',
+    );
   });
 
   test("has every change since counted, and resume says nothing of it", async () => {
@@ -458,7 +612,7 @@ test("a file that cannot be read stops run, which names it, and accept shows all
   const dir = join(repo.home, ".local/state/pharn-loop/seals");
   const [seals = ""] = readdirSync(dir);
   const file = join(dir, seals, `${id}.git-settings.json`);
-  writeFileSync(file, readFileSync(file, "utf8").replace('"version":1', '"version":0'));
+  writeFileSync(file, readFileSync(file, "utf8").replace(`"version":${KEPT_VERSION}`, '"version":1'));
   const why = `${file} is not one this pharn-loop writes`;
   const found = `cannot read what run ${id} found of the repository's hooks and git settings: ${why}. pharn-loop git-settings accept shows all that is there now`;
   expectRefused(repo, await run(repo), 1, found);

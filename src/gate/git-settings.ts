@@ -5,6 +5,7 @@ import type { GitSetting } from "../driver/state.js";
 import { type InTime, pathBytes, placeOnWay, type ReadGit, readAsJudge, withSettings } from "../git.js";
 import { followed, placesOf } from "../repository.js";
 import { shown } from "../text.js";
+import { listsReplaceRefs } from "./git-read.js";
 
 // What the git that the setup and gate commands start reads of the repository and no commit holds: its hooks and its
 // configuration, with the files they name (CORE-1577). They are part of what judges a run, as a test runner's settings are,
@@ -12,6 +13,9 @@ import { shown } from "../text.js";
 // entry's setup and gate commands have run, and holds them against that record after each agent turn, each later setup
 // command and each gate command: a difference stops it `gate-command-changed`, by name, before any command runs with it.
 // Nothing is turned off, and nothing in the repository is written. The gits that read here are the judge's (readAsJudge).
+//
+// The repository's replace refs count beside them (CORE-1611): with one, git reads another object for the one that a commit
+// holds, or that a ref a gate command compares with names, and no ref moves. The driver's own gits read none.
 //
 // Every setting counts but those of HARMLESS: a list of the settings that name a program is never whole, and one that
 // names none can also change what a gate command's git says, as `core.whitespace` does for `git diff --check`.
@@ -206,13 +210,20 @@ const NO_WORKTREE = "/dev/null/worktree";
 /** What the name of a linked worktree starts with in the record. That one comes or goes stops no run by itself. */
 const WORKTREE = "git worktree ";
 
+/** The linked worktrees that `settings`, what gitSettings gave, names: a person's or another run's, not the one it was read in. */
+export const worktreesIn = (settings: Readonly<Record<string, GitSetting>>): string[] =>
+  Object.keys(settings)
+    .filter((name) => name.startsWith(WORKTREE))
+    .map((name): string => JSON.parse(name.slice(WORKTREE.length)));
+
 /** How long a reading may take: a file that git opens and nobody writes, as a pipe, would hold it forever. */
 const READING_LIMIT_MS = 2 * 60_000;
 
 /**
  * What a git started in the work tree at `cwd` with `env` reads of the repository and no commit holds, each by a name for
- * people: each hook, each setting but the harmless ones, and each file where a turn can write that a setting or a variable
- * names. That is in the repository's git directory and in each of its work trees. Rejects when git cannot say.
+ * people: each hook, each setting but the harmless ones, each file where a turn can write that a setting or a variable
+ * names, and each replace ref. That is in the repository's git directory and in each of its work trees. Rejects when git
+ * cannot say.
  *
  * What a shared reading gave is kept from one pharn-loop to the next: a change of a name, or of what a hash is of, needs a
  * new KEPT_VERSION (src/left-settings.ts).
@@ -253,8 +264,7 @@ async function readSettings(
   // Each worktree of the repository: `run` can be started from a linked one, which is a person's as the main one is. A turn
   // can move git's record of one away, or the worktree itself, and what a setting names there would no longer be looked at.
   const registered = placesOf({ root: cwd, commonDir: text(common) });
-  const recorded = Object.keys(before).filter((name) => name.startsWith(WORKTREE));
-  const worktrees = recorded.map((name): string => JSON.parse(name.slice(WORKTREE.length)));
+  const worktrees = worktreesIn(before);
   const places = {
     ...registered,
     worktrees: [...registered.worktrees, ...worktrees.map((path) => ({ path, bare: false }))],
@@ -494,6 +504,12 @@ async function readSettings(
       if (path !== cwd) add("worktree", latin(path), { what: "", shows: "", passes: "added or removed" });
     }
     await readGitDirectory(common);
+    // Not those of a submodule: each round makes its git directory again.
+    for (const line of (await git(listsReplaceRefs(env))).toString("latin1").split("\n").filter(Boolean)) {
+      const at = line.lastIndexOf(" ");
+      const to = line.slice(at + 1);
+      add("ref", line.slice(0, at), { what: to, shows: `on ${to}` });
+    }
     await readFile(`${own}/config.worktree`, null);
     // A person's own configuration counts by what it names where a turn can write, unless it is there itself.
     for (const setting of await settingsOf(git, here)) {

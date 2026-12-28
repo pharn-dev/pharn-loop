@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
 import type { ReplacedObject, Shown } from "../../src/driver/ports.js";
-import { otherGitDir, readAsShown, replacedObjects, writtenSince } from "../../src/gate/shown.js";
+import { falseInBase, ledAway, otherGitDir, readAsShown, replacedObjects, writtenSince } from "../../src/gate/shown.js";
 import { createGit } from "../../src/git.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -498,6 +498,105 @@ const FORGE_COMMIT_TREE = fileURLToPath(new URL("../support/forge-commit-tree.mj
 const FORGE_COMMIT_PARENT = fileURLToPath(new URL("../support/forge-commit-parent.mjs", import.meta.url));
 const FORGE_MIDX = fileURLToPath(new URL("../support/forge-midx.mjs", import.meta.url));
 const MIDX = "a multi-pack-index that gives a file the run did not change the place of another";
+
+describe("a base that `run` would start from (CORE-1611)", () => {
+  /** What is found of the base of `repo`, whose commit and trees are copied as `run` copies them. */
+  async function found(repo: FixtureRepo, limitMs?: number) {
+    const gitDir = join(repo.dir, ".git");
+    const base = sh(repo, repo.dir, "GIT_NO_REPLACE_OBJECTS=1 git rev-parse HEAD").trim();
+    const copy = await copyRepositoryObjects(repo.env, gitDir, [base], [], undefined, false);
+    try {
+      expect(copy).toMatchObject({ mismatched: [], missing: [] });
+      return await falseInBase(repo.env, gitDir, { base, objects: copy.objects }, limitMs);
+    } finally {
+      copy.remove();
+    }
+  }
+  const NONE = { mismatched: [], files: [] };
+  const keepOf = (repo: FixtureRepo): string => repo.git("rev-parse", "HEAD:src/keep.js").trim();
+  /** Stores other content under the id of src/keep.js in the object directory `objects`. */
+  const forges = (repo: FixtureRepo, objects: string): void =>
+    void execFileSync("node", [FORGE_OBJECT, objects, keepOf(repo)], { input: `// ${OTHER}\n` });
+
+  test("is found to hold another content under an id in a copy beside the true one: loose, in an alternate, by a multi-pack-index", async () => {
+    const loose = fixture(KEEP);
+    loose.git("repack", "--quiet", "-a", "-d");
+    forges(loose, join(loose.dir, ".git", "objects"));
+    expect(await found(loose)).toEqual({ ...NONE, mismatched: [keepOf(loose)] });
+
+    const borrows = fixture(KEEP);
+    const alternate = join(borrows.dir, ".git", "alt");
+    forges(borrows, alternate);
+    mkdirSync(join(borrows.dir, ".git", "objects", "info"), { recursive: true });
+    writeFileSync(join(borrows.dir, ".git", "objects", "info", "alternates"), `${alternate}\n`);
+    // git reads the true one.
+    expect(borrows.git("show", "HEAD:src/keep.js")).toBe(KEEP["src/keep.js"]);
+    expect(await found(borrows)).toEqual({ ...NONE, mismatched: [keepOf(borrows)] });
+
+    const indexed = fixture(KEEP);
+    sh(indexed, indexed.dir, DELIVERED[MIDX].plant);
+    expect(await found(indexed)).toEqual({ ...NONE, mismatched: [keepOf(indexed)] });
+    expect(leftOver()).toEqual([]);
+  });
+
+  test("is found to be shown with other files by a commit-graph, also beside a person's own replace ref", async () => {
+    const repo = fixture();
+    const ids = repo.git("rev-parse", "HEAD:src", "HEAD:README.md", "HEAD:src/calc.js").trim().split("\n");
+    const [other = "", readme = "", calc = ""] = ids;
+    repo.git("commit-graph", "write", "--reachable");
+    expect(await found(repo)).toEqual(NONE);
+    const graph = join(repo.dir, ".git", "objects", "info", "commit-graph");
+    execFileSync("node", [FORGE_COMMIT_TREE, graph, repo.git("rev-parse", "HEAD^{tree}").trim(), other]);
+    const files = ["README.md", "calc.js", "calc.test.js", "src/calc.js", "src/calc.test.js"];
+    expect(await found(repo)).toEqual({ ...NONE, files });
+    repo.git("replace", readme, calc);
+    expect(await found(repo)).toEqual({ ...NONE, files });
+    // What `run` says to remove.
+    rmSync(graph);
+    expect(await found(repo)).toEqual(NONE);
+  });
+
+  test("is one to start from when a person's replace ref or graft gives it other files, and in a clone that lacks its files, for which nothing is fetched", async () => {
+    const repo = fixture(KEEP);
+    repo.git("replace", "HEAD:README.md", "HEAD:src/calc.js");
+    const tree = repo.git("mktree", "--missing").trim();
+    repo.git("replace", "HEAD", repo.git("commit-tree", tree, "-m", "mine").trim());
+    expect(await found(repo)).toEqual(NONE);
+    const partial = partialClone(fixture(KEEP));
+    expect(partial.lacks()).not.toEqual([]);
+    partial.fetches();
+    expect(await found(partial)).toEqual(NONE);
+    expect(partial.fetches()).toBe(0);
+  });
+
+  test("is not judged past the limit", async () => {
+    await expect(found(fixture(), 1)).rejects.toThrow(
+      "hashing the objects of the base was ended at its limit of 0.001s",
+    );
+    expect(leftOver()).toEqual([]);
+  });
+});
+
+test("the .git of a linked worktree is named when it leads to another repository, or nowhere, and not when it was moved or removed", () => {
+  const repo = fixture();
+  const top = dirname(repo.dir);
+  const gitDir = join(repo.dir, ".git");
+  const other = fixture();
+  const paths = ["plain", "relative", "moved", "removed", "elsewhere", "nowhere", "own"].map((name) => join(top, name));
+  const [plain = "", relativeOne = "", moved = "", removed = "", elsewhere = "", nowhere = "", own = ""] = paths;
+  for (const path of paths) repo.git("worktree", "add", "--quiet", "--detach", path);
+  const names = readFileSync(join(relativeOne, ".git"), "utf8").trim().slice("gitdir: ".length);
+  writeFileSync(join(relativeOne, ".git"), `gitdir: ${relative(relativeOne, names)}\n`);
+  repo.git("worktree", "move", moved, join(top, "later"));
+  repo.git("worktree", "remove", removed);
+  expect(ledAway(gitDir, [...paths, join(top, "later")])).toEqual([]);
+  writeFileSync(join(elsewhere, ".git"), `gitdir: ${join(other.dir, ".git")}\n`);
+  writeFileSync(join(nowhere, ".git"), "gitdir: gone\n");
+  rmSync(join(own, ".git"));
+  other.git("clone", "--quiet", other.dir, join(own, "clone"));
+  renameSync(join(own, "clone", ".git"), join(own, ".git"));
+  expect(ledAway(gitDir, [plain, ...paths])).toEqual([elsewhere, nowhere, own].map((path) => join(path, ".git")));
+});
 
 describe("a copy that git finds, however it is stored, is found", () => {
   /** The path of the loose file of `id` in the repository's own objects, with `start` as its directory's name. */
