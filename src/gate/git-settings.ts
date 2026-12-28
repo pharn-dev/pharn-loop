@@ -178,12 +178,19 @@ function wordsOf(value: string, home: string): string[] {
 const endsOf = (value: string): string[] =>
   [...value.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end);
 
-/** The lines of the exclude file `held` that are not empty and no comment. */
-const linesOf = (held: string): string[] => held.split(/\r?\n/).filter((line) => line !== "" && !line.startsWith("#"));
+/**
+ * The lines of the exclude file `held` that are not empty and no comment. git leaves out a byte order mark at its start, and
+ * ripgrep from 15.0.0 on each one there, before it reads the first line.
+ */
+const linesOf = (held: string): string[] =>
+  held
+    .replace(/^(?:\xef\xbb\xbf)+/, "")
+    .split(/\r?\n/)
+    .filter((line) => line !== "" && !line.startsWith("#"));
 
-/** What tells `lines` of an exclude file from others. */
-const idOf = (lines: readonly string[]): string =>
-  `sha256 ${createHash("sha256").update(JSON.stringify(lines)).digest("hex").slice(0, 12)}`;
+const hashOf = (lines: readonly string[]): string => createHash("sha256").update(JSON.stringify(lines)).digest("hex");
+/** What tells `lines` of an exclude file from others, for people. */
+const idOf = (lines: readonly string[]): string => `sha256 ${hashOf(lines).slice(0, 12)}`;
 
 /** `lines` of an exclude file for people: the first, how many more there are, and what tells them from others. */
 function linesShown(lines: readonly string[]): string {
@@ -213,11 +220,11 @@ function withoutBlanks(line: string): string {
  * The patterns that `line` of an exclude file stands for, for a git that is to list each file that some tool passes over for
  * it: the line itself, for git, and what ripgrep and Biome make of it. They leave out every blank at its end, take `{a,b}`
  * for either and `\/` for a `/`, and let `[!a]` stand for a `/` too. Null for a line that has no such patterns, as one with
- * a brace alone, or a class that git reads otherwise.
+ * a brace alone, or a class that git reads otherwise, and for one that is not UTF-8: ripgrep up to 15 reads none after it.
  */
 export function spelledOut(line: string): string[] | null {
   const short = withoutBlanks(line);
-  if (short.length > LINE_AT_MOST) return null;
+  if (short.length > LINE_AT_MOST || latin(text(line)) !== line) return null;
   // More braces than that spell more patterns than are taken.
   if (/[{}]/.test(short) && (/[\\[]/.test(short) || short.split("{").length > 10)) return null;
   const brace = /\{([^{}]*)\}/;
@@ -289,7 +296,8 @@ const READING_LIMIT_MS = 2 * 60_000;
  * its work trees. Rejects when git cannot say.
  *
  * What a shared reading gave is kept from one pharn-loop to the next: a change of a name, or of what a hash is of, needs a
- * new KEPT_VERSION (src/left-settings.ts).
+ * new KEPT_VERSION (src/left-settings.ts), and any reading a new STATE_VERSION (src/driver/state.ts): a `resume` holds what
+ * the run's state recorded against what is there.
  */
 export async function gitSettings(
   cwd: string,
@@ -453,7 +461,9 @@ async function readSettings(
     const but = back.length > 0 ? `, but for what is taken back by ${linesShown(back)}` : "";
     if (unasked.length > 0) {
       const says = `${linesShown(unasked)}${but}, which tools that search or check the project can read otherwise than git`;
-      add("exclusion lines of", named(path), { what: [unasked, back], shows: says, passes: "removed" });
+      // In their order: the last line that names a file decides.
+      const what = lines.filter((line, at) => isBack(line) || asked[at] === null);
+      add("exclusion lines of", named(path), { what, shows: says, passes: "removed" });
     }
     const all = asked.flatMap((patterns) => patterns ?? []);
     const naming = all.filter((pattern) => !isBack(pattern));
@@ -467,17 +477,22 @@ async function readSettings(
     const spelled = naming.length > asWritten.length ? await namedBy(naming, false) : written;
     const readings = [written, spelled, back.length === 0 ? spelled : await namedBy(all, false)];
     const isUnsure = lines.some((line, at) => isBack(line) && asked[at] === null);
-    const taking = isUnsure ? lines : back;
-    const where = `${place}${isUnsure ? ` (its lines: ${idOf(lines)})` : ""}${but}, and tools that search or check the project can pass over it`;
+    // A hash, since it is a part of what each file counts with.
+    const taking = hashOf(isUnsure ? lines : back);
+    const id = ` (its lines: ${idOf(lines)})`;
+    const saysOf = (withId: boolean): string =>
+      `named in ${place}${withId ? id : ""}${but}, and tools that search or check the project can pass over it`;
     const namesOf = (file: string): boolean[] => readings.map((names) => names.has(file));
     for (const file of hidden.slice(0, EXCLUDED_NAMED_AT_MOST)) {
-      const says = `named in ${where}${namesOf(file).every(Boolean) ? "" : ", though not all of them"}`;
+      const byAll = namesOf(file).every(Boolean);
+      // Who else finds it named does not show, so the lines tell what was from what is.
+      const says = `${saysOf(isUnsure || !byAll)}${byAll ? "" : ", though not all of them"}`;
       add("exclusion of", file, { what: [namesOf(file), taking], shows: says, passes: "removed" });
     }
     const more = hidden.slice(EXCLUDED_NAMED_AT_MOST);
     if (more.length === 0) return;
     const counts = more.map((file) => [file, namesOf(file)]);
-    add("exclusion of", "more files", { what: [counts, taking], shows: `${more.length} more, named in ${where}` });
+    add("exclusion of", "more files", { what: [counts, taking], shows: `${more.length} more, ${saysOf(true)}` });
   };
 
   const files = new Map<string, Passes>();
@@ -635,7 +650,17 @@ async function readSettings(
     }
     await readGitDirectory(common);
     await readFile(`${own}/config.worktree`, null);
-    await addExcluded(common);
+    await addExcluded(common)
+      .then(inTime)
+      .catch((error: Error) => {
+        // The limit names no file, and a long one here takes the time.
+        const lines = `, at the lines of ${shown(text(named(`${common}/info/exclude`)))}`;
+        const late = (said: string): string => said.replace(/ at its limit of [\d.]+s/, (limit) => limit + lines);
+        error.message = late(error.message);
+        // A stop shows the cause where there is one.
+        if (typeof error.cause === "string") error.cause = late(error.cause);
+        throw error;
+      });
     // A person's own configuration counts by what it names where a turn can write, unless it is there itself.
     for (const setting of await settingsOf(git, here)) {
       if (setting.file !== null && inReach(setting.file)) await readFile(setting.file, null);

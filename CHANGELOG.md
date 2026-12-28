@@ -12,7 +12,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
   needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
   setting: write `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command instead.
-- The run state is version 32 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
+- The run state is version 33 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
   [CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
@@ -24,7 +24,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383),
   [CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534),
   [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577),
-  [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)): a run that an earlier version started cannot
+  [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619),
+  [CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): a run that an earlier version started cannot
   be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting

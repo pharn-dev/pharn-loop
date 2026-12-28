@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import type { GitSetting } from "../../src/driver/state.js";
 import { gitSettings, type SettingChange, settingChanges, withoutCommandUrls } from "../../src/gate/git-settings.js";
 import { readAsJudge } from "../../src/git.js";
@@ -698,7 +698,7 @@ test(
 describe("the files of the commit that info/exclude names (CORE-1621)", () => {
   const NAMED = 'git exclusion of "cfg/a.cfg"';
   /** Has the repository's info/exclude hold `text`. */
-  const exclude = (text: string): void => {
+  const exclude = (text: string | Buffer): void => {
     mkdirSync(join(git, "info"), { recursive: true });
     writeFileSync(join(git, "info/exclude"), text);
   };
@@ -723,6 +723,9 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
     ["a byte order mark first", "\ufeffcfg/a.cfg\n"],
     // The rest hide the file from ripgrep 14.1.1 and Biome 2.6.11, or by its letter case from Prettier, and git does not say so.
     ["a brace", "cfg/a.{cfg,x}\n"],
+    // ripgrep from 15.0.0 on leaves out each byte order mark at the start (played with 15.0.0 and 16.0.0).
+    ["a brace after a byte order mark", "\ufeffcfg/a.{cfg,x}\n"],
+    ["two byte order marks first", "\ufeff\ufeffcfg/a.cfg\n"],
     ["an escaped slash at its end", "cfg\\/\n"],
     ["two slashes at its end", "**//\n"],
     ["a class that also stands for a slash", "cfg[!x]a.cfg\n"],
@@ -793,6 +796,7 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
     ["a line in another letter case was there", "A.CFG\n", "A.CFG\na.cfg\n"],
     ["a line that git reads otherwise was there", "a.{cfg,x}\n", "a.{cfg,x}\na.cfg\n"],
     ["the line that names it comes again after", "a.cfg\n!a.cfg\n", "a.cfg\n!a.cfg\na.cfg\n"],
+    ["one that git follows comes beside one with a brace", "a.{cfg,x}\n!a.cfg\n", "a.{cfg,x}\na.cfg\n!a.cfg\n"],
     ["a line comes before the one that takes its directory back", "/*\n!/cfg/\n", "/*\na.cfg\n!/cfg/\n"],
     [
       "a line comes after one that git cannot be asked about",
@@ -822,9 +826,10 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
       const recorded = await record();
       exclude("*.cfg\n");
       const where = 'named in ".git/info/exclude"';
+      const id = "(its lines: sha256 7a70c0e50c73)";
       const why = "and tools that search or check the project can pass over it";
       expect((await changes(recorded)).map(({ says }) => says)).toEqual([
-        `${NAMED}: was ${where}, but for what is taken back by "!a.cfg", ${why}, though not all of them; is ${where}, ${why}`,
+        `${NAMED}: was ${where} ${id}, but for what is taken back by "!a.cfg", ${why}, though not all of them; is ${where}, ${why}`,
       ]);
       const long = `!${"x".repeat(300)}`;
       exclude(`*.cfg\n${long}\n`);
@@ -869,6 +874,21 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
       expect(await since(with2)).toEqual([LINES]);
       exclude("");
       expect(await since(with2)).toEqual([]);
+    }),
+  );
+
+  test(
+    "a line that is not UTF-8, after which ripgrep up to 15 reads none, and the place of a line among those with `!`",
+    inRepository(async () => {
+      const LINES = ['git exclusion lines of ".git/info/exclude"'];
+      exclude("*.cfg\n!a.cfg\n");
+      const recorded = await record();
+      exclude(Buffer.concat([Buffer.from("*.cfg\n"), Buffer.of(0xff, 0x0a), Buffer.from("!a.cfg\n")]));
+      expect(await since(recorded)).toEqual(LINES);
+      exclude("a.{c,x}[e-g]g\n!a.cfg\n");
+      const inOrder = await record();
+      exclude("!a.cfg\na.{c,x}[e-g]g\n");
+      expect(await since(inOrder)).toEqual(LINES);
     }),
   );
 
@@ -956,6 +976,31 @@ describe("the files of the commit that info/exclude names (CORE-1621)", () => {
       chmodSync(join(git, "info/exclude"), 0);
       expect(await since(recorded)).toEqual(['git file ".git/info/exclude"']);
       await expect(record()).rejects.toThrow("info/exclude");
+    }),
+  );
+
+  test(
+    "whose lines take the reading past its limit: the message names it",
+    inRepository(async () => {
+      exclude("x\n".repeat(1000));
+      const now = performance.now.bind(performance);
+      let calls = 0;
+      let lateFrom = Number.POSITIVE_INFINITY;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => {
+        calls += 1;
+        return now() + (calls > lateFrom ? 60 * 60_000 : 0);
+      });
+      try {
+        await record();
+        // The time is asked for once a line, so this is in the middle of them.
+        lateFrom = calls - 500;
+        calls = 0;
+        await expect(record()).rejects.toThrow(
+          `the reading of the repository's git settings was ended at its limit of 120s, at the lines of ".git/info/exclude"`,
+        );
+      } finally {
+        clock.mockRestore();
+      }
     }),
   );
 

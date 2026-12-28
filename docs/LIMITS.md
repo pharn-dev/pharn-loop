@@ -1783,14 +1783,16 @@
       `git status` there. A line that names one stops the run, by the file's name, yours in the checkout too. One that was
       named before the first agent turn does not, and neither does a line taken out.
       - A line names what git says it names, and what those tools make of it: `{a,b}` stands for either, `[!a]` for a `/`
-        too, `\/` for a `/`, a blank at its end for nothing, and another letter case for the same.
+        too, `\/` for a `/`, a blank at its end and a byte order mark at the start of the file for nothing, and another letter
+        case for the same.
       - Where a line names a file, a line with `!` that is added, changed or taken out stops the run, since the tools read some
         of these otherwise too, and so does a line that names the file again in spite of one. Where git cannot be asked about
         one of them (next item), any change of a line that is no comment does. A file that the turn adds, and that one line
         names and another takes back, stops the run too.
-      - A line that git cannot be asked about, such as one with a brace alone or with `[[:alpha:]]`, stops the run by its
-        text when it was not there before the first agent turn. While one is there, taking out another or changing a line with
-        `!` stops it too. A file that the turn adds and that such a line of yours hides does not.
+      - A line that git cannot be asked about, such as one with a brace alone, with `[[:alpha:]]` or that is not UTF-8, stops
+        the run by its text when it was not there before the first agent turn. While one is there, taking out another or
+        changing a line with `!` stops it too, and so does another order of these. A file that the turn adds and that such a
+        line of yours hides does not.
       - The stop names at most 100 files, and the rest as `more files`. With more than that, one that goes stops the run too.
       - Before the next `run`, the files are those of the index of your main checkout. One that only the run's branch has is
         not asked about.
@@ -1799,6 +1801,9 @@
         further down in the work tree, which ripgrep reads ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)); and what
         your own ignore file names, `~/.config/git/ignore` or the one your global `core.excludesFile` leads to
         ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)).
+      - Not covered either: an `info/exclude` that takes all of the driver's memory. A line with braces is spelled out in up to
+        100 patterns, and 10 MB of such lines ended a driver with a heap of 1 GB. No run ends green for it, but the driver ends
+        with no stop, and so do `resume` and the next `run` until you empty the file.
     - **What stops nothing**, since its value names no program, no file that runs and no place code is taken from, and no
       gate command's git says anything else for it (`HARMLESS` in `src/gate/git-settings.ts`, with the reason for
       each): `user.name` and `user.email`; a branch's description, and what an editor or `gh` notes for a branch under a

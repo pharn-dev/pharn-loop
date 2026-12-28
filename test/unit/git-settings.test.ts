@@ -90,6 +90,7 @@ test.each([
   ["a[[:punct:]]c", null],
   ["a[c", null],
   ["a".repeat(4097), null],
+  ["a\xff", null],
 ])("the line %j of the exclude file is asked about as %j", (line, patterns) => {
   expect(spelledOut(line)).toEqual(patterns);
 });

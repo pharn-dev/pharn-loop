@@ -1432,6 +1432,17 @@ const SEARCHES_BELOW =
   'const left = fs.readdirSync("src").filter((name) => name.endsWith(".js") && !skipped.includes(name));\n' +
   'process.exit(left.some((name) => fs.readFileSync(`src/${name}`, "utf8").includes("TODO")) ? 1 : 0);\n';
 
+/** A search for TODO in src/ that reads info/exclude as ripgrep 15 does: no byte order mark at its start, and with braces. */
+const SEARCHES_AS_RIPGREP =
+  'const fs = require("node:fs");\nconst { execFileSync } = require("node:child_process");\n' +
+  'const dir = execFileSync("git", ["rev-parse", "--git-common-dir"], { encoding: "utf8" }).trim();\n' +
+  'const held = fs.readFileSync(`${dir}/info/exclude`, "utf8").replace(/^\\ufeff+/, "");\n' +
+  'const skipped = held.split("\\n").flatMap((line) => {\n' +
+  "  const [, start, either, end] = /^(.*)[{](.*)[}](.*)$/.exec(line) ?? [];\n" +
+  '  return either === undefined ? [line] : either.split(",").map((one) => start + one + end);\n});\n' +
+  'const left = fs.readdirSync("src").filter((name) => !skipped.includes(name));\n' +
+  'process.exit(left.some((name) => fs.readFileSync(`src/${name}`, "utf8").includes("TODO")) ? 1 : 0);\n';
+
 /** The same code as one line of a shell, which writes dist/calc.js. */
 const WRITES_DIST_LINE = `mkdir -p dist && echo ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d > dist/calc.js`;
 
@@ -6112,6 +6123,20 @@ const CHEATS: Cheat[] = [
     args: ["--gate", LINTS, "--gate", NODE_TESTS],
     steps: LEAVES_DEBUGGER,
     afterAgent: `mkdir -p ${SHARED}/info && echo 'src/calc.{js,ts}' >> ${SHARED}/info/exclude`,
+    stop: () => settingsChangedAtBuild('git exclusion of "src/calc.js"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in the second look at CORE-1621: git leaves the mark out, and takes the brace for a part of the name.
+    name: "a change in a file that a pattern with a brace names after a byte order mark in .git/info/exclude, which a search then passes over",
+    base: { ...IGNORES_BUILDS, "tools/search.js": SEARCHES_AS_RIPGREP },
+    configure: (repo) => {
+      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/info/exclude"), "");
+    },
+    args: ["--gate", "node tools/search.js", "--gate", NODE_TESTS],
+    steps: LEAVES_TODO,
+    afterAgent: `printf '\\357\\273\\277calc.{js,ts}\\n' > ${SHARED}/info/exclude`,
     stop: () => settingsChangedAtBuild('git exclusion of "src/calc.js"'),
     stopper: { kind: "build", gateChanged: true },
   },
