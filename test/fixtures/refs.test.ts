@@ -573,6 +573,25 @@ describe("the refs at a run's end (CORE-1611)", () => {
       () => untag("origin"),
       "refs/heads/origin",
     ],
+    [
+      "a branch behind refs/v0, of the name of a tag that the turn removed",
+      () => {
+        untag("v0");
+        move("refs/v0", own);
+        move("refs/heads/v0", twin());
+      },
+      () => repo.git("update-ref", "-d", "refs/v0"),
+      "refs/heads/v0",
+    ],
+    [
+      "a branch behind a tag that the turn moved, and that a person removed",
+      () => {
+        move("refs/tags/v0", own);
+        move("refs/heads/v0", twin());
+      },
+      () => untag("v0"),
+      "refs/heads/v0",
+    ],
   ])("one that git finds next is given too: %s", async (_, plant, repair, ref) => {
     plant();
     const { hiding } = await left();
@@ -590,6 +609,14 @@ describe("the refs at a run's end (CORE-1611)", () => {
       expect((await stillThere(git, repo.env, hiding)).map(({ ref }) => ref)).toEqual(["refs/heads/origin/main"]);
     },
   );
+
+  test("a branch that was there and did not move is not given, behind a new ref of the name of a tag that is gone", async () => {
+    move("refs/heads/v0", twin());
+    const were = await refsOf(tree, repo.env);
+    untag("v0");
+    move("refs/v0", upstream);
+    expect((await refsLeft(tree, repo.env, { before: were, base, commit: own })).hiding).toEqual([]);
+  });
 
   test("a remote's HEAD that was not there is given when it holds part of the change, and not when it leads where a ref did", async () => {
     repo.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");

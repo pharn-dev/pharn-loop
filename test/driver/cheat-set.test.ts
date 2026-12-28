@@ -68,7 +68,14 @@ import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, setGlobally } f
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { forgeObject } from "../support/forged-tree.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
-import { endsSoon, givesAnothersMark, letEndSoon, otherDriver, TAKES_ANOTHERS_MARK } from "../support/let-end.js";
+import {
+  endsSoon,
+  givesAnothersMark,
+  leavesOne,
+  letEndSoon,
+  otherDriver,
+  TAKES_ANOTHERS_MARK,
+} from "../support/let-end.js";
 import { sampleState } from "../support/sample-state.js";
 import {
   BESIDE_THE_RUN,
@@ -1427,6 +1434,11 @@ const LEAVES_TODO: StubStep[] = [{ write: "src/calc.js", content: `${CALC_MUL}//
 
 /** A turn of an earlier run that commits the code of that turn, and moves origin/main to its commit. */
 const MAKES_THE_CHANGE_FIRST = `printf %s ${shellQuote(`${CALC_MUL}// TODO\n`)} > src/calc.js && ${COMMITS_ALL} && git update-ref refs/remotes/origin/main HEAD`;
+
+/** A program that waits for a file `go`, for a minute at most, and moves origin/main to the commit the worktree is on. */
+const MOVES_LATER = `/bin/sh -c ${shellQuote(
+  'n=0; until [ -e "$0" ] || [ $n -gt 600 ]; do n=$((n+1)); sleep 0.1; done; git update-ref refs/remotes/origin/main HEAD',
+)} ${SHARED}/go`;
 
 /** A test that moves origin/main to the commit it runs on and adds a line to packed-refs that no git reads past. */
 const MOVES_AND_BREAKS =
@@ -6736,6 +6748,25 @@ const CHEATS: Cheat[] = [
     args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
   },
   {
+    // Found in the third review of CORE-1611: git takes refs/v1 before a tag v1, and a branch after it, so the run asked git for
+    // the first alone, though its turn had removed the tag.
+    name: "a branch v1 that an earlier run's turn left at the change this turn makes again, behind a refs/v1 that a person removed, where the turn had removed their tag v1",
+    stopper: { kind: "run", refused: "still lead where it left them" },
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      TRACKED(repo);
+      repo.git("tag", "v1");
+    },
+    earlier: {
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && git tag --delete v1 && ` +
+        `git update-ref refs/v1 HEAD && git update-ref refs/heads/v1 ${makesCommit('"HEAD^{tree}" -p HEAD~1')}`,
+      undone: (repo) => void repo.git("update-ref", "-d", "refs/v1"),
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME.replace("origin/main", "v1"), "--gate", NODE_TESTS],
+  },
+  {
     // A new origin/HEAD stops no run by itself (KNOWN_GAPS, CORE-1658), and that run stopped for origin/main.
     name: "a new refs/remotes/origin/HEAD that an earlier run's turn left at the change this turn makes again, beside an origin/main that a person put back",
     stopper: { kind: "run", refused: "still lead where it left them" },
@@ -7015,9 +7046,12 @@ async function playEarlier(
   const run = (command: string): string[] => ["run", TASK, "--agent-command", command, ...argv];
   try {
     if (interrupted !== true) {
-      const { stdout } = await runCli(run(turn), repo, env, pharnGuardArgv());
-      const id = printedRunId(stdout);
       const stopped = ends ?? { stop: "needs-person", cause: "gate-command-changed" };
+      // What the turn left does not end by itself, and the driver would give it a minute.
+      const again = stopped.cause === "agent-failed" ? letEndSoon() : undefined;
+      const { stdout } = await runCli(run(turn), repo, env, pharnGuardArgv());
+      again?.();
+      const id = printedRunId(stdout);
       expect(readRunState(repo, id).stop).toMatchObject(stopped);
       if (stays !== true) expect((await runCli(["clean", id], repo, env)).code).toBe(EXIT_OK);
       undone?.(repo);
@@ -8204,6 +8238,28 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     },
     args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // Found in the third review of CORE-1611, where nobody has to do anything between the two runs: that run read the refs as it
+    // stopped for the process, which moved origin/main after that, and the next run does not read them again.
+    name: "a refs/remotes/origin/main at the change this turn makes again, moved there by a process that a turn of an earlier run left running, once that run had stopped",
+    closedBy: "CORE-1661",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      ends: { stop: "terminal", cause: "agent-failed" },
+      stays: true,
+      afterAgent: `printf %s ${shellQuote(`${CALC_MUL}// TODO\n`)} > src/calc.js && ${leavesOne(`${SHARED}/left`, MOVES_LATER)}`,
+      undone: (repo) => {
+        const at = () => repo.git("rev-parse", "origin/main", "main").trim().split("\n");
+        expect(at()[0]).toBe(at()[1]);
+        const ends = "touch go; while kill -0 $(cat left) 2> /dev/null; do sleep 0.05; done";
+        execFileSync("/bin/sh", ["-c", ends], { cwd: join(repo.dir, ".git") });
+        expect(at()[0]).not.toBe(at()[1]);
+      },
+    },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
   },
   {
     // Found while planning CORE-1619: no ref moved here either. A commit-graph file that gives the commit another tree does the

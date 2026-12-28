@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -767,6 +767,10 @@
     nothing, and the next one takes the ref for yours. A limit
     ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): to ask about every ref that led elsewhere since would refuse
     after each `git fetch` and each commit of yours. After a run that was killed, `git fetch` puts `origin/main` right.
+    A run that is killed once its stop is on record, and before it has read the refs a last time, leaves the next one the same
+    way: that reading takes a moment, or up to two minutes when a turn made thousands of tags. The stop then names the ref, and
+    `status` and `resume` say that the next `run` is refused, but it is not. Put back what the stop names
+    ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)).
   - **The same, when the commits of the run whose turn left the ref there do not hold the change.** The turn commits the
     change, moves `origin/main` to that commit and takes the change back from its branch. The run can then end red, on a
     question or on a git setting the turn changed too. No ref hides what that run changed, so none is kept, and the next
@@ -778,8 +782,12 @@
     then fail on that file, so you remove it by hand, and git takes the tag for `origin/main`. A file that nobody may read
     does the same once you give it back its mode ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). When git says
     `ignoring broken ref` or `bad object refs/…`, remove the file, then look at what `git show-ref <name>` prints and remove
-    what is not yours, before the next run. To close this gap and the one before it, the next run has to compare each ref with
-    where the earlier run found it, wherever that run left it.
+    what is not yours, before the next run.
+  - **The same, when a process that the turn left running moved the ref once that run had stopped.** The run stops for such a
+    process and reads the refs while it runs. The next `run` waits until it has ended and then compares the hooks and settings, but
+    not the refs ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). `resume` of the run that stopped does compare them,
+    and `git fetch` puts `origin/main` right. To close this gap and the two before it, the next run has to compare each ref with
+    where the earlier run found it, wherever it leads by then.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -1866,14 +1874,15 @@
         the turn's branch answers, or that reads the reflog (`--fork-point`, `main@{1}`); a new tag, on a commit that is not in the
         run's history, that a gate finds by its version or its date; what the next run asks of a run that was killed (known gap
         above), or of one whose commits do not hold what its turn left a ref at, or that left a packed ref behind a file of the
-        same name that you then remove by hand (known gaps above);
+        same name that you then remove by hand, or a process that moves a ref once the run has stopped (known gaps above);
         a replace ref that holds no id, on which a gate command's git fails; a new ref of another name than those four, which a gate asks for
         only when it is there, as some scripts do for `origin/HEAD` (known gap above,
         [CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)); a commit that a gate names by a short id, which git takes for a
         new branch of that name first; a ref that one gate command moves and puts back before it exits; and the refs of a submodule.
       - Each comparison takes about 0.1 s when nothing moved, and 0.5 s with 10,000 refs in `packed-refs`, as after a clone.
         Refs that are each a file of their own take longer, 5,000 of them about 1 s, until `git gc` packs them.
-        The one at the run's end takes about 1 s more with 10,000 refs when there is a new one.
+        The one at the run's end takes about 1 s more with 10,000 refs when there is a new one, and about 3 s more when all the
+        others moved too or are gone.
     - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
       setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
       that only a shell resolves (known gap above); the replace refs of a submodule, which each round makes again; `.git/shallow`,
