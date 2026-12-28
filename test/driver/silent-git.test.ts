@@ -162,6 +162,20 @@ describe("while git's configuration is a pipe", () => {
     expect((await runCli(["resume", id], repo)).stdout).toContain(`\ngit: ${SILENT}. Look at that file, then `);
   });
 
+  test.each(Object.keys(PIPES))("%s: resume of a green run that is not squashed says so", async (where) => {
+    const { repo, id, state } = await stopped(where);
+    expect(state.stop).toMatchObject({ stop: "green" });
+    // As a driver killed before the squash leaves it.
+    writeRunState(repo, { ...state, squash: null });
+    const why = `cannot resume run ${id}: ${SILENT}. Look at that file, then try again\n`;
+    expect(await runCli(["resume", id], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: ${why}`,
+    });
+    expect(readRunState(repo, id)).toMatchObject({ stop: state.stop, squash: null });
+  });
+
   test("run refuses to start where no earlier run kept a record, and makes nothing", async () => {
     const repo = newRepo();
     repo.git("config", "include.path", "pipe");
@@ -234,7 +248,9 @@ describe("clean <id> of a run that a resume can go on with", () => {
       slow(at);
       const kept = await runCli(["clean", id], repo, env);
       expect(kept, `call ${at} of ${times}`).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
-      expect(kept.stderr).toMatch(/^pharn-loop: cannot clean run \S+: .*(?:git did not say in 3s|at its limit of 3s)/);
+      const says =
+        /^pharn-loop: cannot clean run \S+: .*(?:git did not say in 3s|at its limit of 3s).*, then try again\n$/;
+      expect(kept.stderr).toMatch(says);
       expectKept(repo, state);
     }
     slow(0);

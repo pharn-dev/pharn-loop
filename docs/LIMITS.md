@@ -727,8 +727,8 @@
     `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
     `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
     the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed, also in single quotes or with backslashes,
-    with a space in its name, or in an `sh -c`. Not one written as `$'x.sh'`, nor one with a space in its name in an
-    `sh -c` inside another.
+    with a space in its name, or in an `sh -c`. Not one written as `$'x.sh'`, nor one whose name the shell makes, as `x*.sh`
+    or `$n`, nor one with a space in its name in an `sh -c` inside another.
   - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
     over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
@@ -1712,13 +1712,15 @@
     round makes those directories again. Nothing is turned off, and nothing in your repository is written: your
     hooks and helpers run in these commands as they do for you. The gits that read all this are the driver's, which run no hook
     and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes. When git gives no answer at all, since its configuration is
-    a pipe or includes one, the run stops within about five minutes, and the summary says so. `run`, `status`, `resume` and
+    a pipe or includes one, the run stops within about five minutes and says why. The summary, `run`, `status`, `resume` and
     `clean` say it too where the git of your checkout reads that file, after 30 seconds or, where they read all this, 2 minutes,
-    and `clean` keeps the run: look at that file first. `clean` also keeps a run that has not stopped when git is that slow once, since a `resume` may go on with it.
+    and `clean` keeps the run: look at that file first. `clean` also keeps a run that has not stopped while git is that slow,
+    since a `resume` may go on with it.
     - **Not every read has such a limit** ([CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)), since a checkout can take
       long. Where a pipe stands for another file that git reads, such as `.git/info/exclude`, `.git/packed-refs`, a `.gitignore`
       or `.gitattributes` in the run's worktree or the configuration of a submodule checked out there, the commit of an agent
-      turn's work ends after 30 minutes, and after a gate command the run, or its summary, waits until you end it. A setting
+      turn's work ends after 30 minutes, and after a gate command the run, or its summary, waits until you end it. So does the
+      squash of a green run when something beside it, such as a turn of another run, has made the configuration a pipe since. A setting
       whose value is a path of many thousand parts stops the run `terminal (git-error)`, and the next `run` refuses without a
       word of which setting it is.
     - **When.** They are recorded once, just before the run's first agent turn, after the entry's setup and gate commands.

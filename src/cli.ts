@@ -1750,6 +1750,9 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       // Before its first turn it has no record of its own to hold them against, as `run` has none (CORE-1608).
       const changed = beforeTurns(store, id) ? await changedByRuns({ root, commonDir }, io, context, id) : null;
       if (changed !== null) return refuse(io, `cannot resume run ${id}: ${changed}`);
+      // The gits that squash a run have no limit of their own, and run where this one is asked.
+      const silent = awaitsSquash(store, id) ? noAnswer(createGit(worktreeEnv(context.env)), commonDir) : null;
+      if (silent !== null) return refuse(io, `cannot resume run ${id}: ${lookAt(silent)}`);
       const result = await resumeRun(id, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
         return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
@@ -1769,6 +1772,17 @@ function beforeTurns(store: Store, id: string): boolean {
   try {
     const { stop, gitSettings } = store.read(id);
     return stop === null && gitSettings === null;
+  } catch {
+    // resumeRun says why.
+    return false;
+  }
+}
+
+/** True for a run that has stopped, green or by the look, and that a resume looks at again and squashes. */
+function awaitsSquash(store: Store, id: string): boolean {
+  try {
+    const state = store.read(id);
+    return state.squash === null && (state.stop?.stop === "green" || stoppedByLook(state));
   } catch {
     // resumeRun says why.
     return false;
@@ -2405,7 +2419,9 @@ async function whyUnfinished(
   if (silent[0] !== undefined) {
     return {
       ...result,
-      keep: `nothing says whether a resume can go on with it: ${escapeControlCharacters(silent[0])}`,
+      keep:
+        `nothing says whether a resume can go on with it: ${escapeControlCharacters(silent[0])}. Look for a pipe or a very ` +
+        "long value in what git reads there, such as .git/config and the files it includes, then try again",
     };
   }
   if (why === null) return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
