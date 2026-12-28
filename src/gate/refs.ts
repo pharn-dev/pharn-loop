@@ -310,29 +310,37 @@ async function behindIn(
   const fresh = Object.keys(after).filter((ref) => before[ref] === undefined);
   if (fresh.length === 0) return [];
   const known = leads(before);
-  const asked = new Map<string, string | null>();
+  // Two names can ask for one ref, as `v1` and `tags/v1` for refs/tags/v1: it is held against what each of them led to.
+  const pair = (ref: string, was: string | null): string => `${ref} ${was}`;
+  const asked = new Map<string, Pick<Moved, "ref" | "was">>();
   // The first place is a file of the git directory, which nothing stands before.
   const ask = (name: string, was: string | null, end?: number): void => {
     if (MOVED_BY_GIT.includes(name)) return;
-    for (const start of PLACES.slice(1, end)) asked.set(`${start}${name}`, was);
+    for (const start of PLACES.slice(1, end)) asked.set(pair(start + name, was), { ref: start + name, was });
   };
   for (const [ref, was] of Object.entries(before)) {
     const stays = after[ref] === was;
     for (const [name, place] of namesOf(ref)) if (known.get(name) === ref) ask(name, was, stays ? place : undefined);
   }
   for (const name of ASKED_BY_DEFAULT) if (!known.has(name)) ask(name, null);
-  const names = [...asked.keys()];
-  const given = lines(await objects(git, names));
+  const all = [...asked.values()];
+  const given = lines(
+    await objects(
+      git,
+      all.map(({ ref }) => ref),
+    ),
+  );
   const held = new Set(Object.values(before));
   // A new tag that no name leads to is held for its history alone: behind another ref, what files it holds counts too.
-  const taken = new Set(moved.flatMap(({ ref, inHistory }) => (inHistory === undefined ? [ref] : [])));
-  const found = names.flatMap((ref, at): Moved[] => {
-    const [was, is] = [asked.get(ref) ?? null, given[at]];
-    return isId(is) && is !== was && is !== before[ref] && !taken.has(ref) ? [{ ref, was, is }] : [];
+  const taken = new Set(moved.flatMap(({ ref, was, inHistory }) => (inHistory === undefined ? [pair(ref, was)] : [])));
+  const found = all.flatMap(({ ref, was }, at): Moved[] => {
+    const is = given[at];
+    return isId(is) && is !== was && is !== before[ref] && !taken.has(pair(ref, was)) ? [{ ref, was, is }] : [];
   });
   for (const ref of fresh) {
     const is = after[ref] as string;
-    if (/^refs\/remotes\/.+\/HEAD$/.test(ref) && !held.has(is) && !taken.has(ref)) found.push({ ref, was: null, is });
+    if (/^refs\/remotes\/.+\/HEAD$/.test(ref) && !held.has(is) && !taken.has(pair(ref, null)))
+      found.push({ ref, was: null, is });
   }
   return found;
 }
