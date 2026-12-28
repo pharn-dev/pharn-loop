@@ -474,6 +474,7 @@ async function readSettings(
     const all = asked.flatMap((patterns) => patterns ?? []);
     const naming = all.filter((pattern) => !isBack(pattern));
     const byAny = await namedBy(naming, true);
+    if (byAny.size === 0) return;
     const inCase = back.length === 0 ? byAny : await namedBy(all, false);
     // Where every tool reads the lines with `!` as git does, a file that they take back is hidden from none.
     const isTaken = back.length > 0 && back.every((line) => PLAIN_BACK.test(line));
