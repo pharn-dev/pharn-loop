@@ -1,7 +1,8 @@
 # Configuration
 
 One file: `.pharn/loop.json` in the root of your repository. A run reads it from the commit it starts from,
-so commit it. `pharn-loop init` writes it for you.
+so commit it. `pharn-loop init` writes it with `agent`, `coverage` and, where `package.json` has no scripts to
+use, `gate`. Add the other keys yourself.
 
 A Node project, whose checks come from the scripts in `package.json`:
 
@@ -9,6 +10,7 @@ A Node project, whose checks come from the scripts in `package.json`:
 {
   "$schema": "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json",
   "agent": "claude-code",
+  "setup": "npm ci",
   "coverage": "coverage/lcov.info"
 }
 ```
@@ -45,7 +47,7 @@ line replaces the file's list.
 | `coverage`            | `--coverage`       | The lcov or Cobertura report your checks write. Git must ignore it.                              | none, required      |
 | `junit`               | `--junit`          | The JUnit reports your checks write. Git must ignore them.                                       | none                |
 | `gate`                | `--gate`           | Your checks, each run with `sh -c`.                                                              | from `package.json` |
-| `setup`               | `--setup`          | A command that installs what the checks need. It runs before every gate, so it must work twice.  | none                |
+| `setup`               | `--setup`          | A command that installs what the checks need, such as `npm ci`: a run's worktree starts without `node_modules`. It runs before every gate, so it must work twice. | none                |
 | `gateFiles`           | `--gate-file`      | More files a run may not change, such as scripts your checks call.                               | none                |
 | `gateTimeout`         | `--gate-timeout`   | Minutes each check may take on the starting commit.                                              | 30                  |
 | `gateFloor`           | `--gate-floor`     | The shortest limit of a check after that, in minutes.                                            | 2                   |

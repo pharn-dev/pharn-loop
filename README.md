@@ -16,6 +16,8 @@
 
 ![A run: the agent writes a failing test, builds the change and skips an old test, Pharn Guard turns the gate red, the agent restores the test, and the run ends as one commit on its own branch.](./assets/demo.gif)
 
+<p align="center"><sub>The output is from a real run, shortened. A script plays the agent, so that the run repeats.</sub></p>
+
 Give Claude Code or Codex a task and a way to check its work. Pharn Loop runs the agent in its own Git
 worktree, then runs your checks and [Pharn Guard](https://github.com/pharn-dev/pharn-guard). What
 failed goes back to the agent until everything passes or it reaches your limit.
@@ -24,7 +26,8 @@ failed goes back to the agent until everything passes or it reaches your limit.
 
 ```bash
 npx pharn-loop init --agent claude-code
-# fill in the values marked FILL IN, then commit the files
+# in .pharn/loop.json, set "coverage" to your coverage report and "setup" to your
+# install command, such as "npm ci", then commit the files
 npx pharn-loop host accept   # the agent will run on this machine, as your user
 npx pharn-loop run "Add a rate limit to the login route"
 ```
@@ -35,11 +38,15 @@ npx pharn-loop run "Add a rate limit to the login route"
 - Exit codes and Git decide when the work is done. No model does.
 - The gate's settings come from the commit the run started from, so the agent cannot change them for
   its own run.
+- The agent writes a failing test first when your tests write a JUnit report and
+  [`junit` names it](./docs/quick-start.md#1-set-it-up).
 - On your own machine the agent can read your files.
   [Read what each agent can reach](./docs/agents.md#what-each-agent-can-reach) first.
 
 Needs macOS or Linux (with bubblewrap), Node 24 and Git 2.36.
 [All requirements](./docs/quick-start.md#what-you-need). This is an early version: expect changes.
+The documentation describes `main`. [Unreleased](./CHANGELOG.md#unreleased) lists what the version on npm
+does not have yet.
 
 [Documentation](./docs/README.md) · [What a green run does not guarantee](./docs/LIMITS.md) ·
 [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)

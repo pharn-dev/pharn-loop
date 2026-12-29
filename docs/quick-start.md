@@ -3,6 +3,9 @@
 You need a repository with a test command that writes a coverage report. This page takes a Node
 project from no setup to a finished run.
 
+These pages describe the code on `main`. The version on npm is older: **Unreleased** in the
+[changelog](../CHANGELOG.md#unreleased) lists what it does not have yet, such as the gate's sandbox.
+
 ## 1. Set it up
 
 ```bash
@@ -15,18 +18,33 @@ npx pharn-loop init --agent claude-code   # or --agent codex
 - It pins the version in `package.json`. Run your package manager's install after it.
 - It installs a skill, so you can also start a run from inside the agent.
 
-Open `.pharn/loop.json` and fill in the values marked `FILL IN`. In a Node project that is the coverage
-report your tests write:
+Open `.pharn/loop.json`. Fill in the value marked `FILL IN`, and add `setup` and `junit`, which `init` does
+not write. A Node project with vitest ends up with this:
 
 ```json
 {
   "$schema": "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json",
   "agent": "claude-code",
-  "coverage": "coverage/lcov.info"
+  "setup": "npm ci",
+  "coverage": "coverage/lcov.info",
+  "junit": ["reports/junit.xml"]
 }
 ```
 
-Git must ignore that report. Then commit the files. A run reads its settings from the commit it starts
+- `setup` installs your dependencies. A run works in a new worktree, which has no `node_modules`. Without
+  `setup` your tests do not start there, and the run stops before the agent does anything.
+- `coverage` is the lcov or Cobertura report your tests write.
+- `junit` is optional. With it the agent [writes a failing test first](./how-it-works.md#the-test-comes-first).
+  Without it the run goes straight to the change.
+
+The checks are the scripts in your `package.json`. This `test` script writes both reports, with
+`@vitest/coverage-v8` installed:
+
+```json
+"test": "vitest run --coverage --coverage.reporter=lcov --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml"
+```
+
+Git must ignore both reports. Then commit the files. A run reads its settings from the commit it starts
 from, so a file you have not committed is not used.
 
 ## 2. Accept that it runs on your machine

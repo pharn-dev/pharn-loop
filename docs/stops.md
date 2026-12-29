@@ -49,7 +49,7 @@ No agent has started yet.
 
 | Cause                         | What happened                                                       | What to do                                                             |
 | ----------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `base-red`                    | A check, or Pharn Guard, fails on the starting commit.              | Fix it first.                                                          |
+| `base-red`                    | A check, or Pharn Guard, fails on the starting commit.              | Fix it first. A package that is not found: set [`setup`](./quick-start.md#1-set-it-up). |
 | `base-unmeasured`             | A check did not finish in time.                                     | Raise `--gate-timeout` (30 minutes by default) or make it faster.      |
 | `coverage-missing`            | The checks wrote no coverage report where `coverage` says.          | Correct the path, or turn coverage on in the test command.             |
 | `setup-failed`                | The `setup` command failed.                                         | Run it by hand in a new clone.                                         |

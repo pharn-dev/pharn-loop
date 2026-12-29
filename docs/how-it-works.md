@@ -15,7 +15,8 @@ codes, from fields it checked against a schema, and from Git. It never asks a mo
    the run.
 2. **Check the starting point.** The gate runs once before any agent. If your tests are red already, the
    run stops here.
-3. **Test.** The agent writes tests for the task and nothing else. At least one must fail.
+3. **Test**, when `junit` is set. The agent writes tests for the task and nothing else. At least one must
+   fail.
 4. **Build.** The agent makes the change. The driver commits the result.
 5. **Gate.** The worktree is reset to that commit. Your checks run, then Pharn Guard.
 6. **Red?** The agent gets the task again with what failed. Steps 4 to 6 repeat until the gate is green or
