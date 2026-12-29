@@ -77,6 +77,7 @@ import {
   createWatchAfterSetupPort,
   gateWatch,
   ignoredGateFiles,
+  namesGitDirectory,
   namesLocalProgram,
   repeatsProblem,
   setupBaseOf,
@@ -346,8 +347,9 @@ The summary names the branches and tags that moved, however the run ended. The
 gate files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
 git holds in a node_modules/.bin, and each --gate-file pattern: one without / matches the file name
-at any depth, one with / is relative to the repository root, and * matches within a name. A file the
-gate reads that is none of these is not compared. pharn-guard reads .pharn/ci.yml from the starting commit; a
+at any depth, one with / is relative to the repository root, and * matches within a name. One with a
+.git part is refused: no commit holds a file there. A file the gate reads that is none of these is
+not compared. pharn-guard reads .pharn/ci.yml from the starting commit; a
 run that changes it, or ${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of
 those written twice in package.json counts as changed, and a starting commit that has one is
 refused, or stops at the setup command when only what that command checks out leads to it: node
@@ -1493,13 +1495,21 @@ function junitProblem(path: string): string | null {
 
 /**
  * Why `pattern` cannot name gate files, or null when it can: a path relative to the repository root, or a file name
- * with no `/`, where `*` matches within a name. Nothing else of git's pathspec language is taken.
+ * with no `/`, where `*` matches within a name. Nothing else of git's pathspec language is taken, nor a path under a
+ * `.git`, which no commit holds.
  */
 function gateFileProblem(pattern: string): string | null {
   if (pattern.trim() === "") return "takes a pattern, not an empty one";
   if (isAbsolute(pattern) || pattern.startsWith("/")) return "takes a pattern relative to the repository root";
   if (pattern.includes("\\")) return "takes / as the separator, not \\";
   if (pattern.startsWith(":") || pattern.startsWith("!")) return "takes a pattern that does not start with : or !";
+  // Before the parts are read: `.git/` and `.git/**` are refused for the reason that no other spelling mends.
+  if (namesGitDirectory(pattern)) {
+    return (
+      "takes a pattern with no .git part: no commit holds a file there, so it would match nothing. " +
+      "A run compares every file in .git/hooks: keep a program to watch there"
+    );
+  }
   if (pattern.split("/").some((part) => part === "" || part === "." || part === "..")) {
     return "takes a pattern with no empty, . or .. part";
   }

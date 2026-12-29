@@ -17,6 +17,7 @@ import {
   MANIFEST_KEYS,
   manifestChanges,
   manifestRepeats,
+  namesGitDirectory,
   repeatsProblem,
   type SetupBase,
   setupReach,
@@ -274,6 +275,32 @@ describe("gateFileMatcher", () => {
     expect(matched("vendor/lib/ci", "jest.config.*")).toEqual(paths.slice(1));
     // The part after the submodule has no *, so it covers a directory there.
     expect(matched("vendor/*/ci")).toEqual(["vendor/lib/ci/run.sh"]);
+  });
+});
+
+describe("namesGitDirectory", () => {
+  test.each([".git", ".git/x.sh", ".GIT/x", "src/.git/x", "sub/.git/hooks/x", "*/.Git/x", ".git/"])(
+    "%s has a .git part, which no commit holds",
+    (pattern) => {
+      expect(namesGitDirectory(pattern)).toBe(true);
+    },
+  );
+
+  // Each path is one that git takes into a commit, some only with core.protectNTFS or core.protectHFS off.
+  test.each([
+    [".git*", ".gitignore"],
+    [".git*/x", ".github/x"],
+    [".gi*/x", ".gize/x"],
+    ["*/x", "src/x"],
+    [".gitmodules", ".gitmodules"],
+    ["x.git/y", "x.git/y"],
+    ["git~1/x", "git~1/x"],
+    [".git./x", ".git./x"],
+    [".g\u200cit/x", ".g\u200cit/x"],
+    [".g\u0131t/x", ".g\u0131t/x"],
+  ])("%j has none, and matches a path that a commit can hold", (pattern, path) => {
+    expect(namesGitDirectory(pattern)).toBe(false);
+    expect(gateFileMatcher([pattern])(path)).toBe(true);
   });
 });
 

@@ -349,6 +349,16 @@ export function gateFileMatcher(patterns: readonly string[], submodule = ""): (p
   };
 }
 
+/**
+ * Whether `pattern` has a part that is `.git`, in any letter case. git takes no path with one into a commit, at any depth
+ * and whatever is configured, so such a pattern matches no gate file. A part with a `*` matches other names too. Not by
+ * foldedPath, which takes `.g\u0131t` for it: a commit can hold that name, as it can hold `git~1` and `.git.`, which git
+ * refuses only under core.protectNTFS.
+ */
+export function namesGitDirectory(pattern: string): boolean {
+  return pattern.split("/").some((part) => part.toLowerCase() === ".git");
+}
+
 /** True for the path of a package.json, at any depth: an install finds one by that name as a gate file is found. */
 const isManifest = gateFileMatcher(["package.json"]);
 

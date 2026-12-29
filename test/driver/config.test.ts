@@ -371,6 +371,12 @@ describe("gate files", () => {
     ["**", "scripts/**/ci.sh", "takes * within a name, not **"],
     ["?", "ci?.sh", "takes * as its only wildcard"],
     ["a class", "ci[12].sh", "takes * as its only wildcard"],
+    [
+      "a .git part",
+      ".git/x.sh",
+      "takes a pattern with no .git part: no commit holds a file there, so it would match nothing. " +
+        "A run compares every file in .git/hooks: keep a program to watch there",
+    ],
   ])("a pattern with %s is refused as the file's key, and nothing is made", async (_name, pattern, why) => {
     const repo = repoWith(fullConfig(TWO_TURNS, { gateFiles: ["ok.sh", pattern] }));
     const base = repo.git("rev-parse", "HEAD").trim();
