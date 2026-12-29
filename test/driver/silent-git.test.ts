@@ -8,11 +8,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { startRun } from "../../src/driver/driver.js";
 import type { RunState } from "../../src/driver/state.js";
 import { gitSettings } from "../../src/gate/git-settings.js";
 import { ReadTimeLimitError } from "../../src/git.js";
 import {
   driverRepo,
+  fixturePorts,
+  fixtureRun,
   fixtureRunsDir,
   printedRunId,
   readRunState,
@@ -271,6 +274,27 @@ describe("clean <id> of a run that a resume can go on with", () => {
     slow(0);
     expect((await runCli(["clean", id], repo, env)).stderr).toBe(goesOn);
     expect((await runCli(["resume", id], repo, env)).code).toBe(EXIT_OK);
+  });
+
+  // It has no record of its own, so what is read there is held against what another run found (CORE-1626).
+  test("keeps one that had no agent turn when git is slow to say the git settings, though another run left a file", async () => {
+    const repo = newRepo();
+    const { env, slow, asked } = slowGit(repo, "config --null --show-origin");
+    const { id, root } = await startRun(fixtureRun({ ...repo, env }, { gates: [WRITES_COVERAGE] }), {
+      ...fixturePorts(repo),
+      changedBeside: async () => "held",
+    });
+    await runCli([...RUN, "--agent-command", `${WRITES_FEATURE} && git config alias.x status`], repo, env);
+    repo.git("config", "--unset", "alias.x");
+    shorten({ reading: 3_000 });
+    slow(1);
+    const kept = await runCli(["clean", id], repo, env);
+    expect(asked()).toBe(1);
+    expect(kept).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(kept.stderr).toContain(`cannot clean run ${id}: nothing says whether a resume can go on with it: `);
+    expect(existsSync(root)).toBe(true);
+    slow(0);
+    expect((await runCli(["clean", id], repo, env)).stderr).toContain(`pharn-loop resume ${id} goes on with it\n`);
   });
 });
 

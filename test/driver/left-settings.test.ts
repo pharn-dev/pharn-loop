@@ -3,7 +3,7 @@
 // runs from the command line in the test process, with the stub agent and a fake pharn-guard.
 // test/fixtures/left-settings.test.ts holds the file itself, and test/driver/cheat-set.test.ts the cheats.
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
@@ -666,6 +666,31 @@ describe("a run that goes on beside this one", () => {
     const { id } = await killed(repo);
     goesOn(repo, id);
     await expectStarts(repo);
+    expect(kept(repo)).toEqual([id]);
+  });
+
+  // A resume writes the same file again. The first git that `run` asks what changed stands for the moment it begins.
+  test("keeps what it found when it is resumed as the next one asks", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo);
+    const seals = join(repo.home, ".local/state/pharn-loop/seals");
+    const places = [
+      join(fixtureRunsDir(repo), id, "state.json"),
+      join(seals, readdirSync(seals)[0] ?? "", `${id}.json`),
+      lockPath(join(repo.dir, ".git"), id),
+    ];
+    const [gone, resumed] = [join(repo.stateHome, "gone"), join(repo.stateHome, "resumed")];
+    const copies = (to: string) => places.map((path, at) => [path, join(to, String(at))] as const);
+    for (const [path, copy] of copies(gone).slice(0, 2)) cpSync(path, copy);
+    const lock = goesOn(repo, id);
+    for (const [path, copy] of copies(resumed)) cpSync(path, copy, { recursive: true });
+    lock.release();
+    for (const [path, copy] of copies(gone).slice(0, 2)) cpSync(copy, path);
+    const puts = copies(resumed).map(([path, copy]) => `rm -rf '${path}' && cp -R '${copy}' '${path}'`);
+    const env = fakeGit(repo, "2.36.0", `[ ! -e '${resumed}' ] || { ${puts.join(" && ")} && rm -rf '${resumed}'; }`);
+    const argv = ["run", TASK, "--agent-command", "true", "--gate", "false"];
+    expect((await runCli(argv, repo, env)).stdout).toContain("stop: blocked-at-entry");
+    expect(existsSync(resumed)).toBe(false);
     expect(kept(repo)).toEqual([id]);
   });
 

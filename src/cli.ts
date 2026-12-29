@@ -337,11 +337,12 @@ the repository's hooks, git settings and replace refs, which the setup command m
 then passes over. After a run that stopped for one, or was killed, the next run does not start while
 one is not as that run found it, until you undo it or git-settings accept takes it as yours. What a
 run that still goes on found otherwise counts the same. A run asks once more just before its first
-agent turn, and then ends there without a stop, for pharn-loop resume to go on. A branch, tag or
-remote-tracking ref that a step leaves holding part of the run's change stops the run too, since it
-hides that part from a gate command that checks only what changed, and the next run does not start
-while the ref still leads there; a git fetch stops nothing but when a file it brings
-is as the run changed it. The summary names the branches and tags that moved, however the run ended. The
+agent turn: when one differs then, it ends there without a stop, and pharn-loop resume goes on once
+that is undone or accepted. A branch, tag or remote-tracking ref that a step leaves
+holding part of the run's change stops the run too, since it hides that part from a gate
+command that checks only what changed, and the next run does not start while the ref still
+leads there; a git fetch stops nothing but when a file it brings is as the run changed it.
+The summary names the branches and tags that moved, however the run ended. The
 gate files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
 git holds in a node_modules/.bin, and each --gate-file pattern: one without / matches the file name
@@ -1245,13 +1246,15 @@ function fewLines(lines: readonly string[]): string[] {
  * Why no run starts in `repository`, and run `own` does not start its first agent turn, or null: the hooks or git settings
  * that every worktree shares are not as another run, one that goes on too (CORE-1626), found them before its turns, a ref
  * still hides the change where that run left it (CORE-1611), something of that run may still change them, or nothing can say
- * (CORE-1608). What a run kept goes only when nothing of it runs and nothing differs: never while it goes on.
+ * (CORE-1608). What a run kept goes only when nothing of it runs and nothing differs: never while it goes on. `silent` gets
+ * what a git that gave no answer in time was asked: nothing says then that the next one is as slow.
  */
 async function changedByRuns(
   repository: Repository,
   io: Io,
   context: Context,
   own: string | null = null,
+  silent: string[] = [],
 ): Promise<string | null> {
   const { root, commonDir } = repository;
   const misled = misledProblem(context.cwd, context.env);
@@ -1291,6 +1294,7 @@ async function changedByRuns(
       changes = await kept.changes(found.before);
       refs = found.refs === "unreadable" ? [] : withoutHeads(await kept.refsThere(found.refs));
     } catch (error) {
+      if (error instanceof ReadTimeLimitError) silent.push(error.message);
       return unreadable(commonDir, error);
     }
     if (refs.length > 0) hidden.push(`left by run ${id}:`, ...fewLines(refs.map(({ says }) => says)));
@@ -1299,8 +1303,9 @@ async function changedByRuns(
     sure ||= still?.sure === true;
     if (changes.length === 0) {
       if (!goesOn && still === null && refs.length === 0 && found.refs !== "unreadable") {
-        // Read again: a run that just ended can have written meanwhile which refs it left, and is asked about anew then.
-        if (holdsStill(kept, id, found)) kept.drop(id);
+        // Looked at again: a run that just ended can have written meanwhile which refs it left, and a resume of one can have
+        // begun, which writes the same file again. It is asked about anew then.
+        if (!isWorkedOn(id, commonDir, store) && holdsStill(kept, id, found)) kept.drop(id);
         else ids.push(id);
       }
       continue;
@@ -2242,7 +2247,7 @@ async function cleanOne(
     }
     const silent = noAnswer(git, root);
     if (silent !== null) return { kind: "silent", why: lookAt(silent) };
-    const beside = (): Promise<string | null> => changedByRuns({ root, commonDir }, io, context, id);
+    const beside = (silent: string[]) => changedByRuns({ root, commonDir }, io, context, id, silent);
     const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem, beside);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
@@ -2487,8 +2492,8 @@ async function whyUnfinished(
   env: NodeJS.ProcessEnv,
   /** Why the git the run started with cannot judge it where `clean` runs, or null when it can (runsGitProblem). */
   gitProblem: { why: string; elsewhere?: boolean } | null,
-  /** Why `resume` refuses the run before its first agent turn, or null (changedByRuns). */
-  changedBeside: () => Promise<string | null>,
+  /** Why `resume` refuses the run before its first agent turn, or null, and what git did not say in time (changedByRuns). */
+  changedBeside: (silent: string[]) => Promise<string | null>,
 ): Promise<{ keep: string | null; unresumable: string | null; squashed: string | null }> {
   const git = createGit(env);
   const result = { keep: null, unresumable: null, squashed: state.squash };
@@ -2543,6 +2548,8 @@ async function whyUnfinished(
       gitSettingChanges: (request) => gitSettingChangesPort(env)(request).catch(noting),
       hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change).catch(noting),
     }));
+  // With no record of its own it had no agent turn: resume asks what other runs found, as it does (CORE-1626).
+  const beside = why === null && state.gitSettings === null ? await changedBeside(silent) : null;
   if (silent[0] !== undefined) {
     return {
       ...result,
@@ -2552,8 +2559,7 @@ async function whyUnfinished(
     };
   }
   if (why !== null) return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
-  // With no record of its own it had no agent turn: resume asks what other runs found, as it does (CORE-1626).
-  if (state.gitSettings === null && (await changedBeside()) !== null) {
+  if (beside !== null) {
     return {
       ...result,
       unresumable:
