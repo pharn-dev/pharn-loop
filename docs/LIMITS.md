@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but sixty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but sixty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -725,6 +725,9 @@
     step, and the run goes on. This is a limit ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing there
     shows all of them at one moment, as `ps` does on macOS, where such a chain stops the run. A look that also read the
     process ids the kernel gave last found it in some steps and not in others (item on what a step leaves running, below).
+  - **The same code, written by a service that already ran when the run started, because the turn asked it to**, such as a
+    Gradle daemon or a database of yours. It is no process of a step's, so no look names it (item on what a step leaves
+    running, below). `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) is to close it.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too, or, when the launcher pnpm writes for a program
     started pharn-loop, one in the checkout that the `NODE_PATH` it sets leads to. A round starts from the commit alone
@@ -3170,9 +3173,34 @@
     refuses and names it. After any other step start the run again: only an agent turn is gone on from.
   - The first setup command and the commands at entry are no exception, and stop the run before any model is paid. **A
     service that a command starts on purpose is ended, or stops the run**: `pg_ctl start`, `redis-server --daemonize yes`, a
-    dev server, the daemon of Gradle or Nx. To end it once does not help where the command starts it each time: start it
-    before the run, have the command not start it, or start it in the gate command that needs it and stop it there. By
-    reasoning alone, `docker compose up -d` leaves no process of the step's: the daemon that runs the containers is not one.
+    dev server, the daemon of Gradle or Nx. To end it once does not help where the command starts it each time. On Linux the
+    daemon of a build tool is ended after each command, and the run goes on. On macOS one that Java or node starts stops the
+    run at entry, before any model is paid. So turn it off, in the command or on the base:
+    - Gradle: `./gradlew --no-daemon ...`, or `org.gradle.daemon=false` in `gradle.properties`.
+    - Nx, and Lerna, which runs it: `NX_DAEMON=false nx ...`, or `"useDaemonProcess": false` in `nx.json`. It is off where
+      `CI` is set.
+    - Bazel: end the command with `bazel shutdown`, and keep the exit code: `bazel test //...; s=$?; bazel shutdown; exit $s`.
+    - .NET: `dotnet test --disable-build-servers`, since SDK 7. Before that, end the command as with Bazel, with
+      `dotnet build-server shutdown`, which ends every build server of yours.
+
+    Two need no switch here. `turbo run` starts its daemon only where its output is a terminal, which a command's is not, or
+    where `--daemon` asks for it, and not at all since 2.8.11. Watchman, which Jest starts where it is installed, is a job of
+    launchd on macOS, which stops no run, and is ended on Linux. All of this was read in each tool's documentation or source on
+    2026-12-27, and none was run.
+
+    A database or a server the gate needs: start it before the run, or in the background of the gate command that needs it
+    (`redis-server & ...`), which ends it with the command. By reasoning alone, `docker compose up -d` leaves no process of
+    the step's: the daemon that runs the containers is not one. **What already runs when the run starts is not looked at, nor
+    is what a turn has it run**: a turn that had such a process write the code under test while the gate ran ended green
+    (played on macOS, a known gap above). So start there only what the gate needs. A build with Gradle's daemon on also takes one of yours that
+    is idle, when its version, Java and JVM options are the same: turn it off there too.
+
+    **No option lets one stay** ([CORE-1623](https://linear.app/pharn-dev/issue/CORE-1623)). In the root `package.json` of 386
+    public projects no command that `run` takes leaves a database or a server for a later one: four start a server, and end it
+    with their tests. And a daemon that stays would run a turn's code between the driver's checks: what it is can be shown,
+    and what it runs cannot ([measured](../measurements/command-daemons.md)).
+    To end on macOS some of what node or Java started, as on Linux, is
+    [CORE-1629](https://linear.app/pharn-dev/issue/CORE-1629).
   - An ordinary turn of Claude Code 2.1.346 and Codex 0.170.0 leaves nothing, and a job their shell left in the background
     is ended ([measured](../measurements/left-running.md) on macOS, with a stand-in for the model). Not measured: their MCP
     servers, hooks and plugins, a template command, and either of them on Linux.
@@ -3225,8 +3253,8 @@
     [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). It is not used: a look that finds the chain only sometimes
     has one change stop a run and pass the next, and a green run would not say which it was. To close it takes a namespace
     of process ids around each step.
-  - Not covered: a process that a service outside the run starts for a step, such as launchd, `systemd --user`, cron, a
-    container daemon or a tmux server that ran before, since it is no process of the step's (`--sandbox`,
+  - Not covered: what a service outside the run does or starts for a step, such as launchd, `systemd --user`, cron, a
+    container daemon, a database or a tmux server that ran before, since it is no process of the step's (`--sandbox`,
     [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); root, also through a `sudo` with no password, as on
     GitHub-hosted runners, which can take the mark off; and, in a sandbox on macOS that shows what is in it alone, a program
     that its profile starts outside it (`with no-sandbox`): the run went on beside one and ended green.
@@ -3236,7 +3264,7 @@
   environment. The setup command has no time limit at entry, so a hung one holds the run until you
   kill it; after a turn it has one (above). It runs in a process group of its own, as a gate command
   does: what it leaves running when it exits is killed, at entry too, so a service it starts in the
-  background is not there for the gate commands. Start such a service before the run
+  background is not there for the gate commands. Start such a service before the run, which has a cost (item above)
   ([CORE-1361](https://linear.app/pharn-dev/issue/CORE-1361)). One that puts itself in a session of its
   own, as `pg_ctl start` and `redis-server --daemonize yes` do, is ended too, or stops the run (item above). A driver killed
   with SIGKILL kills nothing: `resume` first kills what is left in

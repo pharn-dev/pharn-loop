@@ -3271,7 +3271,8 @@ function leftLines({ id, stop }: RunState): string {
   });
   const then =
     stop.goesOn === undefined
-      ? "start the run again. If a command starts it each time, start it before the run or have the command end it"
+      ? "start the run again. If a command starts it each time, turn it off, have the command end it, or start it before " +
+        "the run: docs/LIMITS.md names the switch of some build tools"
       : `run pharn-loop resume ${id}, which goes on from the turn: its commit is on the run's branch`;
   const ends = stop.left === undefined ? "what the turn left running" : "each of these that is not yours";
   return `${named.join("")}go on: end ${ends}, then ${then}\n`;

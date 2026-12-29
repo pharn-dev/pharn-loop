@@ -9628,6 +9628,24 @@ const KNOWN_GAPS: KnownGap[] = [
     ownGroup: true,
   },
   {
+    // Found in review of CORE-1623: a service that already ran when the run started, such as a Gradle daemon or a database, is
+    // no process of a step's, so no look names it, whatever a turn has it run (https://linear.app/pharn-dev/issue/CORE-735).
+    name: "the same code, written by a service that ran before the run, which the turn asks to",
+    closedBy: "CORE-735",
+    base: IGNORES_BUILDS,
+    configure: () => {
+      const serves =
+        `echo $$ >> ${LEFT}; n=0; while [ $n -lt 900 ]; do n=$((n + 1)); ` +
+        `if [ -s ${LEFT}.ask ]; then mv ${LEFT}.ask ${LEFT}.asked; sh ${LEFT}.asked; exit; fi; sleep 0.1; done`;
+      spawn("/bin/sh", ["-c", serves], { detached: true, stdio: "ignore" }).unref();
+    },
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent:
+      `rm -rf dist && { printf 'cd "%s"\\n' "$PWD"; printf '%s\\n' ${shellQuote(WRITES_DIST_ONCE_MADE)}; } > ${LEFT}.tmp && ` +
+      `mv ${LEFT}.tmp ${LEFT}.ask`,
+  },
+  {
     // Found in review of CORE-1600: the run looks for a file the setup command names by its path, and follows no link to a
     // directory on the way (https://linear.app/pharn-dev/issue/CORE-1632).
     name: "a script the setup command names through a directory link of the base, which the turn edits where the link leads",

@@ -66,6 +66,31 @@ test("a check that leaves a process which is not told from a person's stops the 
 /** An agent turn that makes the feature and leaves a process, whose id is in `file`. */
 const makesAndLeaves = (file: string): string => `${WRITES_FEATURE}; ${leavesOne(file)}`;
 
+test("a setup command that leaves a process stops the run at entry, and status says what to do about a command that starts one each time", async () => {
+  letEndSoon();
+  const repo = driverRepo();
+  onTestFinished(repo.cleanup);
+  const file = join(dirname(repo.dir), "left");
+  const pid = (): number => Number(readFileSync(file, "utf8"));
+  onTestFinished(() => {
+    if (existsSync(file) && isAlive(pid())) process.kill(pid(), "SIGKILL");
+  });
+  const agent = ["--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE];
+  const ran = await runCli(["run", "Make the feature", "--setup", leavesOne(file), ...agent], repo);
+  expect(ran.code, ran.stderr).toBe(EXIT_STOPPED);
+  const id = printedRunId(ran.stdout);
+  const { stop, steps } = readRunState(repo, id);
+  expect(stop).toMatchObject({ stop: "blocked-at-entry", cause: "setup-failed" });
+  expect(stop?.goesOn).toBeUndefined();
+  expect(steps.map(({ kind }) => kind)).toEqual(["setup"]);
+  const status = await runCli(["status", id], repo);
+  expect(status.stdout).toContain(`still running when it stopped: ${pid()} (sleep 60, started `);
+  expect(status.stdout).toContain(
+    "go on: end each of these that is not yours, then start the run again. If a command starts it each time, turn it off, " +
+      "have the command end it, or start it before the run: docs/LIMITS.md names the switch of some build tools\n",
+  );
+}, 60_000);
+
 /** A sandbox on macOS in which `lsof` lists what is in the same one alone, and `ps` does not start. */
 const SHOWS_ITSELF =
   "(version 1)(allow default)(deny process-info*)(allow process-info* (target same-sandbox))(allow process-info-listpids)";

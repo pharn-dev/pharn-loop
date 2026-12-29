@@ -150,13 +150,17 @@ All notable changes to pharn-loop are recorded here. The format follows
   `redis-server --daemonize yes` and a dev server do, no longer outlives that step ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): it is ended and named, or, where
   the driver cannot tell it from a process of yours, as most of what node or Python started so on macOS, it is named and the
   run stops. That holds at entry too. Start such a service before the run, or start it in the gate command that needs it and
-  stop it there. No option allows one. On macOS a step now runs at a nice value 6 or more above the driver's, and above 0.
+  stop it there. No option allows one ([CORE-1623](https://linear.app/pharn-dev/issue/CORE-1623)).
+  [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) names the switch of Gradle, Nx, Bazel and .NET, and the stop points
+  there. On macOS a step now runs at a nice value 6 or more above the driver's, and above 0.
 - `run`, `resume` and `answer` refuse where the driver cannot mark its steps ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): on macOS at nice 20, or in a sandbox
   that refuses to make a process nicer, and on Linux with a limit on file locks below 2^41. Start it at nice 19 or lower, and
   outside such a sandbox, or end its profile with `(allow system-sched)`.
   They refuse too on macOS in a sandbox that hides from the driver what a step there can start, where a run started before
   ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)): start it outside that sandbox, or end its profile with
-  `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. And on macOS `resume` refuses in
+  `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. A program that such a profile starts
+  outside the sandbox (`with no-sandbox`) stays hidden from the driver, and a run beside one can end green
+  ([limits](./docs/LIMITS.md#the-driver-today)). And on macOS `resume` refuses in
   every sandbox where `ps` does not start, when a step was cut off or the run stopped on what a turn left running: that can
   run outside the sandbox and be hidden there. Resume the run outside it. When the step cut off was an agent turn, the run
   stops for good, as anywhere: start a new one outside the sandbox. After such a run the next `run`, and `clean` of that
@@ -300,8 +304,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   commit, once that process has ended. MCP servers, hooks and plugins of the agents were not measured. Runs side by side do
   not stop each other. A step takes about 25 to 40 ms longer on macOS
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/left-running.md)). Not covered
-  ([limits](./docs/LIMITS.md#the-driver-today), [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): a process that a
-  service outside the run starts, root, on Linux a chain of processes that each start the next and end at once, one that takes
+  ([limits](./docs/LIMITS.md#the-driver-today), [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): what a
+  service outside the run does for a turn or starts, root, on Linux a chain of processes that each start the next and end at once, one that takes
   the mark of another run's steps while that run goes on, and one that a first `run` named and refused and that still runs at
   the second.
 - A turn, or a test, can no longer have a gate command that checks only what changed pass over the change
