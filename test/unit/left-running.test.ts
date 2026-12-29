@@ -12,6 +12,7 @@ import {
   parseJobs,
   parseList,
   parseLsof,
+  procProblem,
   type Seen,
   sameStart,
   shownByOthers,
@@ -34,6 +35,24 @@ const one = (
   parent,
   whose,
   adopted,
+});
+
+describe("procProblem", () => {
+  test("says nothing where /proc shows the driver by its own id, as in a namespace of process ids with its own /proc", () => {
+    expect(procProblem(7, 7)).toBeNull();
+    expect(procProblem(process.pid)).toBeNull();
+  });
+
+  test.each([
+    ["by another id, as the /proc of the system around its namespace does", 48213],
+    ["not at all", undefined],
+  ])("names /proc and what to mount where it shows the driver %s", (_, self) => {
+    expect(procProblem(self, 7)).toBe(
+      "/proc does not show it by its own process id, 7, as in a sandbox or a container that has a namespace of process " +
+        "ids of its own and the /proc of the system around it: start it outside that one, or in one that mounts a /proc " +
+        "of its own (bwrap: --proc /proc)",
+    );
+  });
 });
 
 describe("leftOf", () => {

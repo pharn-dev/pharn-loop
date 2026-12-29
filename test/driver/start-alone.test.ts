@@ -1,7 +1,7 @@
 // `run` starts from the base alone (CORE-1530): what a program that git's configuration names wrote into the new
 // worktree, left running or moved there, before the first step.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -9,6 +9,7 @@ import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
 import type { RunState } from "../../src/driver/state.js";
+import { lockPath } from "../../src/lock.js";
 import {
   BIN,
   driverRepo,
@@ -326,6 +327,89 @@ test.runIf(process.platform === "darwin")(
     expect(ran.code, ran.stderr).toBe(EXIT_OK);
     expect(ran.stderr).toContain("ended what git left running: ");
     expect(jobs.alive().left).toEqual([false]);
+  },
+);
+
+/** Another sandbox, in which nothing can be written in `dir`, and the error the system gives there. */
+function readOnly(dir: string): { under: string[]; code: string } {
+  const real = realpathSync(dir);
+  if (process.platform === "linux") {
+    return { under: ["bwrap", "--dev-bind", "/", "/", "--ro-bind", real, real, "--"], code: "EROFS" };
+  }
+  const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(real)}))`;
+  return { under: ["/usr/bin/sandbox-exec", "-p", profile], code: "EPERM" };
+}
+
+/** Holds that a refused `run` made nothing in `repo`. */
+function madeNothing(repo: FixtureRepo): void {
+  expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+  expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+  expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+}
+
+test("run does not start inside a sandbox where the temporary directory cannot be written, says so and makes nothing (CORE-1641)", async () => {
+  const repo = smudging(":", { gateSandbox: false });
+  const temporary = join(dirname(repo.dir), "temporary");
+  mkdirSync(temporary);
+  const { under, code } = readOnly(temporary);
+  const ran = await runBinary(ARGV, repo, { ...repo.env, TMPDIR: temporary }, ":", under);
+  expect(ran).toEqual({
+    code: EXIT_STOPPED,
+    stdout: "",
+    stderr: `pharn-loop: the system refuses to write in the temporary directory ${temporary} (${code}), as a sandbox can: start it outside that one, or with TMPDIR set to a directory it can write in\n`,
+  });
+  madeNothing(repo);
+});
+
+test("resume and clean inside a sandbox where the git directory cannot be written say to run them outside it, and change nothing (CORE-1641)", async () => {
+  const repo = smudging(":", { gateSandbox: false });
+  const ran = await runBinary(ARGV, repo);
+  expect(ran.code, ran.stderr).toBe(EXIT_OK);
+  const id = printedRunId(ran.stdout);
+  const before = readRunState(repo, id);
+  const { under, code } = readOnly(join(repo.dir, ".git"));
+  for (const command of ["resume", "clean"]) {
+    expect(await runBinary([command, id], repo, repo.env, ":", under)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: the system refuses to write in the run's lock directory ${lockPath(join(repo.dir, ".git"), id)} (${code}), as a sandbox can: run this command outside that one\n`,
+    });
+  }
+  expect(readRunState(repo, id)).toEqual(before);
+});
+
+// Root writes in any directory; CI runners are not root.
+test.skipIf(process.getuid?.() === 0)(
+  "run refuses where its lock cannot be written, says why and makes nothing (CORE-1641)",
+  async () => {
+    const repo = smudging(":");
+    const locks = join(repo.dir, ".git/pharn-loop/locks");
+    mkdirSync(locks, { recursive: true });
+    chmodSync(locks, 0o555);
+    onTestFinished(() => chmodSync(locks, 0o755));
+    const ran = await runCli(ARGV, repo);
+    expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(ran.stderr).toContain(`the system refuses to write in the run's lock directory ${locks}/`);
+    expect(ran.stderr).toContain(" (EACCES), as a sandbox can: run this command outside that one\n");
+    madeNothing(repo);
+  },
+);
+
+test.runIf(process.platform === "linux")(
+  "run does not start in a namespace of process ids that shows the /proc around it, names that and makes nothing, and starts once it has a /proc of its own (CORE-1641)",
+  async () => {
+    const repo = smudging(":", { gateSandbox: false });
+    const under = ["bwrap", "--unshare-pid", "--dev-bind", "/", "/"];
+    const ran = await runBinary(ARGV, repo, repo.env, ":", [...under, "--"]);
+    expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(ran.stderr).toMatch(
+      /^pharn-loop: what a step leaves running could not be told from your own processes here: \/proc does not show it by its own process id, \d+, /,
+    );
+    expect(ran.stderr).toContain("(bwrap: --proc /proc)");
+    expect(ran.stderr).not.toContain("file locks");
+    madeNothing(repo);
+    const again = await runBinary(ARGV, repo, repo.env, ":", [...under, "--proc", "/proc", "--"]);
+    expect(again.code, again.stderr).toBe(EXIT_OK);
   },
 );
 

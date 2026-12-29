@@ -1,6 +1,6 @@
 // One process at a time for a run: the run's lock under the git common directory.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { acquireLock, type Holder, lockHolder, lockPath, removeLockDir } from "../../src/lock.js";
@@ -39,6 +39,24 @@ describe("a FIFO put among a lock's files", () => {
     execFileSync("mkfifo", [join(dir, "1")]);
     expect(lockHolder(dir, alive)).toBeNull();
     expect(() => acquireLock(dir, holder(RUN_A), alive)).toThrow(`cannot take the lock ${dir}`);
+  });
+});
+
+// Root writes in any directory; CI runners are not root.
+describe.skipIf(process.getuid?.() === 0)("a lock whose directory cannot be written (CORE-1641)", () => {
+  test.each([
+    ["the lock's directory", (dir: string) => dir],
+    ["the directory it would be made in", (dir: string) => dirname(dir)],
+  ])("is refused with the reason and what to do, and leaves no file: %s", (_, closed) => {
+    const dir = commonDir();
+    const at = closed(dir);
+    mkdirSync(at, { recursive: true });
+    chmodSync(at, 0o555);
+    onTestFinished(() => chmodSync(at, 0o755));
+    expect(() => acquireLock(dir, holder(RUN_A), alive)).toThrow(
+      `the system refuses to write in the run's lock directory ${dir} (EACCES), as a sandbox can: run this command outside that one`,
+    );
+    expect(readdirSync(at)).toEqual([]);
   });
 });
 

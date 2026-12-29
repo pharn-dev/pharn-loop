@@ -8,6 +8,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import type { LeftRunning } from "./driver/ports.js";
 import type { LeftProcess } from "./driver/stops.js";
 import { hasEnded, PS, parseStat } from "./process-table.js";
+import { writing } from "./refused-write.js";
 import { escapeControlCharacters } from "./text.js";
 
 // What a step leaves running (CORE-1530, CORE-1533). A step here is the first gits of `run`, an agent turn, the setup
@@ -233,12 +234,16 @@ export async function besideOthers<T>(step: Promise<T>): Promise<T> {
 }
 
 function unnamedFile(): number {
-  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-mark-"));
-  try {
-    return openSync(join(dir, "mark"), "wx", 0o600);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const temporary = tmpdir();
+  const then = "start it outside that one, or with TMPDIR set to a directory it can write in";
+  return writing(`the temporary directory ${temporary}`, then, () => {
+    const dir = mkdtempSync(join(temporary, "pharn-loop-mark-"));
+    try {
+      return openSync(join(dir, "mark"), "wx", 0o600);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }
 
 /** Whether `one` started after those of `known` and may have the mark of a step. */
@@ -611,7 +616,22 @@ async function byLimit(): Promise<Marking> {
   if (marking.unmarked === null && (marking.shows === undefined || limitOf(marking.shows) !== first)) {
     marking.unmarked = "/bin/sh here cannot set the limit on file locks, by which a step's processes are told";
   }
+  // Only the reason changes: with another's /proc the limits read above are of other processes, or of none.
+  if (marking.unmarked !== null) marking.unmarked = procProblem(procEntry("self")?.pid) ?? marking.unmarked;
   return marking;
+}
+
+/**
+ * Why `/proc` says nothing of the processes this one starts, when it shows this one, whose id is `own`, as `self`, or not
+ * at all: null when the two are the same. A namespace of process ids with a `/proc` of its own has the same (CORE-1641).
+ */
+export function procProblem(self: number | undefined, own = process.pid): string | null {
+  if (self === own) return null;
+  return (
+    `/proc does not show it by its own process id, ${own}, as in a sandbox or a container that has a namespace of ` +
+    "process ids of its own and the /proc of the system around it: start it outside that one, or in one that mounts a " +
+    "/proc of its own (bwrap: --proc /proc)"
+  );
 }
 
 /** The user a process runs as, or null when it has ended. Its directory can name another: root, of one that is not dumpable. */
@@ -639,7 +659,7 @@ export function lockLimit(text: string): number | null {
   return hard === "unlimited" ? Number.POSITIVE_INFINITY : Number(hard);
 }
 
-function procEntry(pid: number) {
+function procEntry(pid: number | "self") {
   try {
     const text = readFileSync(`/proc/${pid}/stat`, "utf8");
     const entry = parseStat(text);

@@ -239,6 +239,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   leaves running ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). A process that an agent turn, or a program
   of git's configuration, started there could write the code under test where no commit holds it while the gate ran, and
   the run ended green. `run`, `resume` and `answer` now refuse there and name what lets them start.
+- `run`, `resume`, `answer` and `clean` now say why they refuse in two more kinds of sandbox
+  ([CORE-1641](https://linear.app/pharn-dev/issue/CORE-1641)). Where the temporary directory cannot be written, as in
+  `codex sandbox`, `run` ended with a bare `EPERM`. So did `resume`, `answer` and `clean` where the git directory cannot be,
+  as in its workspace-write mode. Each now names the directory and says to go outside the sandbox. On Linux, in a namespace
+  of process ids of its own that shows the `/proc` of the system around it, `run` blamed `/bin/sh` or the limit on file
+  locks. It now names `/proc`, and what to mount.
 - On macOS, code that loads `impl.js` as `./Impl.js` passed ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)): the
   coverage report then names a file the commit does not hold, so its untested lines did not count, and the code fails on
   Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it. The output

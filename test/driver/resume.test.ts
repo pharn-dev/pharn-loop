@@ -6,6 +6,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -848,6 +849,30 @@ describe("pharn-loop resume, in process", () => {
     rmSync(lockPath(join(repo.dir, ".git"), id), { recursive: true });
     expect((await runCli(["resume", id], repo)).code).toBe(EXIT_OK);
   });
+
+  // Root writes in any directory; CI runners are not root.
+  test.skipIf(process.getuid?.() === 0)(
+    "resume and clean refuse where the run's lock cannot be written, say why, and change nothing; resume goes on once it can (CORE-1641)",
+    async () => {
+      const { repo, id } = await startAndKill(4, "before-step");
+      const before = readRunState(repo, id);
+      const lock = lockPath(join(repo.dir, ".git"), id);
+      mkdirSync(lock, { recursive: true });
+      chmodSync(lock, 0o555);
+      onTestFinished(() => chmodSync(lock, 0o755));
+      const why = `the system refuses to write in the run's lock directory ${lock} (EACCES), as a sandbox can: run this command outside that one\n`;
+      for (const command of ["resume", "clean"]) {
+        const refused = { code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}` };
+        expect(await runCli([command, id], repo)).toEqual(refused);
+      }
+      const all = await runCli(["clean"], repo);
+      expect(all.code).toBe(EXIT_STOPPED);
+      expect(all.stderr).toBe(`pharn-loop: cannot clean run ${id}: ${why}`);
+      expect(readRunState(repo, id)).toEqual(before);
+      chmodSync(lock, 0o755);
+      expect((await runCli(["resume", id], repo)).code).toBe(EXIT_OK);
+    },
+  );
 
   test("says when the run had already stopped", async () => {
     const { repo, id } = await startAndKill(3, "before-result");
