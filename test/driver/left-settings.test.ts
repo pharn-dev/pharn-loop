@@ -851,10 +851,12 @@ describe("a run that goes on beside this one", () => {
   });
 
   // As husky's own setup does: what one run found and what the other's setup command writes again are the same.
+  // Two gits that write the configuration at once: one of them fails on git's lock of the file ("could not lock config
+  // file", 283 of 600 writes started in pairs), which has nothing to do with what is held, so the command tries again.
   test("holds nothing when both have the same setup command, which installs the same hook and setting", async () => {
     const repo = newRepo();
-    const setup =
-      "git config core.hooksPath .husky/_ && mkdir -p .husky/_ && echo '*' > .husky/_/.gitignore && echo x > .husky/_/pre-commit";
+    const sets = "until git config core.hooksPath .husky/_; do n=$((n+1)); [ $n -lt 50 ] || exit 1; sleep 0.1; done";
+    const setup = `${sets} && mkdir -p .husky/_ && echo '*' > .husky/_/.gitignore && echo x > .husky/_/pre-commit`;
     const argv = ["run", TASK, "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE, "--setup", setup];
     for (const ran of await Promise.all([runBinary(argv, repo, repo.env), runBinary(argv, repo, repo.env)])) {
       expectGreen(ran);
