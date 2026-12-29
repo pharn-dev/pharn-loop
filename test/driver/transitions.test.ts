@@ -36,6 +36,7 @@ import {
   readRunState,
   runCli,
   stepTrace,
+  stopShown,
   WRITES_COVERAGE,
   WRITES_FEATURE,
   whereLines,
@@ -576,7 +577,9 @@ describe("a work tree git cannot read after a step", () => {
     };
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, { ...ports, head });
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = "cannot read the work tree after this step: fatal: bad object HEAD";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(ports.collected()).toBe(
       "pharn-loop: cannot read the work tree after build (iteration 1): fatal: bad object HEAD\n",
     );
@@ -603,7 +606,10 @@ describe("a repository that git gives no answer in after a turn, as when its con
     };
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, { ...ports, head });
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why =
+      "cannot read the repository's git settings after this step: the reading was killed at its limit of 120s";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(readRunState(repo, run.id)).toMatchObject({ stop: state.stop, inFlight: null, gitSettingChanges: null });
     expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: null, tree: null });
   });
@@ -623,7 +629,9 @@ describe("a tree git cannot read after a step", () => {
     };
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, { ...ports, tree });
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = "cannot read the work tree after this step: fatal: index file smaller than expected";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(ports.collected()).toBe(
       "pharn-loop: cannot read the work tree after build (iteration 1): fatal: index file smaller than expected\n",
     );
@@ -686,7 +694,9 @@ describe("an agent turn the driver cannot commit", () => {
     });
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = "cannot read git's filters before this step: bad config line 1";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(state.inFlight).toBeNull();
     expect(state.steps.some(({ kind }) => kind === "build")).toBe(false);
     expect(ports.collected()).toBe(
@@ -699,7 +709,9 @@ describe("an agent turn the driver cannot commit", () => {
     onTestFinished(repo.cleanup);
     const ports = fixturePorts(repo, { unlisted: () => Promise.reject(new Error("no such directory")) });
     const state = await startRun(fixtureRun(repo, { task: "t" }), ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = "cannot read the work tree before this step: no such directory";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(state.inFlight).toBeNull();
     expect(state.steps.some(({ kind }) => kind === "build")).toBe(false);
     expect(ports.collected()).toBe(
@@ -712,7 +724,9 @@ describe("an agent turn the driver cannot commit", () => {
     onTestFinished(repo.cleanup);
     const ports = fixturePorts(repo, { refIds: () => Promise.reject(new Error("bad ref")) });
     const state = await startRun(fixtureRun(repo, { task: "t" }), ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = "cannot read the refs before this step: bad ref";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(state.inFlight).toBeNull();
     expect(state.steps.some(({ kind }) => kind === "build")).toBe(false);
     expect(ports.collected()).toBe("pharn-loop: cannot read the refs before build (iteration 1): bad ref\n");
@@ -752,7 +766,8 @@ describe("an agent turn the driver cannot commit", () => {
     const ports = fixturePorts(repo, {}, { filtersLimitMs: 2_000 });
     const agent = `echo built > feature.txt; touch -t 203001010000 secret.txt; touch '${flag}'`;
     const state = await startRun(fixtureRun(repo, { task: "t", agent }), ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = "cannot read the work tree after this step: the read of the work tree was killed at its limit of 2s";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
     expect(ports.collected()).toMatch(/: the read of the work tree was killed at its limit of 2s, in git /);
   });
 
@@ -789,7 +804,9 @@ describe("an agent turn whose history git cannot read", () => {
     });
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = `cannot tell whether the commit of this step descends from ${run.base}: fatal: Not a valid commit name`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(ports.collected()).toBe(
       `pharn-loop: cannot tell whether the commit of build (iteration 1) descends from ${run.base}: fatal: Not a valid commit name\n`,
     );
@@ -797,6 +814,73 @@ describe("an agent turn whose history git cannot read", () => {
     const last = readRunLog(repo, run.id).at(-1);
     expect(last).toMatchObject({ kind: "build", exitCode: 0 });
     expect(last?.commit).not.toBe(run.base);
+  });
+});
+
+describe("a stop on what the driver could not read or compare (CORE-1659)", () => {
+  test("says one line of the reason, cut past 2,000 characters, and status shows it as text", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const said = `bad \u001b[31m${"x".repeat(3_000)}`;
+    const ports = fixturePorts(repo, {
+      descends: () => {
+        throw new Error(`${said}\nmore`);
+      },
+    });
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const state = await startRun(run, ports);
+    const what = `cannot tell whether the commit of this step descends from ${run.base}`;
+    const why = `${what}: ${said.slice(0, 2_000)}…`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, run.id)).toBe(
+      `stop: terminal (git-error): build (iteration 1): ${why.replace("\u001b", "\\u001b")}`,
+    );
+    expect(ports.collected()).toContain(`${said}\nmore\n`);
+  });
+
+  test("says each reason when more than one thing failed", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const ports = fixturePorts(repo, {
+      gateChanges: ({ ignored }) => {
+        if (ignored !== null) throw new Error("bad object");
+        return [];
+      },
+      descends: () => {
+        throw new Error("bad commit");
+      },
+    });
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const state = await startRun(run, ports);
+    const why =
+      "cannot compare the gate with the base after this step: bad object; " +
+      `cannot tell whether the commit of this step descends from ${run.base}: bad commit`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, run.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
+  });
+
+  test("says why the files of a test turn cannot be listed", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const ports = fixturePorts(repo, {
+      // The entry command reports a test, so the run has a test turn.
+      tests: { clear: () => {}, read: () => ({ tests: 1, failed: 0, assertion: 0, missing: 0 }) },
+      nonTestFiles: () => {
+        throw new Error("bad object");
+      },
+    });
+    const run = fixtureRun(repo, {
+      task: "t",
+      testFirst: "auto",
+      junit: ["junit.xml"],
+      agent: "echo test > a.test.js",
+    });
+    const state = await startRun(run, ports);
+    const step = "test turn";
+    const why = "cannot list the files this step changed: bad object";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step, why });
+    expect(state.steps.at(-1)).toMatchObject({ kind: "test", nonTests: null });
+    expect(await stopShown(repo, run.id)).toBe(`stop: terminal (git-error): ${step}: ${why}`);
   });
 });
 
@@ -824,7 +908,7 @@ describe("a step whose trees git cannot copy from their content to compare them 
     // The turn is committed and recorded, and nothing it changed was compared.
     expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, gateChanges: null });
     expect(state.inFlight).toBeNull();
-    return { state, removed, compared, output: ports.collected() };
+    return { repo, state, removed, compared, output: ports.collected() };
   }
 
   test("every compared step reads one copy, of the base and the commit and the tree it left, and a round one of its own, each removed after it", async () => {
@@ -965,10 +1049,12 @@ describe("a step whose trees git cannot copy from their content to compare them 
   });
 
   test("a copy git cannot make stops the run terminal (git-error), and says why on the output", async () => {
-    const { state, compared, output } = await runWithCopy(async () => {
+    const { repo, state, compared, output } = await runWithCopy(async () => {
       throw new Error("git index-pack: fatal: early EOF");
     });
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: TURN });
+    const why = "cannot copy the trees to compare after this step: git index-pack: fatal: early EOF";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: TURN, why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): ${TURN}: ${why}`);
     expect(compared).toBe(0);
     expect(output).toContain(
       `pharn-loop: cannot copy the trees to compare after ${TURN}: git index-pack: fatal: early EOF\n`,
@@ -994,7 +1080,9 @@ describe("a round whose commit git cannot copy from the objects' content", () =>
           : { objects: "/no/such/copy", mismatched: [id], missing: [], remove: () => removed.push("copy") },
     });
     const state = await startRun(run, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: ROUND });
+    const why = `cannot leave the commit alone in the work tree before this step: git's objects ${id} do not hold what their ids name`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: ROUND, why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): ${ROUND}: ${why}`);
     expect(state.steps.at(-1)?.kind).toBe("build");
     expect(removed).toEqual(["copy"]);
     expect(ports.collected()).toContain(
@@ -1098,7 +1186,9 @@ describe("a round whose commit git cannot copy from the objects' content", () =>
     });
     const run = fixtureRun(repo, { task: "t", testFirst: "never" });
     const state = await startRun(run, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: ROUND });
+    const why = "cannot copy the objects of the turn's commit before this step: git index-pack: fatal: early EOF";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: ROUND, why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): ${ROUND}: ${why}`);
     expect(state.inFlight).toBeNull();
     expect(checkedOut).toBe(false);
     expect(ports.collected()).toContain(

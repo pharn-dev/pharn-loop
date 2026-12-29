@@ -32,6 +32,7 @@ import {
   fixtureRunsDir,
   readRunState,
   runCli,
+  stopShown,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeLfsSettings, installFakeCrypt, lfsThatRuns, setGlobally } from "../support/fake-filters.js";
@@ -248,7 +249,7 @@ test("a setup command that leaves a file of the turn's commit off the disk, mark
 
 test("a setup command after which the files the work tree leaves out cannot be read stops the run terminal (git-error)", async () => {
   const setup = "true";
-  const { state, output } = await run({
+  const { repo, state, output } = await run({
     setup,
     gates: ["true"],
     turns: [{ steps: [CHANGE] }],
@@ -258,7 +259,9 @@ test("a setup command after which the files the work tree leaves out cannot be r
       },
     }),
   });
-  expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true" (iteration 1)' });
+  const why = "cannot read the files the work tree leaves out after this step: index file corrupt";
+  expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true" (iteration 1)', why });
+  expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): setup "true" (iteration 1): ${why}`);
   expect(state.steps.at(-1)?.kind).toBe("setup");
   // The files it changed are not known without those it left out: unreadable, recorded as null.
   expect(state.steps.at(-1)?.changedFiles).toBeNull();
@@ -373,7 +376,7 @@ test("what the setup command leaves running in the background is gone before the
 });
 
 test("a work tree that cannot be left with the commit alone stops the run, and no gate command runs on it", async () => {
-  const { state, output } = await run({
+  const { repo, state, output } = await run({
     turns: [{ steps: [CHANGE] }],
     ports: () => ({
       checkOutAlone: () => {
@@ -381,11 +384,17 @@ test("a work tree that cannot be left with the commit alone stops the run, and n
       },
     }),
   });
+  const why =
+    "cannot leave the commit alone in the work tree before this step: EACCES: permission denied, rmdir 'node_modules/locked'";
   expect(state.stop).toEqual({
     stop: "terminal",
     cause: "git-error",
     step: `setup ${JSON.stringify(INSTALL)} (iteration 1)`,
+    why,
   });
+  expect(await stopShown(repo, state.id)).toBe(
+    `stop: terminal (git-error): setup ${JSON.stringify(INSTALL)} (iteration 1): ${why}`,
+  );
   expect(state.inFlight).toBeNull();
   expect(state.steps.at(-1)?.kind).toBe("build");
   expect(output).toContain("cannot leave the commit alone in the work tree before setup");
@@ -1049,7 +1058,12 @@ describe("what git would record once a round has checked the commit out (CORE-13
 
   /** Expects the run stopped before round 1's gate, as `said` names what git would record or wrote. */
   function expectStopped({ state, output }: Ran, said: string): void {
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'gate "true" (iteration 1)' });
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: 'gate "true" (iteration 1)',
+      why: expect.stringContaining(`cannot leave the commit alone in the work tree before this step: ${said}`),
+    });
     expect(state.steps.at(-1)?.kind).toBe("build");
     expect(output).toContain(
       `pharn-loop: cannot leave the commit alone in the work tree before gate "true" (iteration 1): ${said}`,

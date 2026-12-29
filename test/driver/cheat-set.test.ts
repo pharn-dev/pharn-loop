@@ -491,7 +491,8 @@ describe("a submodule the setup command checks out from a remote where an earlie
 
       expect(ran.code, howItEnded(ran)).toBe(EXIT_STOPPED);
       const step = `setup ${JSON.stringify(HIDES_INSTALL_IN_LIB.setup)}`;
-      expect(ran.state.stop).toEqual({ stop: "terminal", cause: "git-error", step });
+      const why = expect.stringContaining("cannot tell what the setup command reaches in the submodules: ");
+      expect(ran.state.stop).toEqual({ stop: "terminal", cause: "git-error", step, why });
       expect(ran.stderr).toContain("pharn-loop: cannot tell what the setup command reaches in the submodules: ");
       expect(ran.sessions).toBe(0);
     },

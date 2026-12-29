@@ -64,6 +64,8 @@ import { tailText } from "./tail.js";
 // on the gate files git ignores, against the record taken just before that turn. A change stops the run before any
 // later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
 // (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
+// Each stop on something the driver could not read or compare says why in one line (`cannot`), for a person and `status`,
+// and the output holds the whole error: nothing reads either (CORE-1659).
 // Once the entry's setup command has exited 0, the `watchAfterSetup` port adds to what is compared what that command
 // reaches in the submodules it checked out, which the checkout `run` was started in may not hold (CORE-1603).
 // The same holds for the repository's hooks and git settings, which no commit holds (CORE-1577): the `gitSettings` port
@@ -384,10 +386,10 @@ const leftBy = (
 /** What a refused resume says of what still runs. */
 const beforeResume = (left: LeftRunning): string => `${left.why}, then resume the run, or start a new one`;
 
-/** `stop` with what may still run beside it, and, with `says`, why that stopped the run where the stop has no other why. */
+/** `stop` with what may still run beside it, and, with `says`, why that stops the run too, after any why it has. */
 function withLeft(stop: StopReason, left: LeftRunning | null, says = true): StopReason {
   if (left === null) return stop;
-  const why = stop.why ?? (says ? left.why : undefined);
+  const why = says ? whyOf([...(stop.why === undefined ? [] : [stop.why]), left.why]) : stop.why;
   return {
     ...stop,
     ...(why !== undefined && { why }),
@@ -679,22 +681,24 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // Before each step: the one before it can have removed what is kept, and a driver killed in this one leaves it.
     if (state.gitSettings !== null) await keepsForNext(state, ports);
     const step = currentStep(state);
+    /** What the driver could not read or compare at this step, each as its stop says it (CORE-1659). */
+    const failed: string[] = [];
     // Before the run's first agent turn, what the work tree holds that git ignores is recorded: from then on a gate file
     // the run adds and git ignores is a change too, though no commit or tree holds it. So are the submodules that then
     // hold files the work tree's commit does not record, those that hold a file otherwise than their recorded commit, and
     // those that are not checked out: what the setup command left there, or did not check out, is not a turn's. All are
     // written at once.
     if (isAgentTurn(step.kind) && (state.ignoredGateFiles === null || state.submodulesBeforeTurns === null)) {
-      const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, state, step);
-      const submodules = ignored === null ? null : readSubmodulesBeforeTurns(ports, state, step);
+      const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, failed, state, step);
+      const submodules = ignored === null ? null : readSubmodulesBeforeTurns(ports, failed, state, step);
       const settings =
         submodules === null
           ? null
           : (state.gitSettings ??
-            (await readGitSettings(ports, { ...state, ignoredGateFiles: ignored }, step, "repository")));
+            (await readGitSettings(ports, failed, { ...state, ignoredGateFiles: ignored }, step, "repository")));
       const replaced =
-        settings === null ? null : (state.replacedBeforeTurns ?? (await readReplaced(ports, state, step)));
-      const refs = replaced === null ? null : (state.refsBeforeTurns ?? (await readRefs(ports, state, step)));
+        settings === null ? null : (state.replacedBeforeTurns ?? (await readReplaced(ports, failed, state, step)));
+      const refs = replaced === null ? null : (state.refsBeforeTurns ?? (await readRefs(ports, failed, state, step)));
       // Read first, then asked, and only then kept: what a turn of another run set before the reading is in the record, and
       // is named here (CORE-1626); what one sets after it differs from the record. No turn is paid for yet, so the run does
       // not stop: nothing is written, and a resume asks again and records again.
@@ -719,7 +723,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         refs === null || state.gitSettings !== null ? null : await ports.foundByRuns({ id, now: { ...refs } });
       state =
         ignored === null || submodules === null || settings === null || replaced === null || refs === null
-          ? stopRun(state, "git-error", stepName(step))
+          ? stopRun(state, "git-error", stepName(step), whyOf(failed))
           : {
               ...state,
               ignoredGateFiles: ignored,
@@ -760,8 +764,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         what = "the refs";
         ledTo = await ports.refIds({ root: state.root });
       } catch (error) {
-        ports.output(`pharn-loop: cannot read ${what} before ${stepName(step)}: ${message(error)}\n`);
-        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        failed.push(cannot(ports, step, (at) => `cannot read ${what} before ${at}`, error));
+        state = { ...stopRun(state, "git-error", stepName(step), whyOf(failed)), inFlight: null };
         ports.store.write(state);
         break;
       }
@@ -780,17 +784,17 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       // gate command stored under another object's id stops the run before anything is removed.
       const copy = await copyRoundObjects(ports, state, step);
       if ("stop" in copy) {
-        state = { ...stopRun(state, "git-error", copy.stop), inFlight: null };
+        state = { ...stopRun(state, "git-error", copy.stop, copy.why), inFlight: null };
         ports.store.write(state);
         break;
       }
       try {
-        roundTree = await leaveCommitAlone(ports, state, step, othersFiles, copy.objects);
+        roundTree = await leaveCommitAlone(ports, failed, state, step, othersFiles, copy.objects);
       } finally {
         copy.remove();
       }
       if (roundTree === null) {
-        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        state = { ...stopRun(state, "git-error", stepName(step), whyOf(failed)), inFlight: null };
         ports.store.write(state);
         break;
       }
@@ -807,11 +811,11 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       ((step.kind === "entry" || step.kind === "gate") && state.gateIndex === 0) || step.kind === "test-run";
     let reportTree: string | null = null;
     if (clearsReport) {
-      reportTree = readReportTree(ports, state, step);
+      reportTree = readReportTree(ports, failed, state, step);
       if (reportTree === null) {
         // The step does not run. A resumed driver may carry the step in flight it kept (`keptInFlight`), whose command
         // the dead driver may have started: it is not run again, so none is in flight.
-        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        state = { ...stopRun(state, "git-error", stepName(step), whyOf(failed)), inFlight: null };
         ports.store.write(state);
         break;
       }
@@ -822,9 +826,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       state.gateIndex === 0 &&
       (commitTree !== null || state.submoduleSettings?.iteration !== step.iteration)
     ) {
-      const settings = await readGitSettings(ports, state, step, "submodules");
+      const settings = await readGitSettings(ports, failed, state, step, "submodules");
       if (settings === null) {
-        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        state = { ...stopRun(state, "git-error", stepName(step), whyOf(failed)), inFlight: null };
         ports.store.write(state);
         break;
       }
@@ -843,7 +847,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // file hard-linked to a report is named as written: the removal sets its change time. The removal also sets the times
     // of the directory that held a report, so the directories' are taken again after it. Held in memory only: a resume
     // runs the command again, with stats of its own.
-    let stats = gateCommand ? readFileStats(ports, state, step) : null;
+    let stats = gateCommand ? readFileStats(ports, failed, state, step) : null;
     if (reportTree !== null) {
       const kept = clearReports(ports, state);
       if (kept !== null) {
@@ -853,7 +857,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         ports.store.write(state);
         break;
       }
-      if (stats !== null && stats !== "unreadable") stats = readFileStats(ports, state, step, stats);
+      if (stats !== null && stats !== "unreadable") stats = readFileStats(ports, failed, state, step, stats);
     }
 
     const onStart = (pid: number): void => {
@@ -938,7 +942,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // that the turn set could put them back (CORE-1577). A turn that changed one is not committed. One that asked is not
     // stopped for it here: the summary names the change, and `answer` refuses.
     const leaves = step.kind === "test" ? "nothing" : "hooks";
-    const altered = promptPath === null ? [] : await readSettingChanges(ports, state, step, leaves);
+    const altered = promptPath === null ? [] : await readSettingChanges(ports, failed, state, step, leaves);
     const held = altered === "unreadable" || (altered.length > 0 && !asked);
     const uncommitted =
       promptPath === null || asked || untestable || held
@@ -949,7 +953,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     left = bothLeft(left, uncommitted?.left ?? null);
     // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit
     // to the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
-    const workTree = committed ? readWorkTreeAfter(ports, state, step) : null;
+    const workTree = committed ? readWorkTreeAfter(ports, failed, state, step) : null;
     // What the step left is compared with the base, but for a check, which reads only, a command that did not start,
     // which changed nothing, and an agent turn that asked or was not committed: what it changed of the gate's definition
     // stops the run (S3, E15, E16, E14). A test turn that answered untestable is compared all the same: it may have
@@ -967,27 +971,29 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // the id it is stored under, and an agent turn or a gate command can store another under it (CORE-1384).
     const copy = !isCheck && workTree !== null && ran ? await copyTrees(ports, state, step, workTree, startTree) : null;
     const notCopied = copy !== null && "stop" in copy ? copy.stop : null;
+    if (copy !== null && "stop" in copy && copy.why !== undefined) failed.push(copy.why);
     const objects = copy !== null && !("stop" in copy) ? copy.objects : undefined;
     const compared = objects !== undefined && workTree !== null;
     // What the entry's setup command reaches in a submodule it has just checked out counts too, from here on (CORE-1603).
     const widened =
       compared && step.kind === "setup" && step.iteration === 0 && exitCode === 0
-        ? readWatchAfterSetup(ports, state, step, workTree.tree, objects)
+        ? readWatchAfterSetup(ports, failed, state, step, workTree.tree, objects)
         : state.watch;
     const definition = !compared
       ? null
       : widened === "unreadable"
         ? widened
-        : readGateChanges(ports, { ...state, watch: widened }, step, workTree.tree, objects);
+        : readGateChanges(ports, failed, { ...state, watch: widened }, step, workTree.tree, objects);
     // After the commit of a turn, which may have run a script of the turn's by a filter that was there, once more.
     const settingChanges =
       held || asked
         ? altered
         : ran && !isCheck
-          ? await readSettingChanges(ports, state, step, promptPath === null ? "nothing" : leaves)
+          ? await readSettingChanges(ports, failed, state, step, promptPath === null ? "nothing" : leaves)
           : [];
     // What a gate command compares with, once the turn's commit is there: a ref that moved can hide it (CORE-1619).
-    const refChanges = ran && !isCheck && compared ? await readHidingRefs(ports, state, step, workTree.commit) : [];
+    const refChanges =
+      ran && !isCheck && compared ? await readHidingRefs(ports, failed, state, step, workTree.commit) : [];
     const gateChanges =
       definition === "unreadable" || settingChanges === "unreadable" || refChanges === "unreadable"
         ? "unreadable"
@@ -1004,11 +1010,11 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
     const changed =
       (gateCommand || laterSetup) && compared && treeAfter !== null
-        ? readChangedFiles(ports, state, step, startTree, treeAfter, objects)
+        ? readChangedFiles(ports, failed, state, step, startTree, treeAfter, objects)
         : null;
     // A later setup command that leaves a file of the commit off the disk, marked skip-worktree, changed it too: the tree
     // still holds it, and a test could write it, load it and remove it unseen (CORE-1342).
-    const leftOut = laterSetup && compared ? readLeftOutFiles(ports, state, step) : null;
+    const leftOut = laterSetup && compared ? readLeftOutFiles(ports, failed, state, step) : null;
     // A list read without the files left out is not the list: unreadable, as the record's contract says.
     const changedFiles =
       changed === null || changed === "unreadable" || leftOut === null
@@ -1023,7 +1029,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         ? null
         : stats === "unreadable"
           ? "unreadable"
-          : readWrittenFiles(ports, state, step, stats, changedFiles);
+          : readWrittenFiles(ports, failed, state, step, stats, changedFiles);
     // HEAD before the command: what the step before it recorded, the base before any step. A command that commits or
     // resets moves it without changing the work tree, and a green run would deliver that commit.
     const headBefore = state.steps.length === 0 ? state.base : (state.steps.at(-1)?.commit ?? null);
@@ -1035,19 +1041,19 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // from it (E19).
     const offHistory =
       promptPath !== null && !untestable && compared && headBefore !== null
-        ? readOffHistory(ports, step, headBefore, workTree.commit)
+        ? readOffHistory(ports, failed, step, headBefore, workTree.commit)
         : null;
     // A committed test turn: the files its commit changed from the tree before it that are not tests.
     const nonTests =
       step.kind === "test" && !untestable && compared && workTree !== null
-        ? readNonTests(ports, state, step, workTree, objects)
+        ? readNonTests(ports, failed, state, step, workTree, objects)
         : null;
     // A committed build or fix turn: the submodules that hold files its commit does not record, and those it records that
     // are not checked out (E18). After a later setup command, the second, since one it checked out at entry and no longer
     // does would leave the gate to run without it, and those whose files are not as their recorded commit holds them (S7).
     const submodules =
       (step.kind === "build" || step.kind === "fix" || laterSetup) && compared && workTree !== null
-        ? readUnrecorded(ports, state, step, workTree.commit, objects)
+        ? readUnrecorded(ports, failed, state, step, workTree.commit, objects)
         : null;
     if (copy !== null && !("stop" in copy)) copy.remove();
     // The JUnit reports are counted after an entry command until the test command is found, and after the test command.
@@ -1111,6 +1117,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             state,
             "git-error",
             notCopied ?? (notCommitted === null ? stepName(step) : `${stepName(step)}: not committed: ${notCommitted}`),
+            whyOf(failed),
           )
         : next(state, {
             exitCode,
@@ -1202,6 +1209,7 @@ async function keepsForNext(state: RunState, ports: Pick<Ports, "settingsLeft" |
  */
 function readWatchAfterSetup(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   tree: string,
@@ -1211,7 +1219,7 @@ function readWatchAfterSetup(
     const { root, base, watch } = state;
     return ports.watchAfterSetup({ root, base, tree, setup: step.command, watch, objects });
   } catch (error) {
-    ports.output(`pharn-loop: cannot tell what the setup command reaches in the submodules: ${message(error)}\n`);
+    failed.push(cannot(ports, step, () => "cannot tell what the setup command reaches in the submodules", error));
     return "unreadable";
   }
 }
@@ -1222,6 +1230,7 @@ function readWatchAfterSetup(
  */
 function readGateChanges(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   tree: string,
@@ -1232,7 +1241,7 @@ function readGateChanges(
     const roundFollows = step.kind === "build" || step.kind === "fix";
     return [...ports.gateChanges({ root, base, tree, watch, ignored, roundFollows, conversions, objects })];
   } catch (error) {
-    ports.output(`pharn-loop: cannot compare the gate with the base after ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot compare the gate with the base after ${at}`, error));
     return "unreadable";
   }
 }
@@ -1264,6 +1273,7 @@ function recordedOtherwise(paths: readonly string[]): string {
  */
 async function leaveCommitAlone(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   setAside: boolean,
@@ -1304,9 +1314,7 @@ async function leaveCommitAlone(
     }
     return tree;
   } catch (error) {
-    ports.output(
-      `pharn-loop: cannot leave the commit alone in the work tree before ${stepName(step)}: ${message(error)}\n`,
-    );
+    failed.push(cannot(ports, step, (at) => `cannot leave the commit alone in the work tree before ${at}`, error));
     return null;
   }
 }
@@ -1324,13 +1332,19 @@ function namedObjects(ids: readonly string[]): string {
   return named.join(", ");
 }
 
+/** Why the driver cannot go on at a step: the step its stop names, and in one line what the port said, when it failed. */
+interface Unmet {
+  stop: string;
+  why?: string;
+}
+
 /**
  * A copy of the objects of the commit the round before `step` starts from, the last step's, and of the tree before the
  * first turn, that git wrote from their content, or the step a stop names when there is none: the ids of the objects
  * whose content is not their id's, else those the repository does not hold, which a round does not fetch, or the step
- * alone when the copy could not be made, with why written to the output.
+ * alone when the copy could not be made, with why, which is written to the output too.
  */
-async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Promise<ObjectCopy | { stop: string }> {
+async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Promise<ObjectCopy | Unmet> {
   const commit = state.steps.at(-1)?.commit ?? state.base;
   let copy: ObjectCopy;
   try {
@@ -1338,16 +1352,14 @@ async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Prom
     // keeps: every file is read back against the copy.
     copy = await ports.copyObjects({ commits: [commit], trees: [committedTree(treeBeforeTurns(state))] });
   } catch (error) {
-    ports.output(
-      `pharn-loop: cannot copy the objects of the turn's commit before ${stepName(step)}: ${message(error)}\n`,
-    );
-    return { stop: stepName(step) };
+    const why = cannot(ports, step, (at) => `cannot copy the objects of the turn's commit before ${at}`, error);
+    return { stop: stepName(step), why };
   }
   return wholeCopy(copy, step, "that the round reads, and a round fetches nothing");
 }
 
 /** `copy`, or, once it is removed, the stop that names the objects it lacks: those the repository lacks are `needed`. */
-function wholeCopy(copy: ObjectCopy, step: Step, needed: string): ObjectCopy | { stop: string } {
+function wholeCopy(copy: ObjectCopy, step: Step, needed: string): ObjectCopy | Unmet {
   const lacks = lackedBy(copy, needed);
   if (lacks === null) return copy;
   copy.remove();
@@ -1383,16 +1395,10 @@ async function copyTrees(
   try {
     copy = await ports.copyTrees({ commits, trees });
   } catch (error) {
-    ports.output(`pharn-loop: cannot copy the trees to compare after ${stepName(step)}: ${message(error)}\n`);
-    return { stop: stepName(step), why: oneLine(error) };
+    const why = cannot(ports, step, (at) => `cannot copy the trees to compare after ${at}`, error);
+    return { stop: stepName(step), why };
   }
   return wholeCopy(copy, step, "that the driver compares, and a run fetches nothing");
-}
-
-/** Why the driver cannot go on after a step: the step its stop names, and in one line what the port said, when it failed. */
-interface Unmet {
-  stop: string;
-  why?: string;
 }
 
 /**
@@ -1504,6 +1510,7 @@ export function shownOtherwise(
  */
 function readChangedFiles(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   from: string | null,
@@ -1514,9 +1521,7 @@ function readChangedFiles(
     if (from === null) throw new Error("the step before it recorded no tree");
     return [...ports.changedFiles({ root: state.root, from, to: tree, objects })];
   } catch (error) {
-    ports.output(
-      `pharn-loop: cannot compare the work tree with the one ${stepName(step)} started from: ${message(error)}\n`,
-    );
+    failed.push(cannot(ports, step, (at) => `cannot compare the work tree with the one ${at} started from`, error));
     return "unreadable";
   }
 }
@@ -1525,13 +1530,11 @@ function readChangedFiles(
  * The files the index marks skip-worktree that the work tree does not hold after `step`, a later setup command, or
  * "unreadable" when the port could not say: why is written to the output.
  */
-function readLeftOutFiles(ports: Ports, state: RunState, step: Step): string[] | "unreadable" {
+function readLeftOutFiles(ports: Ports, failed: string[], state: RunState, step: Step): string[] | "unreadable" {
   try {
     return [...ports.leftOutFiles({ root: state.root })];
   } catch (error) {
-    ports.output(
-      `pharn-loop: cannot read the files the work tree leaves out after ${stepName(step)}: ${message(error)}\n`,
-    );
+    failed.push(cannot(ports, step, (at) => `cannot read the files the work tree leaves out after ${at}`, error));
     return "unreadable";
   }
 }
@@ -1549,11 +1552,17 @@ function withLeftOut(changed: string[], leftOut: readonly string[]): string[] {
  * why is written to the output. With `taken`, the stats taken before the reports were removed, only the directories'
  * times are taken again.
  */
-function readFileStats(ports: Ports, state: RunState, step: Step, taken?: FileStats): FileStats | "unreadable" {
+function readFileStats(
+  ports: Ports,
+  failed: string[],
+  state: RunState,
+  step: Step,
+  taken?: FileStats,
+): FileStats | "unreadable" {
   try {
     return ports.fileStats(taken === undefined ? { root: state.root } : { root: state.root, taken });
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the files the work tree held before ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot read the files the work tree held before ${at}`, error));
     return "unreadable";
   }
 }
@@ -1564,6 +1573,7 @@ function readFileStats(ports: Ports, state: RunState, step: Step, taken?: FileSt
  */
 function readWrittenFiles(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   before: FileStats,
@@ -1572,7 +1582,7 @@ function readWrittenFiles(
   try {
     return [...ports.writtenFiles({ root: state.root, before, named: changedFiles })];
   } catch (error) {
-    ports.output(`pharn-loop: cannot tell which files ${stepName(step)} wrote: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot tell which files ${at} wrote`, error));
     return "unreadable";
   }
 }
@@ -1587,6 +1597,7 @@ function readWrittenFiles(
  */
 function readNonTests(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   { commit, tree }: { commit: string; tree: string },
@@ -1598,7 +1609,7 @@ function readNonTests(
     const emptied = readNotCheckedOut(ports, state, commit, objects, true).map((path) => `${path}/`);
     return [...new Set([...files, ...emptied])];
   } catch (error) {
-    ports.output(`pharn-loop: cannot list the files ${stepName(step)} changed: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot list the files ${at} changed`, error));
     return "unreadable";
   }
 }
@@ -1607,12 +1618,18 @@ function readNonTests(
  * The tree of the work tree with the coverage and JUnit reports left out, before `step` removes them, or null when git
  * cannot read it: why is written to the output.
  */
-function readReportTree(ports: Ports, state: RunState, step: Step): string | null {
+function readReportTree(ports: Ports, failed: string[], state: RunState, step: Step): string | null {
   try {
     return ports.treeWithout(state.root, [state.coverage, ...state.junit], state.conversions);
   } catch (error) {
-    ports.output(
-      `pharn-loop: cannot read the work tree without its reports before ${stepName(step)}: ${message(error)}\n`,
+    failed.push(
+      cannot(
+        ports,
+        step,
+        (at) => `cannot read the work tree without its reports before ${at}`,
+        error,
+        errorCode(error) ?? oneLine(error),
+      ),
     );
     return null;
   }
@@ -1661,11 +1678,16 @@ function errorCode(error: unknown): string | null {
 }
 
 /** The ignored gate files of the work tree before `step`, or null when they cannot be read: why is written out. */
-function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record<string, string> | null {
+function readIgnoredGateFiles(
+  ports: Ports,
+  failed: string[],
+  state: RunState,
+  step: Step,
+): Record<string, string> | null {
   try {
     return ports.ignoredGateFiles({ root: state.root, watch: state.watch });
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the ignored gate files before ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot read the ignored gate files before ${at}`, error));
     return null;
   }
 }
@@ -1676,6 +1698,7 @@ function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record
  */
 async function readGitSettings(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   of: "repository" | "submodules",
@@ -1683,8 +1706,13 @@ async function readGitSettings(
   try {
     return await ports.gitSettings({ root: state.root, of, keep: keptByRound(state) });
   } catch (error) {
-    ports.output(
-      `pharn-loop: cannot read the ${of === "repository" ? "repository's" : "submodules'"} git settings before ${stepName(step)}: ${message(error)}\n`,
+    failed.push(
+      cannot(
+        ports,
+        step,
+        (at) => `cannot read the ${of === "repository" ? "repository's" : "submodules'"} git settings before ${at}`,
+        error,
+      ),
     );
     return null;
   }
@@ -1695,7 +1723,12 @@ async function readGitSettings(
  * be read: why is written to the output. Named there, since the run works on what the commits record. They count as the
  * person's: one that a turn of an earlier run left cannot be told from them.
  */
-async function readReplaced(ports: Ports, state: RunState, step: Step): Promise<Record<string, string> | null> {
+async function readReplaced(
+  ports: Ports,
+  failed: string[],
+  state: RunState,
+  step: Step,
+): Promise<Record<string, string> | null> {
   try {
     const replaced = await ports.replacedObjects({ base: state.base });
     const ids = Object.keys(replaced);
@@ -1707,17 +1740,22 @@ async function readReplaced(ports: Ports, state: RunState, step: Step): Promise<
     }
     return replaced;
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the replace refs before ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot read the replace refs before ${at}`, error));
     return null;
   }
 }
 
 /** Where the refs lead just before `step`, the run's first agent turn, or null when git cannot say: why is written to the output. */
-async function readRefs(ports: Ports, state: RunState, step: Step): Promise<Record<string, string> | null> {
+async function readRefs(
+  ports: Ports,
+  failed: string[],
+  state: RunState,
+  step: Step,
+): Promise<Record<string, string> | null> {
   try {
     return await ports.refs({ root: state.root });
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the refs before ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot read the refs before ${at}`, error));
     return null;
   }
 }
@@ -1728,6 +1766,7 @@ async function readRefs(ports: Ports, state: RunState, step: Step): Promise<Reco
  */
 async function readHidingRefs(
   ports: Ports,
+  failed: string[],
   { root, base, refsBeforeTurns: before, refsEarlier: earlier }: RunState,
   step: Step,
   commit: string,
@@ -1736,7 +1775,7 @@ async function readHidingRefs(
   try {
     return await ports.hidingRefs({ root, before, earlier, base, commit });
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the refs after ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot read the refs after ${at}`, error));
     return "unreadable";
   }
 }
@@ -1770,6 +1809,7 @@ async function readRefsLeft(
  */
 async function readSettingChanges(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   leaves: "nothing" | "hooks",
@@ -1783,7 +1823,7 @@ async function readSettingChanges(
     const before = submoduleSettings.settings;
     return [...changes, ...(await ports.gitSettingChanges({ root, of: "submodules", keep, before, leaves }))];
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the repository's git settings after ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot read the repository's git settings after ${at}`, error));
     return "unreadable";
   }
 }
@@ -1797,6 +1837,7 @@ async function readSettingChanges(
  */
 function readSubmodulesBeforeTurns(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
 ): Pick<RunState, "submodulesBeforeTurns" | "alteredSubmodulesBeforeTurns" | "notCheckedOutBeforeTurns"> | null {
@@ -1809,7 +1850,7 @@ function readSubmodulesBeforeTurns(
       notCheckedOutBeforeTurns: ports.notCheckedOut({ root, treeish, before: {} }),
     };
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the submodules before ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot read the submodules before ${at}`, error));
     return null;
   }
 }
@@ -1843,6 +1884,7 @@ function recordedCommits(ids: Readonly<Record<string, string>>): Record<string, 
  */
 function readUnrecorded(
   ports: Ports,
+  failed: string[],
   state: RunState,
   step: Step,
   commit: string,
@@ -1867,7 +1909,7 @@ function readUnrecorded(
     const absent = readNotCheckedOut(ports, state, commit, objects);
     return { unrecorded, notCheckedOut: absent.filter((path) => !named.has(path)) };
   } catch (error) {
-    ports.output(`pharn-loop: cannot compare the submodules with the commit of ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot compare the submodules with the commit of ${at}`, error));
     return "unreadable";
   }
 }
@@ -1876,13 +1918,17 @@ function readUnrecorded(
  * `from`, the commit the step before `step` left, when `commit`, the turn's, does not descend from it; null when it does;
  * "unreadable" when the port could not say: why is written to the output.
  */
-function readOffHistory(ports: Ports, step: Step, from: string, commit: string): string | null | "unreadable" {
+function readOffHistory(
+  ports: Ports,
+  failed: string[],
+  step: Step,
+  from: string,
+  commit: string,
+): string | null | "unreadable" {
   try {
     return ports.descends({ ancestor: from, commit }) ? null : from;
   } catch (error) {
-    ports.output(
-      `pharn-loop: cannot tell whether the commit of ${stepName(step)} descends from ${from}: ${message(error)}\n`,
-    );
+    failed.push(cannot(ports, step, (at) => `cannot tell whether the commit of ${at} descends from ${from}`, error));
     return "unreadable";
   }
 }
@@ -1987,11 +2033,34 @@ function squashTo(commit: string | null, state: RunState, ports: Pick<Ports, "sq
   return squashed;
 }
 
-/** The one line of `error` that a stop shows: the `cause` the port gives with it, else its first line. */
+/** The most characters of one error that a stop shows: the output holds all of it. */
+const MAX_LINE_CHARS = 2_000;
+
+/** The one line of `error` that a stop shows, cut: the `cause` the port gives with it, else its first line. */
 function oneLine(error: unknown): string {
-  if (error instanceof Error && typeof error.cause === "string") return error.cause;
-  return message(error).split("\n", 1)[0] ?? "";
+  const cause = error instanceof Error && typeof error.cause === "string" ? error.cause : undefined;
+  const line = cause ?? message(error).split("\n", 1)[0] ?? "";
+  return line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line;
 }
+
+/**
+ * Writes to the output `what` the driver could not read or compare at `step`, with the whole error, and gives it as the
+ * `why` of a stop says it, which names the step itself: in one line, with `said` of the error, shown and never read
+ * (CORE-1659).
+ */
+function cannot(
+  ports: Pick<Ports, "output">,
+  step: Step,
+  what: (at: string) => string,
+  error: unknown,
+  said = oneLine(error),
+): string {
+  ports.output(`pharn-loop: ${what(stepName(step))}: ${message(error)}\n`);
+  return `${what("this step")}: ${said}`;
+}
+
+/** The `why` of a stop for all that `failed` at its step, in the order it did; none for nothing. */
+const whyOf = (failed: readonly string[]): string | undefined => (failed.length === 0 ? undefined : failed.join("; "));
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -2027,11 +2096,16 @@ function readHead(ports: Pick<Ports, "head">, state: RunState): string | null {
 }
 
 /** HEAD and the tree id of the work tree after `step`, or null when git cannot read them: why is written to the output. */
-function readWorkTreeAfter(ports: Ports, state: RunState, step: Step): { commit: string; tree: string } | null {
+function readWorkTreeAfter(
+  ports: Ports,
+  failed: string[],
+  state: RunState,
+  step: Step,
+): { commit: string; tree: string } | null {
   try {
     return { commit: ports.head(state.root), tree: ports.tree(state.root, state.conversions) };
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the work tree after ${stepName(step)}: ${message(error)}\n`);
+    failed.push(cannot(ports, step, (at) => `cannot read the work tree after ${at}`, error));
     return null;
   }
 }

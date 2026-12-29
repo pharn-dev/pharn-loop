@@ -240,6 +240,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   cannot put the branch back, or not within 30 seconds, standard error, the summary and `status` say that the branch is at
   the squash and give the command that puts it back, to run before `resume` or `clean`. A `clean` that meets this keeps the
   run ([limits](./docs/LIMITS.md#the-driver-today)).
+- A run that stops because the driver could not read or compare something now says why in its stop, in `status` too
+  ([CORE-1659](https://linear.app/pharn-dev/issue/CORE-1659)), such as `terminal (git-error): build (iteration 1): cannot
+  compare the gate with the base after this step: …`. The stop named the step alone: the reason was on standard error, which
+  `status` does not show. It is one line for each thing that failed, cut past 2,000 characters, with a control character
+  shown as its escape.
 - Git LFS or git-crypt that did not end while the driver read the work tree, or checked a round's commit out, held the run
   for good, and went on running after SIGTERM to the driver ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). So did a
   git that waited for a FIFO which a gate command left in the place of a `.gitignore` or a `.gitattributes`. Each such git

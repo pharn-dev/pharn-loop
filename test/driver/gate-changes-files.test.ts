@@ -21,6 +21,7 @@ import {
   printedRunId,
   readRunState,
   runCli,
+  stopShown,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
@@ -571,9 +572,15 @@ describe("a work tree the driver cannot compare with the one the command started
       "take the stat of its files before the command",
       "fileStats",
       'cannot read the files the work tree held before entry gate "true": no stat',
+      "cannot read the files the work tree held before this step: no stat",
     ],
-    ["tell which files the command wrote", "writtenFiles", 'cannot tell which files entry gate "true" wrote: no stat'],
-  ] as const)("when it cannot %s, stops the run terminal (git-error), and says why", async (_name, port, said) => {
+    [
+      "tell which files the command wrote",
+      "writtenFiles",
+      'cannot tell which files entry gate "true" wrote: no stat',
+      "cannot tell which files this step wrote: no stat",
+    ],
+  ] as const)("when it cannot %s, stops the run terminal (git-error), and says why", async (_name, port, said, why) => {
     const repo = newRepo();
     const fails = (): never => {
       throw new Error("no stat");
@@ -581,7 +588,8 @@ describe("a work tree the driver cannot compare with the one the command started
     const ports = fixturePorts(repo, port === "fileStats" ? { fileStats: fails } : { writtenFiles: fails });
     const state = await startRun(fixtureRun(repo, { gates: ["true"] }), ports);
 
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'entry gate "true"' });
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'entry gate "true"', why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): entry gate "true": ${why}`);
     expect(state.steps.at(-1)).toMatchObject({ kind: "entry", exitCode: 0, changedFiles: [], writtenFiles: null });
     expect(ports.collected()).toContain(`pharn-loop: ${said}\n`);
   });
@@ -595,7 +603,9 @@ describe("a work tree the driver cannot compare with the one the command started
     });
     const state = await startRun(fixtureRun(repo, { gates: ["true"] }), ports);
 
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'entry gate "true"' });
+    const why = "cannot compare the work tree with the one this step started from: git cannot read the trees";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'entry gate "true"', why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): entry gate "true": ${why}`);
     expect(state.steps.at(-1)).toMatchObject({ kind: "entry", changedFiles: null, writtenFiles: null });
     expect(ports.collected()).toContain(
       'pharn-loop: cannot compare the work tree with the one entry gate "true" started from: git cannot read the trees\n',
