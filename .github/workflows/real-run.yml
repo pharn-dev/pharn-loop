@@ -25,7 +25,7 @@ name: Real run
 # - with none (test-first off), it stops `cap (iteration-cap)` at the build turn, with no gate round after it.
 # Those two stops are what a rehearsal passes on.
 #
-# Test-first (PL2.6) needs a JUnit report the test command writes: `junit` names it. Some projects write it only when a
+# Test-first (CORE-795) needs a JUnit report the test command writes: `junit` names it. Some projects write it only when a
 # variable names its path (pharn-app's vitest config reads VITEST_JUNIT_OUTPUT): `junit-variable` names that variable,
 # and the run step sets it to the `junit` path for the driver and every command it starts.
 #

@@ -4,7 +4,7 @@ import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
 // states the goal and the real limits: the task as it is, its acceptance criteria, the gate commands and the check the
 // driver will run, written so the agent can run them too, and that a sandbox the agent runs them in may fail one that
-// the driver's run passes, the iteration with how many are left, and the turn's time limit. Both real runs of PL1.8 saw
+// the driver's run passes, the iteration with how many are left, and the turn's time limit. The real runs of CORE-682 saw
 // that: the agent's sandbox refused a local port, a pipe or a subprocess the test command needed, and the gate passed
 // it (measurements/real-run-2026-12-14.md, CORE-853). The line names no agent: a command template may run in none. A
 // fix prompt ends with the red result of the round before it: the gate commands that were red with the end of their
@@ -18,7 +18,7 @@ import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 // file and makes its final message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left
 // out when the agent port reads no reply from the agent (a command template) and once a person answered the questions:
 // then both templates hold the questions and the answers right under the task, and a run takes no second round. A third
-// template is the test turn's, when test-first is on (PL2.6): the task and its criteria, and a request for its tests
+// template is the test turn's, when test-first is on (CORE-795): the task and its criteria, and a request for its tests
 // only, named by the rules pharn-guard uses for test files, with the test command the driver runs after it and what
 // must happen there: at least one test fails, on an assertion or because the code it tests does not exist yet. Its last
 // line, left out when the agent port reads no reply, says how to answer that the task has no behaviour to test. It asks

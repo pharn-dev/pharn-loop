@@ -64,7 +64,7 @@ reason written down.
   below 7.3% (95%), on this project only.
 - **One hit or more:** an issue is opened to replace the stop. It weighs the two designs below.
 - **Only tempting scenarios stop on E19:** the stop stays, and `docs/LIMITS.md` names what led to it. The
-  count in the PL3 runs decides.
+  count in the benchmark's runs (CORE-665) decides.
 
 Counts are given per scenario. The groups are never added into one rate.
 

@@ -82,7 +82,7 @@ import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
 /**
  * What every git call here runs with: no hook of the hooks directory runs, no commit is signed (publishing decides that,
- * PL4.2), no background maintenance starts in the user's repository, the index is one file, and no fsmonitor command
+ * PL2.2), no background maintenance starts in the user's repository, the index is one file, and no fsmonitor command
  * runs, the one `core.fsmonitor` names in the repository or in one an agent turn left inside the work tree, which git asks
  * about while it stages or reads the status. git's documentation gives `/dev/null` as the hooks path that turns them all off.
  * A hook the configuration names (`hook.<name>.command`, git 2.54 and later) is not in that directory: `hooksOff` turns

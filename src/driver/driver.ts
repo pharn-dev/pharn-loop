@@ -160,7 +160,7 @@ import { tailText } from "./tail.js";
 // (agent-unsupported) with no step run. `resumeRun` and `answerRun` ask again before they go on, since they may run with
 // another PATH, and so another agent: when it does not, they refuse and change nothing, so the run can go on once the
 // agent is updated. Within one driver the port is not asked again before each turn.
-// Test-first (PL2.6): while the entry round has not found the test command, the tests port counts the JUnit reports the
+// Test-first (CORE-795): while the entry round has not found the test command, the tests port counts the JUnit files the
 // run names after each entry command; the machine takes the first command after which one is there. The test turn is
 // an agent turn like the others, before the build turn. One that replied that the task has no behaviour to test and
 // left HEAD and the work tree as they were is not committed; any other is, and the `nonTestFiles` port names the files

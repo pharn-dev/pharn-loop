@@ -1,4 +1,4 @@
-// A build turn can answer with questions when the task is unclear: the acceptance criteria of PL1.13 (CORE-791), on the
+// A build turn can answer with questions when the task is unclear: the acceptance criteria of CORE-791, on the
 // real driver. `claude` and `codex` are played by test/support/fake-agent.mjs with `rawMessage`, so the agent's final
 // message is what the stub agent prints, as it is. How a reply is read is in test/unit/reply.test.ts, E13 and A1 in
 // test/unit/machine.test.ts.

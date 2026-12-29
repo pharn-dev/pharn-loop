@@ -1,4 +1,4 @@
-// The configuration file .pharn/loop.json (PL1.9, CORE-698): read from the commit the run starts from, validated
+// The configuration file .pharn/loop.json (CORE-698): read from the commit the run starts from, validated
 // against the schema, and each of its values given on the command line instead wins over it. A run with no file at all
 // is every other driver test.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

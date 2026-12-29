@@ -1,7 +1,7 @@
 // A run works in its own worktree, on its own branch, and never touches the developer's checkout. It commits every
 // agent turn, squashes a green run into one commit, pushes nothing, and `clean` removes what it left but its branch:
 // of one run, or of every run that has stopped.
-// The acceptance criteria of PL1.3 (CORE-677) are the first four tests.
+// The acceptance criteria of CORE-677 are the first four tests.
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {

@@ -1,4 +1,4 @@
-// The configuration file's schema and its validator (PL1.9, CORE-698). The schema file is the one definition of the
+// The configuration file's schema and its validator (CORE-698). The schema file is the one definition of the
 // keys: these tests hold the parser, the code's limits and docs/configuration.md to it.
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
@@ -120,9 +120,9 @@ describe("every key but the file-only ones has a command-line form", () => {
     }
     // And the parser takes nothing else but --help, --version, --task-file, run's --accept-host-execution, init's
     // --force and --check, answer's --answer-file and clean's --dry-run. --task-file has no key on purpose: a task in
-    // the configuration would be a file of the repository holding it, and a run's task is never committed (PL1.10).
+    // the configuration would be a file of the repository holding it, and a run's task is never committed (CORE-699).
     // Nor has --answer-file: answers belong to one run. Nor has --accept-host-execution: a key read from the base
-    // commit would let whoever commits to the repository accept every developer's host for them (PL2.5).
+    // commit would let whoever commits to the repository accept every developer's host for them (CORE-687).
     expect(Object.keys(OPTIONS).sort()).toEqual(
       [
         "help",

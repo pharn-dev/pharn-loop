@@ -1,4 +1,4 @@
-// `pharn-loop init` in a real git repository (PL1.12, CORE-790): what it writes, that a second init changes nothing,
+// `pharn-loop init` in a real git repository (CORE-790): what it writes, that a second init changes nothing,
 // that a file changed by hand is kept, and that it writes nothing outside the repository.
 import { execFileSync } from "node:child_process";
 import {

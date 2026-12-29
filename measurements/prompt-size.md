@@ -42,7 +42,7 @@ questions and the answers are text from outside, and only the block's own words 
 - The budget leaves 35 bytes. Text added to a template beyond that needs a new measurement
   (AGENTS.md, rule 5).
 
-## What changed with PL1.13
+## What changed with CORE-791
 
 A build turn may now reply with questions instead of a change when its task is too unclear
 ([CORE-791](https://linear.app/pharn-dev/issue/CORE-791)). The build template ends with one more
@@ -57,7 +57,7 @@ raised: the largest prompt went from 952 bytes to 989.
 Whether agents ask when they should, and only then, is not measured (PL3.2,
 [`docs/LIMITS.md`](../docs/LIMITS.md#the-driver-today)).
 
-## What changed with PL1.10
+## What changed with CORE-699
 
 A run now finds its acceptance criteria in its task, and takes at most 16
 ([CORE-699](https://linear.app/pharn-dev/issue/CORE-699)). The rows with criteria were measured with
@@ -68,7 +68,7 @@ not change, and the budget was not raised: the largest prompt went from 934 byte
 ## What changed since 2026-12-13
 
 Every row grew by 141 bytes, the line that says a sandbox may fail a gate command the driver's run
-passes. Both real runs of PL1.8 are the measurement it needs
+passes. Both real runs of CORE-682 are the measurement it needs
 ([record](./real-run-2026-12-14.md#what-else-the-transcripts-show),
 [CORE-853](https://linear.app/pharn-dev/issue/CORE-853)). Each agent ran the target's test command
 in its own sandbox, where it failed, and the gate passed it. Each ended its turn saying the suite
@@ -76,7 +76,7 @@ was still red. The budget was not raised: the largest prompt went from 793 bytes
 
 ## What it does not say
 
-- Whether an agent does better with more words or fewer. The real runs of PL1.8 show only that,
+- Whether an agent does better with more words or fewer. The real runs of CORE-682 show only that,
   without the sandbox line, both agents reported the red of their own sandbox as the suite's.
   Whether the line changes what an agent does is not measured.
 - How long the task, the commands or the red output are. They have limits of their own, or none.

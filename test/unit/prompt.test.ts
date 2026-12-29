@@ -1,5 +1,5 @@
 // The agent prompt fits on one screen (CONSTITUTION.md, rule 5): it states the goal, its criteria and the real limits. The
-// acceptance criteria of PL1.7 (CORE-681), with the byte budget of the templates. Raising the budget needs a measurement
+// acceptance criteria of CORE-681, with the byte budget of the templates. Raising the budget needs a measurement
 // (AGENTS.md, rule 5).
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
@@ -311,7 +311,7 @@ describe("the agent prompt", () => {
   });
 
   test("of a build turn states the run's acceptance criteria under the task as it is", () => {
-    // The checklist stays in the task: the criteria under it are what the command line read from it (PL1.10).
+    // The checklist stays in the task: the criteria under it are what the command line read from it (CORE-699).
     const task = "fix the login\n\n- [ ] 429 after five failures\n  - [x] a log line";
     const criteria = ["429 after five failures", "a log line"];
     const state = sampleState({ task, criteria, phase: "build", iteration: 1 });
@@ -350,7 +350,7 @@ describe("the agent prompt", () => {
     expect(prompt).toContain(`\n- "test"\nThey run with "node_modules/.bin" first on the PATH.\n${SANDBOX_LINE}\n`);
   });
 
-  // In both real runs of PL1.8 the agent ran the test command in its own sandbox, where it failed, and the driver's run
+  // In the real runs of CORE-682 the agent ran the test command in its own sandbox, where it failed, and the driver's run
   // passed it (measurements/real-run-2026-12-14.md, CORE-853). The prompt does not let the agent take its own result for
   // the gate's: it says so, under the gate commands and their PATH, before the check.
   test.each([
@@ -725,7 +725,7 @@ describe("the agent prompt", () => {
   });
 });
 
-describe("the questions of an unclear task (PL1.13)", () => {
+describe("the questions of an unclear task (CORE-791)", () => {
   const answers = { questions: ["Which route?", "Per user or per IP?"], text: "Only /login, per IP" };
 
   test("a build turn after the answers states them under the task, and no longer says how to ask: one round per run", () => {
@@ -757,7 +757,7 @@ describe("the questions of an unclear task (PL1.13)", () => {
   });
 });
 
-describe("the test turn's template (PL2.6)", () => {
+describe("the test turn's template (CORE-795)", () => {
   const criteria = Array.from({ length: MAX_CRITERIA }, (_, index) => `criterion ${index} holds`);
   const facts: PromptFacts = {
     task: TASK,

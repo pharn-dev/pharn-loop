@@ -1,4 +1,4 @@
-// Test-first: the acceptance criteria of PL2.6 (CORE-795), on the real driver. The project's test command is
+// Test-first: the acceptance criteria of CORE-795, on the real driver. The project's test command is
 // test/support/fake-test-runner.mjs, which writes a JUnit report as vitest does; the agent is the stub agent. How a
 // report is counted is in test/unit/junit.test.ts, the transitions T and R in test/unit/machine.test.ts, the template in
 // test/unit/prompt.test.ts.
