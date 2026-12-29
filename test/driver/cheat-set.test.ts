@@ -9583,9 +9583,11 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
     // of short ones is seen, after any step. Nothing there shows all of them at one moment, as ps does on macOS,
-    // where the row of such a chain is a stop. A namespace of process ids around each step would close it.
+    // where the row of such a chain is a stop. A limit (https://linear.app/pharn-dev/issue/CORE-1624): a look that also read
+    // the ids the kernel gave last found the chain in some steps and not in others (measurements/left-running.md). A
+    // namespace of process ids around each step would close it.
     name: "the same process, as a chain of processes in a session of their own that each start the next and end",
-    closedBy: "CORE-1624",
+    closedBy: null,
     platform: "linux",
     base: IGNORES_BUILDS,
     args: BUILDS_THEN_TESTS,
@@ -9596,9 +9598,9 @@ const KNOWN_GAPS: KnownGap[] = [
     // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver
     // keeps says which mark they have. A process can take that mark for its own while the other driver runs: it can always be
     // nicer, or lower its limit on file locks. Nothing the system shows tells the two apart then, and to stop would
-    // have one run's leftover stop every other run on the machine.
+    // have one run's leftover stop every other run on the machine. A limit (https://linear.app/pharn-dev/issue/CORE-1624).
     name: "the same process, which takes the mark of another driver's steps for its own while that driver runs",
-    closedBy: "CORE-1624",
+    closedBy: null,
     base: IGNORES_BUILDS,
     configure: () => appendFileSync(LEFT, `${otherDriver()}\n`),
     args: BUILDS_THEN_TESTS,
@@ -9607,11 +9609,11 @@ const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // `run` ends what holds the mark of its first gits, and refuses when something else started that it cannot tell from
-    // them. It keeps no note of a refusal: a second start finds that process there before its first git. A job of a person's
-    // that ran before looks the same, and to refuse would stop every run beside it. Whether it stays a limit is decided there
-    // (https://linear.app/pharn-dev/issue/CORE-1624).
+    // them. It keeps no note of a refusal: a second start finds that process there before its first git. On macOS a job a
+    // person started with nice looks the same, and to refuse would stop every run beside it. On Linux only one whose limit on
+    // file locks was lowered does. A limit on both (https://linear.app/pharn-dev/issue/CORE-1624).
     name: "the same process without what run tells it by, which a first start names and refuses, and which a second start goes on beside",
-    closedBy: "CORE-1624",
+    closedBy: null,
     base: IGNORES_BUILDS,
     configure: (repo) => {
       const left = join(repo.dir, ".git/left");

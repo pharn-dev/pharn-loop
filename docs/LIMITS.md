@@ -706,20 +706,25 @@
   - **Code that a process an earlier start of `run` named and refused to start beside writes where git ignores it,
     while the gate runs.** `run` ends what its first gits left running when it can show that they started it. When
     such a process took off what shows it, `run` names it and refuses to start. It keeps no note of that: a second
-    start finds the process there before its first git, and goes on beside it: a job of yours that ran
-    before looks the same, on macOS any one started with `nice`, and to refuse would stop every run beside it. Whether it
-    stays so is to be decided ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). So end the
-    process that the message names before you start again.
+    start finds the process there before its first git, and goes on beside it. This is a limit
+    ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). On macOS a job of yours started with `nice` looks the
+    same: nothing `ps` or `lsof` shows tells the two apart
+    ([measured](../measurements/left-running.md#a-leftover-beside-a-persons-job)), and to refuse would stop every run beside
+    one. On Linux, by reasoning alone, only a job whose limit on file locks was lowered does, and `run` goes on there too:
+    to refuse there is [CORE-1652](https://linear.app/pharn-dev/issue/CORE-1652). That process runs as your user, so it
+    could delete a note of the refusal. So end the process that the message names before you start again.
   - **The same code, written by a process that took the mark of another run's steps for its own while that run goes
     on.** What a step of another pharn-loop leaves is that run's to end, so it does not stop yours. A process can
     always be nicer, or lower its limit on file locks, to the value the other run gives its steps (item on what a step
-    leaves running, below). It has to be one that such a run gives: a value the turn makes up stops the run. Whether it stays so is to be decided ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing the system shows tells the two apart then, and to stop would have what one run leaves stop every
-    other run on the machine.
+    leaves running, below). It has to be one that such a run gives: a value the turn makes up stops the run. This is a limit
+    ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): on macOS a process that node or Python started for a step
+    of the other run shows that run's value and nothing more, as this one does, on Linux both show a number of that run's,
+    and to stop would have what one run leaves stop every other run on the machine.
   - **The same code, written on Linux by a chain of processes that each start the next and end within a millisecond or
     two.** Linux lists the ids of the processes first and each is read after, so a look sees none of the chain, after any
-    step. Whether it stays so is to be decided
-    ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing there shows all of them at one moment, as `ps` does on macOS, where such a chain stops
-    the run. A namespace of process ids around each step would close it.
+    step, and the run goes on. This is a limit ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing there
+    shows all of them at one moment, as `ps` does on macOS, where such a chain stops the run. A look that also read the
+    process ids the kernel gave last found it in some steps and not in others (item on what a step leaves running, below).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too, or, when the launcher pnpm writes for a program
     started pharn-loop, one in the checkout that the `NODE_PATH` it sets leads to. A round starts from the commit alone
@@ -3214,7 +3219,12 @@
     `terminal (interrupted-agent-turn)` and names it, else `resume` refuses while it runs.
   - Not covered: on Linux a chain of processes that each start the next and end within a millisecond or two, after any step,
     a known gap that the cheat fixture set holds. Linux lists the ids of the processes first and each is read after, so a
-    look sees none of the chain. It would take a namespace of process ids around each step.
+    look sees none of the chain. A look that after its list also read the ids the kernel gave last (`/proc/loadavg`) was
+    tried on GitHub's Linux runner on 2026-12-27: it found such a chain in 8 of 10 steps in one run of the tests, and in
+    10 of 10 in the next, with the same look ([measured](../measurements/left-running.md#a-chain-of-short-processes-on-linux),
+    [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). It is not used: a look that finds the chain only sometimes
+    has one change stop a run and pass the next, and a green run would not say which it was. To close it takes a namespace
+    of process ids around each step.
   - Not covered: a process that a service outside the run starts for a step, such as launchd, `systemd --user`, cron, a
     container daemon or a tmux server that ran before, since it is no process of the step's (`--sandbox`,
     [CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); root, also through a `sudo` with no password, as on

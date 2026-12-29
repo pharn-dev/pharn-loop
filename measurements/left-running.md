@@ -84,3 +84,30 @@ another profile did not start there.
 Read, not run, on 2026-12-27: the public profiles of Letta Code (its `isolatePid` option), cabin, raptor and limen deny
 `process-info*`. mise's does too, and allows `process-info-listpids`. Those of Codex, Anthropic's sandbox-runtime, Gemini CLI
 and nono do not. Not measured: another macOS than 27.
+
+## A chain of short processes on Linux
+
+Linux lists the ids of the processes first and each is read after, so of a chain of processes that each start the next and
+end, a list shows none: each is gone when its turn comes ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). The
+kernel says which id it gave last (`/proc/loadavg`). So a look was tried that after its list read the last 8 ids, again and
+again until three tries brought no new one, and 100 times at most.
+
+Measured on 2026-12-27 by the tests of [#148](https://github.com/pharn-dev/pharn-loop/pull/148) on GitHub's Linux runner
+(Ubuntu 26.04), with the same look in both runs. Each step left one chain of perl processes, and it counts as found when the
+driver still saw the chain as it gave up on it, after 5 s:
+
+| Run of the tests | Each process waits a millisecond | Each waits for nothing |
+| --- | --- | --- |
+| [first](https://github.com/pharn-dev/pharn-loop/actions/runs/52115942650) | 8 of 10 steps | 8 of 10 steps |
+| [second](https://github.com/pharn-dev/pharn-loop/actions/runs/52125765644) | 10 of 10 steps | 10 of 10 steps |
+
+In the four steps of the first run where it was not found, the look said nothing of it. So it finds a chain in some steps
+and not in others, and it was taken out: a check gives the same answer each time or is not one. The code and its test are in
+[fc85bca](https://github.com/pharn-dev/pharn-loop/commit/fc85bca991dfa37358aad328463c0d739480009c). Not measured: a chain
+written in C, and a namespace of process ids around each step, which would show all of a chain.
+
+## A leftover beside a person's job
+
+Whether anything tells a process that took off what shows whose it is from a job a person started with `nice`, once the shell
+of each has ended. Compared by hand on 2026-12-27, on macOS 27.0.1, side by side: `ps` gave the same parent (1), user, nice
+value, terminal, state and flags for both, and `lsof` the same files. So a second `run` goes on beside either.

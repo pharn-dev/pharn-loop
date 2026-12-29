@@ -159,7 +159,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. And on macOS `resume` refuses in
   every sandbox where `ps` does not start, when a step was cut off or the run stopped on what a turn left running: that can
   run outside the sandbox and be hidden there. Resume the run outside it. When the step cut off was an agent turn, the run
-  stops for good, as anywhere: start a new one outside the sandbox.
+  stops for good, as anywhere: start a new one outside the sandbox. After such a run the next `run`, and `clean` of that
+  one, refuse there too, until you call one outside it or `pharn-loop git-settings accept` takes what it left as yours.
 - A project whose lcov report is larger than 64 MB can no longer be run
   ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops `terminal (check-error)`, before any agent
   turn when the base's own report is that large, and names the size. Such a report was read before when the memory was
@@ -299,9 +300,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   commit, once that process has ended. MCP servers, hooks and plugins of the agents were not measured. Runs side by side do
   not stop each other. A step takes about 25 to 40 ms longer on macOS
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/left-running.md)). Not covered
-  ([limits](./docs/LIMITS.md#the-driver-today)): a process that a service outside the run starts, root, on Linux a chain of
-  processes that each start the next and end at once, and one that a first `run` named and refused and that still runs at the
-  second.
+  ([limits](./docs/LIMITS.md#the-driver-today), [CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): a process that a
+  service outside the run starts, root, on Linux a chain of processes that each start the next and end at once, one that takes
+  the mark of another run's steps while that run goes on, and one that a first `run` named and refused and that still runs at
+  the second.
 - A turn, or a test, can no longer have a gate command that checks only what changed pass over the change
   ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). With `origin/main`, `main` or a tag moved to the turn's own commit,
   `git diff origin/main...` found nothing to check. A branch, tag or remote-tracking ref that holds part of the run's change that it
