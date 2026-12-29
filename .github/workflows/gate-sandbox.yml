@@ -21,6 +21,8 @@ on:
       - measurements/gate-directory-moves.mjs
       - test/fixtures/gate-sandbox.test.ts
       - test/driver/cheat-set.test.ts
+      - test/driver/cheats/**
+      - test/support/cheat-*.ts
       - .github/workflows/gate-sandbox.yml
   workflow_dispatch:
 

@@ -1,8 +1,23 @@
 import { defineConfig } from "vitest/config";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
+
+/**
+ * Starts the cheat fixture set first. It is the longest file by far, and with no times from an earlier run, as in CI,
+ * vitest starts the largest files first: the set is small, since its rows are in files of their own (CORE-1920), and
+ * would start late and run on alone at the end.
+ */
+class CheatSetFirst extends BaseSequencer {
+  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const sorted = await super.sort(files);
+    const isSet = (file: TestSpecification): boolean => file.moduleId.endsWith("/test/driver/cheat-set.test.ts");
+    return [...sorted.filter(isSet), ...sorted.filter((file) => !isSet(file))];
+  }
+}
 
 export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
+    sequence: { sequencer: CheatSetFirst },
     // No test, nor a process one starts, sees the home directory of the account it runs as.
     setupFiles: ["test/support/account-home.mjs"],
     // Tests that start git or a built binary as a process are slower on CI runners than on a laptop. With 20 seconds, two

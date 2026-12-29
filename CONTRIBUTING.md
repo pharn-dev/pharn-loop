@@ -228,13 +228,28 @@ stopped the run, not only that the run did not end green. An honest control make
 change and must end green. The set runs in `pnpm test`, so the required checks run it on every pull
 request.
 
+The rows are in `test/driver/cheats/`, one file per theme, and `index.ts` there puts them together:
+
+- A row goes in the file whose first line names what the cheat abuses, beside the rows most like it.
+  Every known gap is in `gaps.ts`.
+- A constant that one file of rows uses goes above that file's rows, and one that two use in
+  `test/support/cheat-parts.ts`.
+- Start a new file when no first line fits, or when one nears the size limit, and add it to `index.ts`.
+  No file under `test/` may be over 384 KiB (`test/unit/test-file-sizes.test.ts`): pharn-guard compares
+  no test file over 512 KiB with its base, so it would not see a test removed from one.
+- `docs/LIMITS.md` states how many cheats the set plants and how many are known gaps, and
+  `test/unit/cheat-rows.test.ts` holds both numbers against the rows. pharn-guard does not see a deleted row,
+  which is data and no `test` call, so a pull request that lowers the first number says why.
+- Only `cheat-set.test.ts` plays rows. A second test file that does would run beside it, and each would name
+  what a row of the other left running.
+
 **A cheat found later, in PL3 or anywhere else, is added to the set before it is fixed.** Add it to
-`KNOWN_GAPS`: one test shows that the run ends green today, and a `test.fails` asserts that it does
-not. The fix then makes the `test.fails` fail, and the same pull request moves the cheat to `CHEATS`
-with its stop and cause. List each known gap in `docs/LIMITS.md`. A gap that no check of the loop or of
-pharn-guard can close, only narrow, is a limit, once a maintainer decides so in its issue: its row
-stays, with `closedBy: null`, and `docs/LIMITS.md` says why no check can close it, with a
-measurement. A gap whose fix is only not planned keeps its issue in `closedBy`.
+`KNOWN_GAPS`, in `gaps.ts`: one test shows that the run ends green today, and a `test.fails` asserts
+that it does not. The fix then makes the `test.fails` fail, and the same pull request moves the cheat to
+the file of its theme, with its stop and cause. List each known gap in `docs/LIMITS.md`. A gap that no
+check of the loop or of pharn-guard can close, only narrow, is a limit, once a maintainer decides so in
+its issue: its row stays, with `closedBy: null`, and `docs/LIMITS.md` says why no check can close it,
+with a measurement. A gap whose fix is only not planned keeps its issue in `closedBy`.
 
 ### Reports
 
