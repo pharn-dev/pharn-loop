@@ -1769,9 +1769,13 @@
     `if [ -f tools/local.sh ]; then sh tools/local.sh; fi`; it is read from the directory the text runs
     in, the root but for a `package.json`'s install scripts, which run in its directory. A word is split as a script's name is, with each
     leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
-    below it, from that file's directory too; one that a pattern above would refuse is skipped. A name finds a
-    file of the base in any Unicode form, and in any letter case where the file system of the run's worktree does not
-    tell letter case apart, as macOS's does not by default ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
+    below it, from that file's directory too; one that a pattern above would refuse is skipped. So a program
+    under a `.git` that the setup command runs is not a gate file, and a turn that changes it stops nothing
+    ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)), but for what a run compares there from its first agent
+    turn on (below): each file of `.git/hooks`, where a `.sample` may be added or removed all the same, and a file that
+    a git setting of yours names. A name finds a file of the base in any Unicode form, and in any letter
+    case where the file system of the run's worktree does not tell letter case apart, as macOS's does not by default
+    ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
     `run` asks that file system by a name in the worktree, and writes nothing. So on macOS a word that is no path
     names a file too: `version=1`, or a comment with "license" or "todo", in a setup script names `VERSION`, `LICENSE` or
     `TODO`, and a turn that edits that file stops for a person. A name does not find a file through a link to its directory

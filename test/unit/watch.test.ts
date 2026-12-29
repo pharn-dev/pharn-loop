@@ -567,6 +567,50 @@ describe("setupReach", () => {
     ]);
   });
 
+  test("names nothing under a .git, which no commit holds, and does not ask the base for it", () => {
+    const asked: string[] = [];
+    const base: SetupBase = {
+      read: (path) => {
+        asked.push(path);
+        return path.startsWith("sub/") ? undefined : null;
+      },
+      ahead: (paths) => {
+        asked.push(...paths);
+      },
+      manifests: [],
+    };
+    for (const setup of [
+      "sh .git/x.sh",
+      ".git/x.sh",
+      "sh ./.GIT/hooks/x.sh",
+      "sh lib/.git/x.sh",
+      "sh .git",
+      "cat sub/.git/config",
+    ]) {
+      expect(setupFiles(setup, null, base), setup).toEqual([]);
+    }
+    expect(asked.filter(namesGitDirectory)).toEqual([]);
+    // Nor from a followed file, or from a package's directory.
+    expect(setupFiles("sh setup.sh", null, holding({ "setup.sh": "sh .git/x.sh\n" }))).toEqual(["setup.sh"]);
+    const installs = holding({ "pkgs/a/package.json": manifestOf({ postinstall: "sh ../../.git/x.sh" }) });
+    expect(setupFiles("npm ci", manifestOf({}), installs)).toEqual([]);
+  });
+
+  test("still names what a commit can hold, whatever the word", () => {
+    // The word has a .git part, and the path it leads to has none.
+    const beside = holding({ "tools/run.sh": "sh .git/../setup.sh\n", "tools/setup.sh": "" });
+    expect(setupFiles("sh tools/run.sh", null, beside)).toEqual(["tools/run.sh", "tools/setup.sh"]);
+    // Where letter case is not told apart, the run finds this file by the word (foldedPath), and a commit can hold it.
+    const folding: SetupBase = {
+      ...holdingFiles(".g\u0131t/x.sh"),
+      nameOf: (path) => (path === ".git/x.sh" ? ".g\u0131t/x.sh" : path),
+    };
+    expect(setupFiles("sh .git/x.sh", null, folding)).toEqual([".g\u0131t/x.sh"]);
+    for (const path of [".github/x.sh", "x.git/y.sh", "git~1/z.sh", ".g\u0131t/x.sh"]) {
+      expect(setupFiles(`sh ${path}`, null, holding()), path).toEqual([path]);
+    }
+  });
+
   test("names nothing the base does not hold but a program a text runs, which a turn could add", () => {
     expect(setupFiles("npm ci", null, holding())).toEqual([]);
     expect(setupFiles("cat notes.txt > out.log", null, holdingFiles("other.sh"))).toEqual([]);
