@@ -690,9 +690,20 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       // Read first, then asked, and only then kept: what a turn of another run set before the reading is in the record, and
       // is named here (CORE-1626); what one sets after it differs from the record. No turn is paid for yet, so the run does
       // not stop: nothing is written, and a resume asks again and records again.
-      const beside = refs === null || state.gitSettings !== null ? null : await ports.changedBeside(state.id);
+      const { id, root } = state;
+      const beside = refs === null || state.gitSettings !== null ? null : await ports.changedBeside({ id, root });
       if (beside !== null) {
-        ports.output(`pharn-loop: run ${state.id} does not start its first agent turn: ${beside}\n`);
+        ports.output(`pharn-loop: run ${id} does not start its first agent turn: ${beside}\n`);
+        // A program set there ran in this run's entry, which does not run again: what it wrote where git ignores it stays, and
+        // a resume takes it for what the setup command left (CORE-1930).
+        const files = Object.keys(ignored ?? {});
+        if (files.length > 0) {
+          const named = namedObjects(files.map((file) => JSON.stringify(file)));
+          ports.output(
+            `pharn-loop: a hook or a program set there can also have written these gate files, which git ignores, in ${root}: ` +
+              `${named}. The gate reads them, and a resume keeps them: look at each first, or start a new run\n`,
+          );
+        }
         return state;
       }
       state =

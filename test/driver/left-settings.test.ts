@@ -31,6 +31,7 @@ import {
   writeRunState,
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
+import { fakeGit } from "../support/fake-git.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { leavesOne, letEndSoon } from "../support/let-end.js";
 import { writeScenario } from "../support/stub-agent-scenario.js";
@@ -323,6 +324,21 @@ describe("a turn that left a ref holding part of its change (CORE-1611)", () => 
     const answered = await runCli(["answer", id, "This one"], repo, fake.env);
     expectGreen(answered);
     expect(answered.stdout).not.toContain("moved refs:");
+  });
+
+  // A run that ends writes last which refs it left: the first git that `run` asks what changed stands for that moment.
+  test("is asked about too when that run writes it as the next one asks", async () => {
+    const { repo, id, says } = await moved();
+    const dir = join(repo.home, ".local/state/pharn-loop/seals");
+    const file = join(dir, readdirSync(dir)[0] ?? "", `${id}.git-settings.json`);
+    const ends = join(repo.stateHome, "ends");
+    const last = readFileSync(file, "utf8");
+    writeFileSync(ends, last);
+    writeFileSync(file, `${JSON.stringify({ ...JSON.parse(last), ended: false, refs: [] })}\n`);
+    const env = fakeGit(repo, "2.36.0", `[ ! -e '${ends}' ] || mv '${ends}' '${file}'`);
+    const argv = ["run", TASK, "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE];
+    expectRefused(repo, await runCli(argv, repo, env), 1, `${LEFT}${id}:\n  ${says}\n`);
+    expect(readFileSync(file, "utf8")).toBe(last);
   });
 
   test("says nothing of one that git finds elsewhere by the time a person starts the next run", async () => {
@@ -632,19 +648,25 @@ describe("a run that goes on beside this one", () => {
 
   const kindsOf = (repo: FixtureRepo, id: string): string[] => readRunState(repo, id).steps.map(({ kind }) => kind);
 
-  test("has what changed since it found it asked about by run, and is passed over by accept", async () => {
+  test("has run refuse for what changed since it found it, and is passed over by accept", async () => {
     const repo = newRepo();
     const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
-    const lock = goesOn(repo, id);
+    writeRunState(repo, { ...readRunState(repo, id), driverPid: OTHER.pid, driverStart: OTHER.start });
+    const lock = acquireLock(lockPath(join(repo.dir, ".git"), id), holder(id), isAlive);
+    if (lock.kind !== "held") throw new Error("the lock is taken");
     expectRefused(repo, await run(repo), 1, REFUSED, ...saysOf(id));
     expect((await accept(repo)).stdout).toBe(`run ${id} still goes on: nothing of it is accepted\n`);
     expect(kept(repo)).toEqual([id]);
-    repo.git("config", "--unset", "alias.x");
+    lock.release();
+    expectRefused(repo, await run(repo), 1, ALIAS);
+  });
+
+  test("lets run start when nothing changed, and keeps what it found", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo);
+    goesOn(repo, id);
     await expectStarts(repo);
     expect(kept(repo)).toEqual([id]);
-    repo.git("config", "alias.x", "status");
-    lock.release();
-    expectRefused(repo, await run(repo), 2, ALIAS);
   });
 
   // A gate command of its entry stands for the turn of the other run (CORE-1626): the cheat set plays two whole runs.
@@ -655,15 +677,15 @@ describe("a run that goes on beside this one", () => {
     const id = await heldBeside(repo, other);
     const entry = kindsOf(repo, id);
     expect((await runCli(["status", id], repo)).stdout).toContain(`\ndriver not running: pharn-loop resume ${id}\n`);
+    const refused = await runCli(["resume", id], repo);
+    expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    for (const text of [`cannot resume run ${id}: `, ...saysOf(other)]) expect(refused.stderr).toContain(text);
+    repo.git("config", "--unset", "alias.x");
     expect(await runCli(["clean", id], repo)).toEqual({
       code: EXIT_STOPPED,
       stdout: "",
       stderr: `pharn-loop: cannot clean run ${id}: it has not stopped: pharn-loop resume ${id} goes on with it\n`,
     });
-    const refused = await runCli(["resume", id], repo);
-    expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
-    for (const text of [`cannot resume run ${id}: `, ...saysOf(other)]) expect(refused.stderr).toContain(text);
-    repo.git("config", "--unset", "alias.x");
     expectGreen(await runCli(["resume", id], repo));
     const kinds = kindsOf(repo, id);
     expect(kinds.slice(0, entry.length + 1)).toEqual([...entry, "build"]);
@@ -684,6 +706,88 @@ describe("a run that goes on beside this one", () => {
     expect(kept(repo)).toEqual([]);
   });
 
+  test("lets clean <id> remove this one while resume would refuse it, but not that one, nor one killed in its turn", async () => {
+    const repo = newRepo();
+    const other = (await killed(repo)).id;
+    goesOn(repo, other);
+    const id = await heldBeside(repo, other);
+    const paid = (await killed(repo)).id;
+    const { root } = readRunState(repo, id);
+    const clean = (...argv: string[]): Promise<CliResult> => runCli(["clean", ...argv], repo);
+    const why =
+      "it has had no agent turn, and resume refuses it, as run does a new one, for what another run found or left of the " +
+      "repository's hooks, git settings and refs";
+    expect((await clean()).stdout).toBe(
+      `kept run ${other}: process ${OTHER.pid} is working on it\n` +
+        `kept run ${id}: it has not stopped and cannot be resumed now: ${why}; pharn-loop clean ${id} removes it\n` +
+        `kept run ${paid}: it has not stopped: pharn-loop resume ${paid} goes on with it\nremoved 0 runs; kept 3\n`,
+    );
+    for (const one of [other, paid]) expect(await clean(one)).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect((await clean(id, "--dry-run")).stdout).toContain(`: it has not stopped and cannot be resumed now: ${why}\n`);
+    expect(existsSync(root)).toBe(true);
+    expect((await clean(id)).stdout).toContain(
+      `run ${id} had not stopped and cannot be resumed now: ${why}\nremoved the`,
+    );
+    expect(existsSync(root)).toBe(false);
+    expect(readdirSync(fixtureRunsDir(repo)).sort()).toEqual([other, paid].sort());
+  });
+
+  test("is asked about from this run's worktree: the directory run was started from can be gone by then", async () => {
+    const repo = newRepo();
+    const from = join(repo.dir, "packages/foo");
+    mkdirSync(from, { recursive: true });
+    const argv = [
+      "run",
+      TASK,
+      "--agent-command",
+      WRITES_FEATURE,
+      "--gate",
+      WRITES_COVERAGE,
+      "--gate",
+      `rm -rf '${from}'`,
+    ];
+    expectGreen(await runCli(argv, { ...repo, dir: from }));
+  });
+
+  test("and whose file cannot be read stops run, which says that accept takes it once that run has ended", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo);
+    const lock = goesOn(repo, id);
+    const dir = join(repo.home, ".local/state/pharn-loop/seals");
+    const file = join(dir, readdirSync(dir)[0] ?? "", `${id}.git-settings.json`);
+    writeFileSync(file, "{}");
+    expectRefused(repo, await run(repo), 1, `pharn-loop git-settings accept, once run ${id} has ended\n`);
+    lock.release();
+    await accept(repo);
+    await expectStarts(repo);
+  });
+
+  test("holds this one for a hook of its own setup command too, and says that it is to accept", async () => {
+    const repo = newRepo();
+    const other = (await killed(repo)).id;
+    const lock = goesOn(repo, other);
+    // As `pre-commit install` from a virtual environment in the worktree, whose path the hook holds.
+    const setup = `h="$(git rev-parse --path-format=absolute --git-common-dir)/hooks" && mkdir -p "$h" && pwd > "$h/pre-commit"`;
+    const held = await run(repo, WRITES_FEATURE, "--setup", setup);
+    expect(held.stderr).toContain(
+      "\none that this run's own setup command makes comes back each round: that is not to undo, but to accept\n",
+    );
+    lock.release();
+    await accept(repo);
+    expectGreen(await runCli(["resume", printedRunId(held.stdout)], repo));
+  });
+
+  test("has this one name the gate files git ignores that its entry left, which a program set there can have written", async () => {
+    const repo = driverRepo({ ".gitignore": `${TEST_COVERAGE}\n.npmrc\n` });
+    onTestFinished(repo.cleanup);
+    goesOn(repo, (await killed(repo)).id);
+    const held = await run(repo, WRITES_FEATURE, "--gate", "git config alias.x status && echo script-shell=x > .npmrc");
+    const { root } = readRunState(repo, printedRunId(held.stdout));
+    expect(held.stderr).toContain(
+      `these gate files, which git ignores, in ${root}: ".npmrc". The gate reads them, and a resume keeps them`,
+    );
+  });
+
   test("has the driver ask after it read its record, show why, and write nothing", async () => {
     const repo = newRepo();
     const ports = fixturePorts(repo);
@@ -692,13 +796,13 @@ describe("a run that goes on beside this one", () => {
       asked.push("record");
       return ports.gitSettings(request);
     };
-    const changedBeside: Ports["changedBeside"] = async (id) => {
-      asked.push(id);
+    const changedBeside: Ports["changedBeside"] = async ({ id, root }) => {
+      asked.push(id, root);
       return "another run found something else";
     };
     const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
     const held = await startRun(options, { ...ports, gitSettings, changedBeside });
-    expect(asked).toEqual(["record", options.id]);
+    expect(asked).toEqual(["record", options.id, options.root]);
     expect(held).toMatchObject({ stop: null, gitSettings: null });
     expect(readRunState(repo, options.id)).toEqual(held);
     expect(ports.collected()).toContain(
@@ -706,6 +810,19 @@ describe("a run that goes on beside this one", () => {
     );
     expect(kept(repo)).toEqual([]);
     expect(await resumeRun(options.id, fixturePorts(repo))).toMatchObject({ state: { stop: { stop: "green" } } });
+  });
+
+  // The second one asks while the agent of the first runs: a gate command of its entry waits for that turn.
+  test("holds nothing while its turn runs and nothing changed, also when one process drives both", async () => {
+    const repo = newRepo();
+    const [turn, asked] = [join(repo.stateHome, "turn"), join(repo.stateHome, "asked")];
+    const waits = (path: string): string => `for n in $(seq 600); do [ -e '${path}' ] && break; sleep 0.05; done`;
+    const both = [
+      run(repo, `touch '${turn}' && ${waits(asked)} && ${WRITES_FEATURE}`),
+      run(repo, `touch '${asked}' && ${WRITES_FEATURE}`, "--gate", waits(turn)),
+    ];
+    for (const ran of await Promise.all(both)) expectGreen(ran);
+    expect(kept(repo)).toEqual([]);
   });
 
   // As husky's own setup does: what one run found and what the other's setup command writes again are the same.
@@ -726,11 +843,21 @@ describe("a run that goes on beside this one", () => {
     const dir = lockPath(join(repo.dir, ".git"), id);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "99"), JSON.stringify(holder(id)));
-    expectRefused(repo, await run(repo), 1, ALIAS);
+    const says = `\nsince run ${id} found them (some may be yours):\n  ${ALIAS}\n`;
+    expectRefused(repo, await run(repo), 1, says);
     rmSync(dir, { recursive: true });
     writeFileSync(dir, "");
-    expectRefused(repo, await run(repo), 1, ALIAS);
+    expectRefused(repo, await run(repo), 1, says);
     expect((await accept(repo)).stdout).toBe(`yours now: ${ALIAS}\n`);
+  });
+
+  test("does not go on once its driver was killed, also when this process got that one's id", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
+    const gone = { pid: process.pid, start: "Mon Jan  1 00:00:00 2001" };
+    writeRunState(repo, { ...readRunState(repo, id), driverPid: gone.pid, driverStart: gone.start });
+    expect(acquireLock(lockPath(join(repo.dir, ".git"), id), { ...gone, run: id }, isAlive).kind).toBe("held");
+    expectRefused(repo, await run(repo), 1, `\nsince run ${id} found them (some may be yours):\n  ${ALIAS}\n`);
   });
 });
 

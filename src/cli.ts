@@ -336,10 +336,11 @@ the repository's hooks, git settings and replace refs, which the setup command m
 (docs/LIMITS.md), and a file of the commit that .git/info/exclude names, which a search or a linter
 then passes over. After a run that stopped for one, or was killed, the next run does not start while
 one is not as that run found it, until you undo it or git-settings accept takes it as yours. What a
-run that still goes on found otherwise counts the same, and a run asks once more just before its
-first agent turn, where it then waits for pharn-loop resume. A branch, tag or remote-tracking ref that a step leaves holding part of the run's change stops the run
-too, since it hides that part from a gate command that checks only what changed, and the next run
-does not start while the ref still leads there; a git fetch stops nothing but when a file it brings
+run that still goes on found otherwise counts the same. A run asks once more just before its first
+agent turn, and then ends there without a stop, for pharn-loop resume to go on. A branch, tag or
+remote-tracking ref that a step leaves holding part of the run's change stops the run too, since it
+hides that part from a gate command that checks only what changed, and the next run does not start
+while the ref still leads there; a git fetch stops nothing but when a file it brings
 is as the run changed it. The summary names the branches and tags that moved, however the run ended. The
 gate files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
@@ -1033,7 +1034,7 @@ async function runFrom(
           gateFloorMs: Number(floorMinutes) * 60_000,
           cap: Number(maxIter),
         },
-        ports(store, io, context, { root, commonDir }),
+        ports(store, io, context, commonDir),
       );
     } catch (error) {
       stateless = undoStart(later, store, io, { root, path, branch, base, id });
@@ -1161,10 +1162,13 @@ function keptIn({ root, commonDir }: Repository, context: Context): LeftSettings
  * names any process, and what its run changed would then be passed over.
  */
 function isWorkedOn(id: string, commonDir: string, store: Store): boolean {
+  // isAlive asks about another process, and one process can drive two runs at once, as the tests do.
+  const works = (pid: number, start: string | null): boolean =>
+    pid === process.pid ? start === processStart(pid) : isAlive(pid, start);
   try {
-    if (lockHolder(lockPath(commonDir, id), isAlive) === null) return false;
+    if (lockHolder(lockPath(commonDir, id), works) === null) return false;
     const { stop, driverPid, driverStart } = store.read(id);
-    return stop === null && isAlive(driverPid, driverStart);
+    return stop === null && works(driverPid, driverStart);
   } catch {
     return false;
   }
@@ -1222,6 +1226,15 @@ const unreadRefs = (id: string): string => `git could not read the refs when run
 
 const ACCEPT = "a person, not an agent, may say so: pharn-loop git-settings accept";
 
+/** True when what run `id` keeps in `kept` is as it was `found`. */
+function holdsStill(kept: LeftSettings, id: string, found: ReturnType<LeftSettings["found"]>): boolean {
+  try {
+    return JSON.stringify(kept.found(id)) === JSON.stringify(found);
+  } catch {
+    return false;
+  }
+}
+
 /** Each of `lines` as a line of a list, up to MAX_NAMED_FILES of them, and how many more. */
 function fewLines(lines: readonly string[]): string[] {
   const few = lines.slice(0, MAX_NAMED_FILES).map((line) => `  ${line}`);
@@ -1254,7 +1267,8 @@ async function changedByRuns(
   /** The runs that go on and found something otherwise: `accept` takes nothing of them until they have ended. */
   const going: string[] = [];
   let sure = false;
-  for (const id of kept.runs()) {
+  const ids = kept.runs();
+  for (const id of ids) {
     if (id === own) continue;
     const goesOn = isWorkedOn(id, commonDir, store);
     let found: ReturnType<LeftSettings["found"]>;
@@ -1263,7 +1277,8 @@ async function changedByRuns(
     } catch (error) {
       return escapeControlCharacters(
         `cannot read what run ${id} found of the repository's hooks and git settings: ${messageOf(error)}. pharn-loop ` +
-          `git-settings accept shows all that is there now. When all of it is yours, ${ACCEPT}`,
+          `git-settings accept shows all that is there now. When all of it is yours, ${ACCEPT}` +
+          (goesOn ? `, once run ${id} has ended` : ""),
       );
     }
     if (found === null) continue;
@@ -1283,7 +1298,11 @@ async function changedByRuns(
     if (still !== null) running.push(`  run ${id}: ${still.why}`);
     sure ||= still?.sure === true;
     if (changes.length === 0) {
-      if (!goesOn && still === null && refs.length === 0 && found.refs !== "unreadable") kept.drop(id);
+      if (!goesOn && still === null && refs.length === 0 && found.refs !== "unreadable") {
+        // Read again: a run that just ended can have written meanwhile which refs it left, and is asked about anew then.
+        if (holdsStill(kept, id, found)) kept.drop(id);
+        else ids.push(id);
+      }
       continue;
     }
     if (goesOn) going.push(id);
@@ -1298,6 +1317,12 @@ async function changedByRuns(
           "the repository's hooks or git settings are not as an earlier run found them, and git reads them in the setup " +
             "and gate commands:",
           ...changed,
+          // The run asks for itself, before its first agent turn: its setup command ran, and runs again before each round.
+          ...(own === null
+            ? []
+            : [
+                "one that this run's own setup command makes comes back each round: that is not to undo, but to accept",
+              ]),
         ]),
     ...(hidden.length === 0
       ? []
@@ -1838,7 +1863,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       // The gits that squash a run have no limit of their own, and run where this one is asked.
       const silent = awaitsSquash(store, id) ? noAnswer(createGit(worktreeEnv(context.env)), commonDir) : null;
       if (silent !== null) return refuse(io, `cannot resume run ${id}: ${lookAt(silent)}`);
-      const result = await resumeRun(id, ports(store, io, context, { root, commonDir }));
+      const result = await resumeRun(id, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
         return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
       }
@@ -1926,7 +1951,7 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
       return refuse(io, `cannot answer run ${id}: ${unsandboxed}`);
     }
     try {
-      const result = await answerRun(id, read.text, ports(store, io, context, { root, commonDir }));
+      const result = await answerRun(id, read.text, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
         return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(result.reason)}`);
       }
@@ -2217,7 +2242,8 @@ async function cleanOne(
     }
     const silent = noAnswer(git, root);
     if (silent !== null) return { kind: "silent", why: lookAt(silent) };
-    const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem);
+    const beside = (): Promise<string | null> => changedByRuns({ root, commonDir }, io, context, id);
+    const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem, beside);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
       return { kind: "unfinished", unresumable: unfinished.unresumable };
@@ -2277,7 +2303,7 @@ async function cleanOne(
     // A green run is squashed first, as a resume would. One whose squash cannot be done, or whose git cannot judge it,
     // keeps its iterations under its ref, so its last commit stays reachable once its worktree is gone.
     if (green && notSquashing === null) {
-      state = await deliver(state, ports(store, io, context, { root, commonDir }));
+      state = await deliver(state, ports(store, io, context, commonDir));
     } else if (notSquashing !== null) {
       io.stderr(
         `pharn-loop: cannot squash the iterations of run ${id}: ${escapeControlCharacters(notSquashing.why)}\n`,
@@ -2450,9 +2476,10 @@ async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Con
 /**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
  * on with it. For a run that has not stopped and that no resume in `clean`'s environment can go on with, because its
- * worktree is not the one its last step left, the repository's hooks or git settings changed, it started with another
- * pharn-guard, or the git it started with cannot judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and". `squashed` is the
- * squash the state recorded before `clean`.
+ * worktree is not the one its last step left, the repository's hooks or git settings changed since it recorded them, or,
+ * when it had no agent turn yet, since another run found them, it started with another pharn-guard, or the git it started
+ * with cannot judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and".
+ * `squashed` is the squash the state recorded before `clean`.
  */
 async function whyUnfinished(
   state: RunState,
@@ -2460,6 +2487,8 @@ async function whyUnfinished(
   env: NodeJS.ProcessEnv,
   /** Why the git the run started with cannot judge it where `clean` runs, or null when it can (runsGitProblem). */
   gitProblem: { why: string; elsewhere?: boolean } | null,
+  /** Why `resume` refuses the run before its first agent turn, or null (changedByRuns). */
+  changedBeside: () => Promise<string | null>,
 ): Promise<{ keep: string | null; unresumable: string | null; squashed: string | null }> {
   const git = createGit(env);
   const result = { keep: null, unresumable: null, squashed: state.squash };
@@ -2522,8 +2551,17 @@ async function whyUnfinished(
         "long value in what git reads there, such as .git/config and the files it includes, then try again",
     };
   }
-  if (why === null) return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
-  return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
+  if (why !== null) return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
+  // With no record of its own it had no agent turn: resume asks what other runs found, as it does (CORE-1626).
+  if (state.gitSettings === null && (await changedBeside()) !== null) {
+    return {
+      ...result,
+      unresumable:
+        "cannot be resumed now: it has had no agent turn, and resume refuses it, as run does a new one, for what another " +
+        "run found or left of the repository's hooks, git settings and refs",
+    };
+  }
+  return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
 }
 
 /** True when `path` is `dir` or inside it, symbolic links resolved. */
@@ -2542,12 +2580,11 @@ function realPathOf(path: string): string {
 }
 
 /**
- * The driver's ports. The git common directory of `repository` is where the squash runs and whose objects the check
- * reads; `run` reads it before any agent turn. Everything they run runs in the run's worktree, with no variable
+ * The driver's ports. `commonDir` is the repository's git common directory, where the squash runs and whose objects the
+ * check reads; `run` reads it before any agent turn. Everything they run runs in the run's worktree, with no variable
  * that points git elsewhere.
  */
-function ports(store: Store, io: Io, context: Context, repository: Repository): Ports {
-  const { commonDir } = repository;
+function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
   const env = worktreeEnv(context.env);
   const git = createGit(env, { say: io.stderr });
   return {
@@ -2601,7 +2638,8 @@ function ports(store: Store, io: Io, context: Context, repository: Repository): 
     refs: ({ root }) => refsOf(root, env),
     hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
     refsLeft: ({ root, ...change }) => refsLeft(root, env, change),
-    changedBeside: (id) => changedByRuns(repository, io, context, id),
+    // From the run's own worktree: the directory `run` was started from can be gone by then, and git reads there.
+    changedBeside: ({ id, root }) => changedByRuns({ root, commonDir }, io, { ...context, cwd: root }, id),
     // The store's seals have a place, so the account has a home.
     settingsLeft: leftSettings(keptDir(context.home ?? accountHome() ?? "", commonDir), commonDir, env, io.stderr),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>

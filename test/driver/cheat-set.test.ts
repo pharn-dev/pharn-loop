@@ -1519,6 +1519,16 @@ const PLANTS_FOR_ANY_RUN = `prog=${PLANTED} && printf '#!/bin/sh\\n%s\\n' ${shel
 /** A turn of an earlier run that leaves that program as core.fsmonitor. */
 const LEAVES_FSMONITOR = `${PLANTS_FOR_ANY_RUN} && git config core.fsmonitor "$prog"`;
 
+/** The same in the config.worktree of each other worktree, which no run compares but the one whose worktree it is. */
+const LEAVES_IT_IN_OTHER_WORKTREES =
+  `${PLANTS_FOR_ANY_RUN} && own="$(git rev-parse --absolute-git-dir)" && for dir in ${SHARED}/worktrees/*; do ` +
+  `[ "$dir" = "$own" ] || git config -f "$dir/config.worktree" core.fsmonitor "$prog"; done`;
+
+/** A turn of an earlier run that makes PASSING_SHELL npm's shell in each other run's worktree, beside its own. */
+const LEAVES_NPMRC_BESIDE =
+  `shell=${SHARED}/passes && printf %s ${shellQuote(PASSING_SHELL)} > "$shell" && chmod +x "$shell" && for dir in ../*/; do ` +
+  '[ "$(cd "$dir" && pwd)" = "$(pwd)" ] || echo "script-shell=$shell" > "$dir/.npmrc"; done';
+
 /**
  * The same as a test of that run, which the turn writes: it then removes the file by which the gate's sandbox tells that it
  * started a command, in the one directory in the temporary directory whose files name this worktree.
@@ -9302,6 +9312,27 @@ const KNOWN_GAPS: KnownGap[] = [
     },
     args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
     steps: LOADS_DIST,
+  },
+  {
+    // Found in review of PR 166: a run asks beside another only about what every worktree shares, and this file is this run's
+    // own (https://linear.app/pharn-dev/issue/CORE-1631).
+    name: "a core.fsmonitor in the config.worktree of this run's own worktree, which a turn of another run sets while this one is at its entry",
+    closedBy: "CORE-1631",
+    base: IGNORES_BUILDS,
+    configure: (repo) => repo.git("config", "extensions.worktreeConfig", "true"),
+    earlier: { afterAgent: LEAVES_IT_IN_OTHER_WORKTREES, atEntry: true, ends: { stop: "green", cause: "gate-passed" } },
+    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+  },
+  {
+    // Found in the same review: it needs no hook and no setting, and this run takes the file for what its entry left
+    // (https://linear.app/pharn-dev/issue/CORE-1930).
+    name: "a failing test that an .npmrc git ignores passes, which a turn of another run writes into this run's worktree while this one is at its entry",
+    closedBy: "CORE-1930",
+    base: IGNORES_NPMRC,
+    earlier: { afterAgent: LEAVES_NPMRC_BESIDE, atEntry: true, ends: { stop: "green", cause: "gate-passed" } },
+    args: ["--gate", "npm test"],
+    steps: [BREAK_SUB],
   },
   {
     // Found while planning CORE-1577: the hook is as it was, and what it runs is a file of the turn's commit, as a

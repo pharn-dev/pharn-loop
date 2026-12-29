@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but sixty-six, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but sixty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -736,6 +736,19 @@
   - **Code that a program writes the same way, when an earlier run's turn set it in the `config.worktree` of the linked
     worktree you start `run` in.** With `extensions.worktreeConfig` on, which `git sparse-checkout` turns on, git copies that
     file into the run's new worktree, and no run compares it ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)).
+  - **The same, when a turn of another run set it in the `config.worktree` of this run's own worktree while this run was at its
+    entry.** With that extension on, git reads the file there. A run asks beside another only about what every worktree shares,
+    so this one takes it for yours, and the other goes on ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)). Where the
+    other ends green, its summary names the file (`git directory:`): do not trust a green of this one then.
+  - **A gate file git ignores, such as an `.npmrc` that names a shell for `npm test`, which a turn of another run has written
+    into this run's worktree while this run was at its entry.** A round removes the other files git ignores there, but this run
+    takes a gate file for what its own setup command left, keeps it, and can end green on it
+    ([CORE-1930](https://linear.app/pharn-dev/issue/CORE-1930)). It comes there in two ways:
+    - **The turn writes it itself**: the worktrees of a repository's runs are beside each other. Nothing names the file.
+    - **A hook or a program that the turn set writes it**, once a git of this run's entry starts it. This run then names the
+      hook or the setting, and the gate files git ignores in its worktree, at most 20, and does not start its first turn. Once
+      you undid the change, `resume` goes on with those files, since the entry does not run again: look at each before that, or
+      start a new run.
   - **Code that a file of the commit writes the same way when a hook you installed runs it.** Your hook runs
     `tools/hook.sh`, as husky's runs `.husky/pre-commit`; a turn changes that file, and a `git fetch` in the setup
     command runs the hook. The hook itself did not change, so it does not stop the run (below). A file of the commit
@@ -1886,10 +1899,14 @@
       - **A run beside another asks too** ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). `run` compares with what a run that
         still goes on found as well, and once more just before its own first agent turn, after its setup and gate commands at
         entry. When something differs there, a turn of the other run can have set it, so this run names it, does not start its
-        turn and exits 1. Its entry is not lost: undo the change, or wait until the other run has ended and say
-        `pharn-loop git-settings accept`, and `pharn-loop resume <id>` goes on without a second entry. Your own `git push -u`
-        during the entry does the same; it also stops the other run. A run held so has not stopped, so `clean <id>`
-        refuses it: to be rid of it, undo or accept the change, `resume` it, and `clean` it once it has stopped.
+        turn and exits 1. Undo the change, or wait until the other run has ended and say `pharn-loop git-settings accept`;
+        `pharn-loop resume <id>` then goes on. It does not run the entry again, so what a hook or a program set there wrote in
+        the worktree meanwhile can stay: look first at the gate files that the run names, or start a new run (known gap above).
+        A hook or a setting of this run's own setup command that the other run did not find, such as a pre-commit hook that
+        holds the path of a virtual environment in the worktree, does the same: accept that one, since the setup command writes
+        it again before each round. Your own `git push -u` during the entry does the same; it also stops the other run. A run
+        held so has not stopped: `pharn-loop clean <id>` removes it while `resume` would refuse it, and `clean` without an id
+        keeps it and names it.
       - What counts is each hook and setting that is not **as before** the run, whoever changed it since: a hook that a turn
         wrote and that changes itself once your own git starts it is still named, and so is what you changed yourself
         while the file is there. A list of what the turn changed would not be whole: a turn can hide one change behind
@@ -1913,7 +1930,7 @@
       - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
         writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
         `git-settings` refuse any other, and say what to remove.
-      - What counts is what every worktree of the repository shares: not a worktree's own `config.worktree` (known gap
+      - What counts is what every worktree of the repository shares: not a worktree's own `config.worktree` (known gaps
         above), and not a hooks directory in a worktree, which a relative `core.hooksPath` names.
       - Not covered: a second hook or setting that a program a turn left writes once your own git starts it, after you
         accepted; the "yes" of an agent that types the command itself, which nothing tells from yours; what runs as your user in
@@ -1963,8 +1980,9 @@
         changing a line with `!` stops it too, and so does another order of these. A file that the turn adds and that such a
         line of yours hides does not.
       - The stop names at most 100 files, and the rest as `more files`. With more than that, one that goes stops the run too.
-      - Before the next `run`, the files are those of the index of your main checkout. One that only the run's branch has is
-        not asked about.
+      - Before the next `run`, and before the first agent turn of a run beside another, the files are those of the index of your
+        main checkout. One that only the run's branch has is not asked about, and neither is one of the commit that the main
+        checkout does not hold, as on another branch or in a bare repository: a run then takes the line for yours.
       - Not covered: `info/exclude` of a submodule; a file in a submodule that the repository's own names, which Biome passes
         over ([CORE-1666](https://linear.app/pharn-dev/issue/CORE-1666)); `info/exclude` in a directory `.git` that a test makes
         further down in the work tree, which ripgrep reads ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)); and what
@@ -3351,7 +3369,8 @@
   and its lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
   run whose lock another process holds, a run whose driver or step is alive and a run that `resume`
   can go on with. A run that has not stopped and that no resume can go on with, because its
-  worktree changed since its last step or is gone, is removed, and `clean` says why. A locked
+  worktree changed since its last step or is gone, or because `resume` refuses it before its first agent turn for what
+  another run changed (above), is removed, and `clean` says why. A locked
   worktree is refused until `git worktree unlock`, and the run's state stays. Only
   `git worktree remove --force` removes a worktree, once git has checked that the directory is still
   that worktree. It is given the path git recorded for the run, so a run whose directory is gone, with

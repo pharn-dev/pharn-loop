@@ -336,9 +336,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   `git push -u`, and `run` waits up to a minute for what that run left running, and says so. After any other run nothing changes for you. A file `commondir` in the repository's git directory, with which git takes its
   hooks and settings from elsewhere, stops every command that reads a run until you remove it.
 - A run no longer takes for yours a hook or a git setting that a turn of a run beside it left while it was at its entry
-  ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), and so no longer ends green on code that such a hook wrote. It
-  names the change before its first agent turn, starts no turn and exits 1: undo the change, or say
-  `pharn-loop git-settings accept` once the other run has ended, and `pharn-loop resume <id>` goes on with no second entry.
+  ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). It names the change before its first agent turn, starts no turn and
+  exits 1: undo the change, or say `pharn-loop git-settings accept` once the other run has ended, and `pharn-loop resume <id>`
+  goes on. The entry does not run again then, so what such a hook wrote in that worktree can stay: the run names the gate files
+  that git ignores there. Look at each before you resume, or start a new run. While the change is there, `pharn-loop clean <id>`
+  removes the run. Not covered: the `config.worktree` of its own worktree
+  ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)), and a file that a turn writes straight into the worktree of a run
+  beside it ([CORE-1930](https://linear.app/pharn-dev/issue/CORE-1930)).
   `run` now also refuses at its start for what differs from what a run that still goes on found, your own `git push -u`
   included, which stops that run too.
 - A build or fix turn that runs pytest, ruff or `python3 -m venv`, or that installs husky 9 where `core.hooksPath` names its
