@@ -3253,6 +3253,17 @@
     `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`: the look then sees what is
     in that sandbox, which is all a step can start but for a program that the profile starts outside it (not covered,
     below). `resume` and `answer` refuse the same way.
+    Nor does it start where the temporary directory cannot be written, since a step's mark is a file there: so in
+    `codex sandbox` with its defaults. Start it outside that sandbox, or with `TMPDIR` set to a directory it can write in;
+    Codex's also refuses to make a process nicer, so there only the first helps. On Linux it does not start in a namespace
+    of process ids of its own that shows the `/proc` around it, as `bwrap --unshare-pid` alone makes: start it outside that
+    one, or mount a `/proc` there (`--proc /proc`)
+    ([CORE-1641](https://linear.app/pharn-dev/issue/CORE-1641)).
+  - **`resume`, `answer` and `clean` need to write in the git directory**: each takes the run's lock, a file there, before it goes
+    on. Where a sandbox refuses that, as Codex's workspace-write mode does, they refuse and say to run them outside it. The
+    owner and mode of the lock's directory, or of one above it, can refuse it too (`EACCES`), as an earlier run under `sudo`
+    can leave them. Some sandboxes on Linux give the same error, so the message names both causes. With no sandbox there, a
+    person changes the owner or mode.
   - **On macOS a run whose step was cut off, or that stopped on what a turn left running, is resumed outside any sandbox
     where `ps` does not start.** What the step left can run outside that sandbox, or in another one with the same profile,
     and be hidden there, so `resume` refuses and says so. It does also where `lsof` reads every process, since the driver

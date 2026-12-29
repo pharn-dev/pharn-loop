@@ -68,6 +68,7 @@ What each way to read the processes gives inside another sandbox, by its Seatbel
 | either of these two, then `(allow process-info* (target same-sandbox)) (allow process-info-listpids)` | does not start | reads those in the same sandbox | not run | yes | starts |
 | hides, then `(deny mach-lookup (global-name "com.apple.sysmond"))` | not run | reads nothing | reads nothing | yes | refuses, by reasoning |
 | `(deny default)`, with file reads, exec, fork and sysctl allowed | not run | reads all | reads nothing | no, until `(allow system-sched)` | refuses until then, by reasoning |
+| `codex sandbox` with its defaults, where the temporary directory cannot be written either (2026-12-29) | does not start | reads all | reads nothing | no | refuses, and names that directory |
 | `codex sandbox`, in its workspace-write mode | does not start | reads all | reads nothing | no | refuses |
 | `(allow default)(deny system-sched)` | does not start | reads all | not run | no | refuses, and starts once `(allow system-sched)` ends the profile |
 

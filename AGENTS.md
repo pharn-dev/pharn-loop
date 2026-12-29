@@ -68,6 +68,8 @@ and reads `status`.
   `left-running.ts` marks each step, and the first gits of a `run`, and looks at every process of the machine
   once it has ended: what the mark shows to be the step's is ended, and what it does not tell from a
   person's is named and stops the run,
+  `refused-write.ts` says where the system refused a write that comes first, as a sandbox or the owner and
+  mode of a directory can, and what to do,
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
   each in a process group of its own that is killed once it exits, and kills what a killed driver's
   step left in its group,

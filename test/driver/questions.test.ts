@@ -3,7 +3,7 @@
 // message is what the stub agent prints, as it is. How a reply is read is in test/unit/reply.test.ts, E13 and A1 in
 // test/unit/machine.test.ts.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -11,6 +11,7 @@ import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
+import { lockPath } from "../../src/lock.js";
 import {
   CI_LINES,
   configLines,
@@ -336,6 +337,30 @@ describe("answer refuses", () => {
     expect(stateText(repo, id)).toBe(before);
     expect(fake.calls()).toHaveLength(2);
   });
+
+  // Root writes in any directory; CI runners are not root.
+  test.skipIf(process.getuid?.() === 0)(
+    "a run whose lock cannot be written, and says why: no turn is paid for, and it goes on once it can (CORE-1641)",
+    async () => {
+      const repo = newRepo();
+      const fake = agents(repo, scenario({ turns: [ASK, BUILD] }));
+      const { id } = await start(repo, fake.env);
+      const before = stateText(repo, id);
+      const lock = lockPath(join(repo.dir, ".git"), id);
+      mkdirSync(lock, { recursive: true });
+      chmodSync(lock, 0o555);
+      onTestFinished(() => chmodSync(lock, 0o755));
+      expect(await runCli(["answer", id, ANSWERS], repo, fake.env)).toEqual({
+        code: EXIT_STOPPED,
+        stdout: "",
+        stderr: `pharn-loop: the system refuses to write in the run's lock directory ${lock} (EACCES), because of the owner and mode of that directory or of one above it, or as a sandbox can: run this command outside that one. With no sandbox here, the owner and mode are for a person to change\n`,
+      });
+      expect(stateText(repo, id)).toBe(before);
+      expect(fake.calls()).toHaveLength(1);
+      chmodSync(lock, 0o755);
+      expect((await runCli(["answer", id, ANSWERS], repo, fake.env)).code).toBe(EXIT_OK);
+    },
+  );
 
   test("a run whose work tree changed since the turn that asked", async () => {
     const repo = newRepo();
