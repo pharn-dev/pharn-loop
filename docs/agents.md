@@ -27,8 +27,12 @@ read, so such an agent cannot ask questions.
 
 ## Choose a model
 
-`--model <name>` is passed on to the agent. Without it the agent picks its own. pharn-loop does not check
-which model was used. A command template must hold `{model}` when you name one.
+`--model <name>`, or `model` in `.pharn/loop.json`, is passed on to the agent. With neither, the agent picks
+its own. pharn-loop does not check which model was used.
+
+- The file's `model` goes with the file's agent. It is not read when the command line names the agent.
+- A command template must hold `{model}` when you name a model with `--model`, and must not when you name none.
+- The file's `model` is not used when the file's `agentCommand` has no `{model}`. `run` says so.
 
 ## Time limits and usage
 

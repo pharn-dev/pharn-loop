@@ -330,7 +330,7 @@ describe("docs/configuration.md", () => {
   });
 
   test("its table has a row for each key of the schema, and no other", () => {
-    const rows = [...page.matchAll(/^\| `(\w+)` /gm)].map((match) => match[1]);
+    const rows = [...page.matchAll(/^\| `([^`]+)`/gm)].map((match) => match[1]);
     expect(rows.sort()).toEqual(
       Object.keys(properties)
         .filter((key) => key !== "$schema")
