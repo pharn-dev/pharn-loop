@@ -1,7 +1,7 @@
 // What an earlier run's turn left in the repository's hooks and git settings keeps the next run from starting, until a
-// person undoes it or says that it is theirs (CORE-1608): whole runs from the command line in the test process, with the
-// stub agent and a fake pharn-guard. test/fixtures/left-settings.test.ts holds the file itself, and
-// test/driver/cheat-set.test.ts the cheats.
+// person undoes it or says that it is theirs (CORE-1608), and a run beside that one from its first turn (CORE-1626): whole
+// runs from the command line in the test process, with the stub agent and a fake pharn-guard.
+// test/fixtures/left-settings.test.ts holds the file itself, and test/driver/cheat-set.test.ts the cheats.
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -23,6 +23,7 @@ import {
   fixtureRunsDir,
   printedRunId,
   readRunState,
+  runBinary,
   runCli,
   TEST_COVERAGE,
   WRITES_COVERAGE,
@@ -35,7 +36,7 @@ import { leavesOne, letEndSoon } from "../support/let-end.js";
 import { writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
-// Up to five whole runs in a test. `pnpm build` first: one test starts the binary, to kill it.
+// Up to five whole runs in a test. `pnpm build` first: two tests start the binary, one to kill it, one to have two runs at once.
 vi.setConfig({ testTimeout: 90_000 });
 
 const TASK = "Make the feature";
@@ -598,17 +599,125 @@ describe("what the driver says at the end of a run", () => {
 describe("a run that goes on beside this one", () => {
   const holder = (run: string) => ({ ...OTHER, run });
 
-  test("is passed over by run and by accept", async () => {
-    const repo = newRepo();
-    const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
+  /** Has a driver that runs work on the killed run `id`, by its state and its lock, until `release`. */
+  const goesOn = (repo: FixtureRepo, id: string) => {
     writeRunState(repo, { ...readRunState(repo, id), driverPid: OTHER.pid, driverStart: OTHER.start });
     const lock = acquireLock(lockPath(join(repo.dir, ".git"), id), holder(id), isAlive);
     if (lock.kind !== "held") throw new Error("the lock is taken");
-    await expectStarts(repo);
+    return lock;
+  };
+
+  /** What run and resume say of the alias while run `id`, which did not find it, goes on. */
+  const saysOf = (id: string): string[] => [
+    `\nsince run ${id}, which goes on, found them (some may be yours):\n  ${ALIAS}\n`,
+    `pharn-loop git-settings accept, once run ${id} has ended\n`,
+  ];
+
+  /** Starts a run whose entry sets the alias, as a turn of run `other`, which goes on, does then. Checks that it is held. */
+  async function heldBeside(repo: FixtureRepo, other: string): Promise<string> {
+    const set = `f='${repo.stateHome}/set'; [ -e "$f" ] || { touch "$f"; git config alias.x status; }`;
+    const held = await run(repo, WRITES_FEATURE, "--gate", set);
+    const id = printedRunId(held.stdout);
+    expect(held.code).toBe(EXIT_STOPPED);
+    expect(held.stdout).toContain(
+      `\nstop: none: before the first agent turn, where pharn-loop resume ${id} goes on\nbranch: `,
+    );
+    expect(held.stderr).toContain(`pharn-loop: run ${id} does not start its first agent turn: the repository's hooks`);
+    for (const text of saysOf(other)) expect(held.stderr).toContain(text);
+    expect(readRunState(repo, id)).toMatchObject({ stop: null, gitSettings: null, inFlight: null });
+    expect(kindsOf(repo, id)).not.toContain("build");
+    expect(kept(repo)).toEqual([other]);
+    return id;
+  }
+
+  const kindsOf = (repo: FixtureRepo, id: string): string[] => readRunState(repo, id).steps.map(({ kind }) => kind);
+
+  test("has what changed since it found it asked about by run, and is passed over by accept", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
+    const lock = goesOn(repo, id);
+    expectRefused(repo, await run(repo), 1, REFUSED, ...saysOf(id));
     expect((await accept(repo)).stdout).toBe(`run ${id} still goes on: nothing of it is accepted\n`);
     expect(kept(repo)).toEqual([id]);
+    repo.git("config", "--unset", "alias.x");
+    await expectStarts(repo);
+    expect(kept(repo)).toEqual([id]);
+    repo.git("config", "alias.x", "status");
     lock.release();
     expectRefused(repo, await run(repo), 2, ALIAS);
+  });
+
+  // A gate command of its entry stands for the turn of the other run (CORE-1626): the cheat set plays two whole runs.
+  test("holds this one before its first agent turn, and not stopped, until what changed meanwhile is undone", async () => {
+    const repo = newRepo();
+    const other = (await killed(repo)).id;
+    goesOn(repo, other);
+    const id = await heldBeside(repo, other);
+    const entry = kindsOf(repo, id);
+    expect((await runCli(["status", id], repo)).stdout).toContain(`\ndriver not running: pharn-loop resume ${id}\n`);
+    expect(await runCli(["clean", id], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: cannot clean run ${id}: it has not stopped: pharn-loop resume ${id} goes on with it\n`,
+    });
+    const refused = await runCli(["resume", id], repo);
+    expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    for (const text of [`cannot resume run ${id}: `, ...saysOf(other)]) expect(refused.stderr).toContain(text);
+    repo.git("config", "--unset", "alias.x");
+    expectGreen(await runCli(["resume", id], repo));
+    const kinds = kindsOf(repo, id);
+    expect(kinds.slice(0, entry.length + 1)).toEqual([...entry, "build"]);
+    expect(kinds.filter((kind) => kind === "entry")).toEqual(entry.filter((kind) => kind === "entry"));
+    expect(kept(repo)).toEqual([other]);
+  });
+
+  test("holds this one until a person takes what changed meanwhile, once that run has ended", async () => {
+    const repo = newRepo();
+    const other = (await killed(repo)).id;
+    const lock = goesOn(repo, other);
+    const id = await heldBeside(repo, other);
+    expect((await accept(repo)).stdout).toBe(`run ${other} still goes on: nothing of it is accepted\n`);
+    lock.release();
+    expect((await accept(repo)).stdout).toBe(`yours now: ${ALIAS}\n`);
+    expectGreen(await runCli(["resume", id], repo));
+    expect(repo.git("config", "alias.x")).toBe("status\n");
+    expect(kept(repo)).toEqual([]);
+  });
+
+  test("has the driver ask after it read its record, show why, and write nothing", async () => {
+    const repo = newRepo();
+    const ports = fixturePorts(repo);
+    const asked: string[] = [];
+    const gitSettings: Ports["gitSettings"] = (request) => {
+      asked.push("record");
+      return ports.gitSettings(request);
+    };
+    const changedBeside: Ports["changedBeside"] = async (id) => {
+      asked.push(id);
+      return "another run found something else";
+    };
+    const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
+    const held = await startRun(options, { ...ports, gitSettings, changedBeside });
+    expect(asked).toEqual(["record", options.id]);
+    expect(held).toMatchObject({ stop: null, gitSettings: null });
+    expect(readRunState(repo, options.id)).toEqual(held);
+    expect(ports.collected()).toContain(
+      `pharn-loop: run ${options.id} does not start its first agent turn: another run found something else\n`,
+    );
+    expect(kept(repo)).toEqual([]);
+    expect(await resumeRun(options.id, fixturePorts(repo))).toMatchObject({ state: { stop: { stop: "green" } } });
+  });
+
+  // As husky's own setup does: what one run found and what the other's setup command writes again are the same.
+  test("holds nothing when both have the same setup command, which installs the same hook and setting", async () => {
+    const repo = newRepo();
+    const setup =
+      "git config core.hooksPath .husky/_ && mkdir -p .husky/_ && echo '*' > .husky/_/.gitignore && echo x > .husky/_/pre-commit";
+    const argv = ["run", TASK, "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE, "--setup", setup];
+    for (const ran of await Promise.all([runBinary(argv, repo, repo.env), runBinary(argv, repo, repo.env)])) {
+      expectGreen(ran);
+    }
+    expect(kept(repo)).toEqual([]);
   });
 
   test("is told by its state too: a lock that a turn wrote for its own run hides nothing", async () => {

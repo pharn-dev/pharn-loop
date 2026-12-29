@@ -573,6 +573,13 @@ export interface Ports {
     commit: string;
   }) => Promise<{ hiding: readonly LeftRef[]; moved: readonly string[] }>;
   /**
+   * Why run `id` may not start its first agent turn, in lines for people, or null when it may: a hook or a git setting is
+   * not as another run, one that goes on too, found it, so what this run recorded can hold what a turn of that one left, and
+   * would count as the person's (CORE-1626). Asked once the record is read: what changes later differs from it. The driver
+   * shows the text and reads nothing of it. Rejects when nothing can say which runs there are.
+   */
+  changedBeside: (id: string) => Promise<string | null>;
+  /**
    * Keeps for the next `run`, outside the repository, what every worktree shares of the same hooks and settings, so that
    * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent
    * turn, writes the same again before each later step, and rejects when it cannot. `close` is called once the run has

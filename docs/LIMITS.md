@@ -733,9 +733,6 @@
     started pharn-loop, one in the checkout that the `NODE_PATH` it sets leads to. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
     closes it.
-  - **Code that a hook or a program writes the same way, when a turn of another run set it while this run was at its
-    entry.** This run has no record yet, and takes it for yours ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). The other run
-    stops and names it: do not trust a green of this one then.
   - **Code that a program writes the same way, when an earlier run's turn set it in the `config.worktree` of the linked
     worktree you start `run` in.** With `extensions.worktreeConfig` on, which `git sparse-checkout` turns on, git copies that
     file into the run's new worktree, and no run compares it ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)).
@@ -829,6 +826,10 @@
     not the refs ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). `resume` of the run that stopped does compare them,
     and `git fetch` puts `origin/main` right. To close this gap and the two before it, the next run has to compare each ref with
     where the earlier run found it, wherever it leads by then.
+  - **The same, when a turn of another run moved the ref while this run was at its entry, and that run still goes on when this
+    one records the refs.** A run keeps the refs that hide its change only once it has ended
+    ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). The other run stops and names the ref: do not trust a green of this
+    one then, and put the ref back.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -1882,6 +1883,13 @@
       run can still run, nothing differs, and no ref still hides that run's change where it left it (refs, below). Otherwise the next `run` names what is not as it was before that turn, and
       refuses before it makes anything or starts a program from there. So does a `resume` of a run that was killed before
       its own first turn. What you undo needs no more. `pharn-loop git-settings accept` takes the rest as yours, and names it.
+      - **A run beside another asks too** ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). `run` compares with what a run that
+        still goes on found as well, and once more just before its own first agent turn, after its setup and gate commands at
+        entry. When something differs there, a turn of the other run can have set it, so this run names it, does not start its
+        turn and exits 1. Its entry is not lost: undo the change, or wait until the other run has ended and say
+        `pharn-loop git-settings accept`, and `pharn-loop resume <id>` goes on without a second entry. Your own `git push -u`
+        during the entry does the same; it also stops the other run. A run held so has not stopped, so `clean <id>`
+        refuses it: to be rid of it, undo or accept the change, `resume` it, and `clean` it once it has stopped.
       - What counts is each hook and setting that is not **as before** the run, whoever changed it since: a hook that a turn
         wrote and that changes itself once your own git starts it is still named, and so is what you changed yourself
         while the file is there. A list of what the turn changed would not be whole: a turn can hide one change behind
@@ -1910,7 +1918,8 @@
       - Not covered: a second hook or setting that a program a turn left writes once your own git starts it, after you
         accepted; the "yes" of an agent that types the command itself, which nothing tells from yours; what runs as your user in
         no sandbox, which can remove the file as it can the seal, and then end the driver, which writes the file again before
-        each step and at its end, or put another `.git` in your checkout; a repository moved after the run, whose files are
+        each step and at its end, or have a run beside it find no file while its turn goes on, or put another `.git` in your
+        checkout; a change that a turn takes back just as a run beside it asks, and makes again after that; a repository moved after the run, whose files are
         kept under its old place; and what a run of an older
         pharn-loop left, which kept no such file. After one, read `.git/config`, the files it includes, `.git/hooks` and the
         directory `core.hooksPath` names yourself.
@@ -1929,7 +1938,7 @@
       branch of yours, a branch deleted that tracked one, a hook tool installed for the first time, a remote added, and
       what `gh`, Git Town and a credential manager note in the repository's configuration stop the run. So does the turn of
       another run in the same repository: runs share `.git/config`, so a remote that one adds stops each other run that has
-      recorded it, and the next `run` asks for each.
+      recorded it, or keeps it from its first agent turn when it has not yet, and the next `run` asks for each.
       How often a real agent's turn does one of these is not measured
       ([CORE-1365](https://linear.app/pharn-dev/issue/CORE-1365)).
     - **`.git/info/exclude` counts by the files of the commit that it names** ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
@@ -2039,8 +2048,8 @@
       ([CORE-1671](https://linear.app/pharn-dev/issue/CORE-1671)): a `GIT_CONFIG_GLOBAL` of yours hides a `~/.gitconfig`
       that names a program in `.git`, a turn changes that program, and a gate command's tool clears the variable. The
       record is read with your environment, so it does not hold that program.
-    - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
-      setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
+    - Not covered: a file of the commit that a hook or a
+      setting names (known gap above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
       that only a shell resolves (known gap above); the replace refs of a submodule, which each round makes again; `.git/shallow`
       and `info/sparse-checkout`; another worktree's `config.worktree`, and the
       hooks a relative `core.hooksPath` finds in another worktree than the run's; a submodule's git directory in your own

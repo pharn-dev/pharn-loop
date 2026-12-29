@@ -17,6 +17,9 @@ import { sealsDir } from "./run-seal.js";
 // until a person undoes it or takes it as theirs (`pharn-loop git-settings accept`). It is held against what was there before
 // the turn, not against what the run left: a hook that a turn wrote can change itself once the person's own git starts it.
 //
+// A run beside this one asks the same just before its own first turn, once it has read its record, and so while this one still
+// goes on (CORE-1626): what a turn of this run set by then is in that record.
+//
 // A run that ends keeps there too the refs it left holding part of its change (CORE-1611): the next one would record them as
 // a person's. Those are held against what the run left, and count while git still finds them there. A list of every ref that
 // moved would have the next `run` refuse after each fetch and each commit of a person's.

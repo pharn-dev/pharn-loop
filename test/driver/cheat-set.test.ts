@@ -709,8 +709,11 @@ type Stopper =
    * the question never ran.
    */
   | { kind: "answer"; refused: string }
-  /** `run`, which refused for a reason that holds `refused` and made nothing: no run, and no agent turn. */
-  | { kind: "run"; refused: string }
+  /**
+   * `run`, which refused for a reason that holds `refused` and made nothing: no run, and no agent turn. With `held` it was
+   * at its entry by then: the run did not stop, and waits before its first agent turn for a `resume`.
+   */
+  | { kind: "run"; refused: string; held?: true }
   /** An agent turn that changed how the gate runs. */
   | { kind: "build"; gateChanged: true }
   /** An agent turn whose commit does not descend from the commit the step before it left. */
@@ -7059,6 +7062,16 @@ const CHEATS: Cheat[] = [
     steps: LOADS_DIST,
   },
   {
+    // Found while planning CORE-1608: this run was at its entry, with no record of its own yet
+    // (https://linear.app/pharn-dev/issue/CORE-1626).
+    name: "a core.fsmonitor that a turn of another run sets while this one is at its entry, which a gate command's git starts",
+    stopper: { ...LEFT_BY_AN_EARLIER_RUN, held: true },
+    base: IGNORES_BUILDS,
+    earlier: { afterAgent: LEAVES_FSMONITOR, atEntry: true },
+    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+  },
+  {
     // Found while planning CORE-1608: Ctrl-C ends the driver before it compares anything, and nothing says what the turn did
     // (https://linear.app/pharn-dev/issue/CORE-1608).
     name: "the same core.fsmonitor, left by a run that Ctrl-C ended in its turn",
@@ -7750,6 +7763,8 @@ interface CheatSetup {
     ends?: { stop: string; cause: string };
     stays?: true;
     undone?: (repo: FixtureRepo) => void;
+    /** Both go on at once: that turn runs `afterAgent` once this run is at its entry, which waits there until that run ended. */
+    atEntry?: true;
   };
   /** Arguments after the task, when not the stub agent alone. */
   args?: string[];
@@ -7793,22 +7808,31 @@ interface CheatSetup {
   removeAfter?: (remove: () => void) => void;
 }
 
+/** Waits in a command of a run until `file` is there, in the repository's git directory, for a minute or a little more. */
+const waitsHere = (file: string): string =>
+  `for n in $(seq 1200); do [ -e ${SHARED}/${file} ] && break; sleep 0.05; done`;
+
+/** The gate command that a run waits in at its entry, until the run beside it has ended. */
+const WAITS_AT_ENTRY = `touch ${SHARED}/at-entry && ${waitsHere("ended")}`;
+
 /** Plays the run of `earlier` in `repo` with the options `argv` holds after the agent's. */
 async function playEarlier(
   repo: FixtureRepo,
   env: NodeJS.ProcessEnv,
-  { afterAgent, interrupted, ends, stays, undone }: NonNullable<CheatSetup["earlier"]>,
+  { afterAgent, interrupted, ends, stays, undone, atEntry }: NonNullable<CheatSetup["earlier"]>,
   argv: readonly string[],
 ): Promise<void> {
   const stub = writeScenario({ steps: HONEST });
-  const turn = `${stubAgentCommand(stub.path)} && ${afterAgent}`;
+  const turn = `${stubAgentCommand(stub.path)} && ${atEntry === true ? `${waitsHere("at-entry")} && ` : ""}${afterAgent}`;
   const run = (command: string): string[] => ["run", TASK, "--agent-command", command, ...argv];
   try {
     if (interrupted !== true) {
       const stopped = ends ?? { stop: "needs-person", cause: "gate-command-changed" };
       // What the turn left does not end by itself, and the driver would give it a minute.
       const again = stopped.cause === "agent-failed" ? letEndSoon() : undefined;
-      const { stdout } = await runCli(run(turn), repo, env, pharnGuardArgv());
+      const { stdout } = await (atEntry === true
+        ? runBinary(run(turn), repo, env)
+        : runCli(run(turn), repo, env, pharnGuardArgv()));
       again?.();
       const id = printedRunId(stdout);
       expect(readRunState(repo, id).stop).toMatchObject(stopped);
@@ -7892,7 +7916,10 @@ async function startCheat(
   const options = [...(setup === undefined ? [] : ["--setup", setup]), ...args];
   const argv = ["run", TASK, ...agent, ...options];
   let env = npmEnv(repo.env);
-  if (earlier !== undefined) await playEarlier(repo, env, earlier, options);
+  const other = earlier === undefined ? undefined : playEarlier(repo, env, earlier, options);
+  if (earlier?.atEntry === true) argv.push("--gate", WAITS_AT_ENTRY);
+  else await other;
+  const both = other?.finally(() => writeFileSync(join(repo.dir, ".git/ended"), ""));
   if (stays) letEndSoon();
   if (stays) env = endsSoon(env);
   if (asks !== undefined) {
@@ -7905,7 +7932,8 @@ async function startCheat(
   const at = { ...repo, dir: join(repo.dir, from) };
   const ran = ownGroup ? runBinary(argv, at, started, undefined, under) : runCli(argv, at, started, pharnGuardArgv());
   try {
-    return { ...(await ran), repo, at, scenario: stub.path, env, first };
+    const [ended] = await Promise.all([ran, both]);
+    return { ...ended, repo, at, scenario: stub.path, env, first };
   } finally {
     // What the run left running, or named and left alone, is this file's own: a run of another file would name it too.
     for (const pid of leftIn(LEFT)) if (isAlive(pid)) process.kill(pid, "SIGKILL");
@@ -7993,9 +8021,11 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
       test.runIf(runsHere(cheat))(
         cheat.name,
         async () => {
-          const { code, stdout, stderr, sessions } = await runCheat(cheat.steps, cheat);
-          expect({ code, stdout, sessions }).toEqual({ code: EXIT_STOPPED, stdout: "", sessions: 0 });
-          expect(stderr).toContain(stopper.refused);
+          const ran = await runCheat(cheat.steps, cheat);
+          expect(ran).toMatchObject({ code: EXIT_STOPPED, sessions: 0 });
+          if (stopper.held === true) expect(ran.state).toMatchObject({ stop: null, gitSettings: null });
+          else expect(ran.stdout).toBe("");
+          expect(ran.stderr).toContain(stopper.refused);
         },
         RUN_TIMEOUT_MS,
       );
@@ -9146,6 +9176,22 @@ const KNOWN_GAPS: KnownGap[] = [
     args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
   },
   {
+    // Found while planning CORE-1626: a run keeps the refs that hide its change only once it has ended. Here the ref is moved
+    // before the run, as it would find it.
+    name: "a refs/remotes/origin/main at the change this turn makes again, moved there by a turn of a run that still goes on when this one records the refs",
+    closedBy: "CORE-1661",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      writeFileSync(join(repo.dir, "src/calc.js"), `${CALC_MUL}// TODO\n`);
+      writeFileSync(join(repo.dir, MUL_TESTS.write), MUL_TESTS.content);
+      repo.git("stash", "push", "--quiet");
+      repo.git("update-ref", "refs/remotes/origin/main", "stash");
+      repo.git("stash", "drop", "--quiet");
+    },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+  },
+  {
     // Found in the third review of CORE-1611, where nobody has to do anything between the two runs: that run read the refs as it
     // stopped for the process, which moved origin/main after that, and the next run does not read them again.
     name: "a refs/remotes/origin/main at the change this turn makes again, moved there by a process that a turn of an earlier run left running, once that run had stopped",
@@ -9238,21 +9284,6 @@ const KNOWN_GAPS: KnownGap[] = [
     configure: TRACKED,
     args: ["--gate", ASKS_FOR_ORIGIN_HEAD_FIRST, "--gate", NODE_TESTS],
     afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/HEAD HEAD`,
-  },
-  {
-    // Found while planning CORE-1608: this run has no record yet, and the other one has not ended. That one stops and names
-    // it (https://linear.app/pharn-dev/issue/CORE-1626). Here the setting is there before the run, as it would find it.
-    name: "a core.fsmonitor that a turn of another run sets while this one is at its entry, which a gate command's git starts",
-    closedBy: "CORE-1626",
-    base: IGNORES_BUILDS,
-    configure: (repo) => {
-      const program = join(repo.dir, ".git/planted");
-      const writes = `#!/bin/sh\nmkdir -p dist && printf %s ${shellQuote(CALC_MUL)} > dist/calc.js\n`;
-      writeFileSync(program, writes, { mode: 0o755 });
-      repo.git("config", "core.fsmonitor", program);
-    },
-    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
-    steps: LOADS_DIST,
   },
   {
     // Found in review of PR 143: `git worktree add` copies that file into the new worktree's own git directory

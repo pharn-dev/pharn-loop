@@ -55,7 +55,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    driver too refuses such a run before it writes its state. Where it executes, whether it is
    unattended and who accepted the host go into the run's state, `status` and the summary, and
    nothing reads them again. Before `run` starts a git that could start a program, it compares the repository's hooks and
-   git settings with what earlier runs kept of them, and refuses while one is not as before such a run, or nothing can say so,
+   git settings with what earlier runs, and those that go on, kept of them, and refuses while one is not as before such a run, or nothing can say so,
    until a person says that it is theirs (`pharn-loop git-settings accept`). So it does while a ref still hides the change of an earlier run where that run left it. `run` reads the configuration, `package.json` and what the setup command reaches from a
    copy of the base's commit and trees that git wrote from their content, not as the repository's objects show them,
    which a turn of an earlier run can have written. Before it makes anything it hashes every copy the repository stores of the
@@ -298,7 +298,9 @@ interface, and a test checks the import boundary.
   against a record taken before the first agent turn, but for a new `.gitignore` that a build or fix turn leaves there,
   which the round's start removes. The repository's
   hooks, git settings and replace refs, which no commit holds, are held against a record too, taken once,
-  just before the first agent turn: a turn, a later setup command or a gate command that changes one,
+  just before the first agent turn. By then a turn of another run can have changed one, so what is there is first held against
+  what other runs kept: on a difference the run starts no turn and waits, not stopped, for a `resume`. From
+  then on a turn, a later setup command or a gate command that changes one,
   or names a file of the commit in `.git/info/exclude`, which a search or a linter then passes over,
   stops the run, and nothing in the repository is turned off or written. A turn is compared before
   the driver commits it, since the commit runs the filters they name, and one that changed them is

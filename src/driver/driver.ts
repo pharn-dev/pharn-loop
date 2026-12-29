@@ -72,6 +72,9 @@ import { tailText } from "./tail.js";
 // the turn's commit says, and each gate command. After an agent turn they are compared before its commit, which can start a
 // filter, and again after it: a turn that changed one is not committed. A round makes the git directories of its submodules
 // again, so those are recorded at its first gate command, and held against that by each gate command of the round.
+// A turn of another run can have changed one by the time of the record. So the `changedBeside` port says then whether one is
+// not as another run found it, and the driver returns with the run not stopped, before its first agent turn, for a resume to
+// go on with (CORE-1626).
 // The refs are recorded with them (`refs`), since a gate command that checks only what changed asks one what that is
 // (CORE-1619). After each agent turn, once it is committed, each later setup command and each gate command, the
 // `hidingRefs` port names those that then hold part of the run's change and did not before: they stop the run in the same
@@ -684,6 +687,14 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       const replaced =
         settings === null ? null : (state.replacedBeforeTurns ?? (await readReplaced(ports, state, step)));
       const refs = replaced === null ? null : (state.refsBeforeTurns ?? (await readRefs(ports, state, step)));
+      // Read first, then asked, and only then kept: what a turn of another run set before the reading is in the record, and
+      // is named here (CORE-1626); what one sets after it differs from the record. No turn is paid for yet, so the run does
+      // not stop: nothing is written, and a resume asks again and records again.
+      const beside = refs === null || state.gitSettings !== null ? null : await ports.changedBeside(state.id);
+      if (beside !== null) {
+        ports.output(`pharn-loop: run ${state.id} does not start its first agent turn: ${beside}\n`);
+        return state;
+      }
       state =
         ignored === null || submodules === null || settings === null || replaced === null || refs === null
           ? stopRun(state, "git-error", stepName(step))

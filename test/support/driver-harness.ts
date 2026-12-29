@@ -271,6 +271,7 @@ export function fixturePorts(
     refs: ({ root }) => refsOf(root, env),
     hidingRefs: ({ root, ...request }) => hidingRefs(root, env, request),
     refsLeft: ({ root, ...request }) => refsLeft(root, env, request),
+    changedBeside: async () => null,
     settingsLeft: fixtureLeft(repo, (text) => {
       collected += text;
     }),
