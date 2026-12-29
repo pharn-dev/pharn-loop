@@ -335,6 +335,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   something it left running, whatever changed since that run recorded them counts, your own changes too, such as a
   `git push -u`, and `run` waits up to a minute for what that run left running, and says so. After any other run nothing changes for you. A file `commondir` in the repository's git directory, with which git takes its
   hooks and settings from elsewhere, stops every command that reads a run until you remove it.
+- A run no longer takes for yours a hook or a git setting that a turn of a run beside it left while it was at its entry
+  ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). It names the change before its first agent turn, starts no turn and
+  exits 1: undo the change, or say `pharn-loop git-settings accept` once the other run has ended, and `pharn-loop resume <id>`
+  goes on. The entry does not run again then, so what such a hook wrote in that worktree can stay: the run names the gate files
+  that git ignores there. Look at each before you resume, or start a new run. While the change is there, `pharn-loop clean <id>`
+  removes the run. Not covered: the `config.worktree` of its own worktree
+  ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)), and a file that a turn writes straight into the worktree of a run
+  beside it ([CORE-1930](https://linear.app/pharn-dev/issue/CORE-1930)).
+  `run` now also refuses at its start for what differs from what a run that still goes on found, your own `git push -u`
+  included, which stops that run too.
 - A build or fix turn that runs pytest, ruff or `python3 -m venv`, or that installs husky 9 where `core.hooksPath` names its
   directory already, no longer stops the run for the new `.gitignore` that such a tool writes in its own directory
   ([CORE-1625](https://linear.app/pharn-dev/issue/CORE-1625)). The start of the next round removes that file with what it ignores.
@@ -366,8 +376,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   - A file a turn takes a clean filter off through git's configuration or `.git/info/attributes`, and a file in Git LFS left as
     its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
     [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
-  - Not covered: what a turn of a run beside this one sets while this one is at its entry
-    ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)), and a file of the commit that your own hook runs, unless
+  - Not covered: a file of the commit that your own hook runs, unless
     `gateFiles` names it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
 - A turn, or a test, can no longer have a search or a linter of the gate pass over a file of the commit by naming it in
   `.git/info/exclude` ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): `rg`, Biome and others leave out what is named

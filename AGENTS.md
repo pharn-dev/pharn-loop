@@ -79,7 +79,7 @@ and reads `status`.
   the repository: the store refuses a state whose bytes its seal does not match;
   `left-settings.ts` keeps beside the seal the hooks and git settings a run found before its first agent turn, and the refs it
   left hiding part of its change, for the next `run`, which refuses while one is not as it was then or such a ref is still there,
-  and for `git-settings accept`;
+  for a run at its entry, which does not start its first agent turn then, and for `git-settings accept`;
   `lock.ts` lets one process at
   a time act on a run.
 - `src/init/`: `pharn-loop init`. `skill.ts` holds the one skill body and the table of each agent's

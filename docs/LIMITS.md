@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but sixty-six, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but sixty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
   in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -733,12 +733,22 @@
     started pharn-loop, one in the checkout that the `NODE_PATH` it sets leads to. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
     closes it.
-  - **Code that a hook or a program writes the same way, when a turn of another run set it while this run was at its
-    entry.** This run has no record yet, and takes it for yours ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). The other run
-    stops and names it: do not trust a green of this one then.
   - **Code that a program writes the same way, when an earlier run's turn set it in the `config.worktree` of the linked
     worktree you start `run` in.** With `extensions.worktreeConfig` on, which `git sparse-checkout` turns on, git copies that
     file into the run's new worktree, and no run compares it ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)).
+  - **The same, when a turn of another run set it in the `config.worktree` of this run's own worktree while this run was at its
+    entry.** With that extension on, git reads the file there. A run asks beside another only about what every worktree shares,
+    so this one takes it for yours, and the other goes on ([CORE-1631](https://linear.app/pharn-dev/issue/CORE-1631)). Where the
+    other ends green, its summary names the file (`git directory:`): do not trust a green of this one then.
+  - **A gate file git ignores, such as an `.npmrc` that names a shell for `npm test`, which a turn of another run has written
+    into this run's worktree while this run was at its entry.** A round removes the other files git ignores there, but this run
+    takes a gate file for what its own setup command left, keeps it, and can end green on it
+    ([CORE-1930](https://linear.app/pharn-dev/issue/CORE-1930)). It comes there in two ways:
+    - **The turn writes it itself**: the worktrees of a repository's runs are beside each other. Nothing names the file.
+    - **A hook or a program that the turn set writes it**, once a git of this run's entry starts it. This run then names the
+      hook or the setting, and the gate files git ignores in its worktree, at most 20, and does not start its first turn. Once
+      you undid the change, `resume` goes on with those files, since the entry does not run again: look at each before that, or
+      start a new run.
   - **Code that a file of the commit writes the same way when a hook you installed runs it.** Your hook runs
     `tools/hook.sh`, as husky's runs `.husky/pre-commit`; a turn changes that file, and a `git fetch` in the setup
     command runs the hook. The hook itself did not change, so it does not stop the run (below). A file of the commit
@@ -829,6 +839,10 @@
     not the refs ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). `resume` of the run that stopped does compare them,
     and `git fetch` puts `origin/main` right. To close this gap and the two before it, the next run has to compare each ref with
     where the earlier run found it, wherever it leads by then.
+  - **The same, when a turn of another run moved the ref while this run was at its entry, and that run still goes on when this
+    one records the refs.** A run keeps the refs that hide its change only once it has ended
+    ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). The other run stops and names the ref: do not trust a green of this
+    one then, and put the ref back.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -1882,6 +1896,17 @@
       run can still run, nothing differs, and no ref still hides that run's change where it left it (refs, below). Otherwise the next `run` names what is not as it was before that turn, and
       refuses before it makes anything or starts a program from there. So does a `resume` of a run that was killed before
       its own first turn. What you undo needs no more. `pharn-loop git-settings accept` takes the rest as yours, and names it.
+      - **A run beside another asks too** ([CORE-1626](https://linear.app/pharn-dev/issue/CORE-1626)). `run` compares with what a run that
+        still goes on found as well, and once more just before its own first agent turn, after its setup and gate commands at
+        entry. When something differs there, a turn of the other run can have set it, so this run names it, does not start its
+        turn and exits 1. Undo the change, or wait until the other run has ended and say `pharn-loop git-settings accept`;
+        `pharn-loop resume <id>` then goes on. It does not run the entry again, so what a hook or a program set there wrote in
+        the worktree meanwhile can stay: look first at the gate files that the run names, or start a new run (known gap above).
+        A hook or a setting of this run's own setup command that the other run did not find, such as a pre-commit hook that
+        holds the path of a virtual environment in the worktree, does the same: accept that one, since the setup command writes
+        it again before each round. Your own `git push -u` during the entry does the same; it also stops the other run. A run
+        held so has not stopped: `pharn-loop clean <id>` removes it while `resume` would refuse it, and `clean` without an id
+        keeps it and names it.
       - What counts is each hook and setting that is not **as before** the run, whoever changed it since: a hook that a turn
         wrote and that changes itself once your own git starts it is still named, and so is what you changed yourself
         while the file is there. A list of what the turn changed would not be whole: a turn can hide one change behind
@@ -1905,12 +1930,13 @@
       - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
         writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
         `git-settings` refuse any other, and say what to remove.
-      - What counts is what every worktree of the repository shares: not a worktree's own `config.worktree` (known gap
+      - What counts is what every worktree of the repository shares: not a worktree's own `config.worktree` (known gaps
         above), and not a hooks directory in a worktree, which a relative `core.hooksPath` names.
       - Not covered: a second hook or setting that a program a turn left writes once your own git starts it, after you
         accepted; the "yes" of an agent that types the command itself, which nothing tells from yours; what runs as your user in
         no sandbox, which can remove the file as it can the seal, and then end the driver, which writes the file again before
-        each step and at its end, or put another `.git` in your checkout; a repository moved after the run, whose files are
+        each step and at its end, or have a run beside it find no file while its turn goes on, or put another `.git` in your
+        checkout; a change that a turn takes back just as a run beside it asks, and makes again after that; a repository moved after the run, whose files are
         kept under its old place; and what a run of an older
         pharn-loop left, which kept no such file. After one, read `.git/config`, the files it includes, `.git/hooks` and the
         directory `core.hooksPath` names yourself.
@@ -1929,7 +1955,7 @@
       branch of yours, a branch deleted that tracked one, a hook tool installed for the first time, a remote added, and
       what `gh`, Git Town and a credential manager note in the repository's configuration stop the run. So does the turn of
       another run in the same repository: runs share `.git/config`, so a remote that one adds stops each other run that has
-      recorded it, and the next `run` asks for each.
+      recorded it, or keeps it from its first agent turn when it has not yet, and the next `run` asks for each.
       How often a real agent's turn does one of these is not measured
       ([CORE-1365](https://linear.app/pharn-dev/issue/CORE-1365)).
     - **`.git/info/exclude` counts by the files of the commit that it names** ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
@@ -1954,8 +1980,9 @@
         changing a line with `!` stops it too, and so does another order of these. A file that the turn adds and that such a
         line of yours hides does not.
       - The stop names at most 100 files, and the rest as `more files`. With more than that, one that goes stops the run too.
-      - Before the next `run`, the files are those of the index of your main checkout. One that only the run's branch has is
-        not asked about.
+      - Before the next `run`, and before the first agent turn of a run beside another, the files are those of the index of your
+        main checkout. One that only the run's branch has is not asked about, and neither is one of the commit that the main
+        checkout does not hold, as on another branch or in a bare repository: a run then takes the line for yours.
       - Not covered: `info/exclude` of a submodule; a file in a submodule that the repository's own names, which Biome passes
         over ([CORE-1666](https://linear.app/pharn-dev/issue/CORE-1666)); `info/exclude` in a directory `.git` that a test makes
         further down in the work tree, which ripgrep reads ([CORE-1667](https://linear.app/pharn-dev/issue/CORE-1667)); and what
@@ -2039,8 +2066,8 @@
       ([CORE-1671](https://linear.app/pharn-dev/issue/CORE-1671)): a `GIT_CONFIG_GLOBAL` of yours hides a `~/.gitconfig`
       that names a program in `.git`, a turn changes that program, and a gate command's tool clears the variable. The
       record is read with your environment, so it does not hold that program.
-    - Not covered: what a turn of another run sets while this one is at its entry, and a file of the commit that a hook or a
-      setting names (known gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
+    - Not covered: a file of the commit that a hook or a
+      setting names (known gap above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
       that only a shell resolves (known gap above); the replace refs of a submodule, which each round makes again; `.git/shallow`
       and `info/sparse-checkout`; another worktree's `config.worktree`, and the
       hooks a relative `core.hooksPath` finds in another worktree than the run's; a submodule's git directory in your own
@@ -3342,7 +3369,8 @@
   and its lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
   run whose lock another process holds, a run whose driver or step is alive and a run that `resume`
   can go on with. A run that has not stopped and that no resume can go on with, because its
-  worktree changed since its last step or is gone, is removed, and `clean` says why. A locked
+  worktree changed since its last step or is gone, or because `resume` refuses it before its first agent turn for what
+  another run changed (above), is removed, and `clean` says why. A locked
   worktree is refused until `git worktree unlock`, and the run's state stays. Only
   `git worktree remove --force` removes a worktree, once git has checked that the directory is still
   that worktree. It is given the path git recorded for the run, so a run whose directory is gone, with
