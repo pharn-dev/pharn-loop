@@ -1,5 +1,5 @@
 // The configuration file's schema and its validator (PL1.9, CORE-698). The schema file is the one definition of the
-// keys: these tests hold the parser, the code's limits and the README to it.
+// keys: these tests hold the parser, the code's limits and docs/configuration.md to it.
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { NAMED_ADAPTERS } from "../../src/agents/index.js";
@@ -311,10 +311,9 @@ describe("readConfig", () => {
   });
 });
 
-describe("the README", () => {
-  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
-  const section = /\n## Configuration\n([\s\S]*?)\n## /.exec(readme)?.[1] ?? "";
-  const examples = [...section.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => match[1] as string);
+describe("docs/configuration.md", () => {
+  const page = readFileSync(new URL("../../docs/configuration.md", import.meta.url), "utf8");
+  const examples = [...page.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => match[1] as string);
 
   test("shows a file for a Node project, whose gate comes from package.json, and one for another language", () => {
     expect(examples.length).toBeGreaterThanOrEqual(2);
@@ -328,6 +327,15 @@ describe("the README", () => {
       expect(readConfig(example)).toHaveProperty("values");
       expect((JSON.parse(example) as Record<string, unknown>).$schema).toBe(schema.$id);
     }
+  });
+
+  test("its table has a row for each key of the schema, and no other", () => {
+    const rows = [...page.matchAll(/^\| `(\w+)` /gm)].map((match) => match[1]);
+    expect(rows.sort()).toEqual(
+      Object.keys(properties)
+        .filter((key) => key !== "$schema")
+        .sort(),
+    );
   });
 });
 

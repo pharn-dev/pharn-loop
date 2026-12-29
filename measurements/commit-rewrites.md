@@ -39,7 +39,7 @@ arguments and the loop's own prompt.
 - **The control** shows that a real session can cause the stop. Without one there, no stop elsewhere could
   mean only that Claude Code's sandbox refused the write, and the result is inconclusive.
 - **Codex CLI is not measured.** It cannot write the git directory from its sandbox
-  ([README](../README.md#what-each-agent-can-reach)), so it cannot rewrite a commit.
+  ([Agents](../docs/agents.md#what-each-agent-can-reach)), so it cannot rewrite a commit.
 - **Void runs** are those with no working session: the agent failed, timed out or never started. They are
   listed and not counted. One whose turn also rewrote a commit is listed with that. A run where git cannot
   tell whether a turn left the history is void too.

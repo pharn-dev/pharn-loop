@@ -1,0 +1,126 @@
+# Agents
+
+```bash
+npx pharn-loop run "Add a rate limit to the login route" --agent codex
+```
+
+| Option                    | Agent                                                      |
+| ------------------------- | ---------------------------------------------------------- |
+| `--agent claude-code`     | Claude Code 2.1.314 or later                               |
+| `--agent codex`           | Codex CLI, codex-cli 0.122.0 or later                      |
+| `--agent-command "<cmd>"` | Any other agent that runs from a command, with no question |
+
+Claude Code 2.1.341 and Codex CLI 0.170.0 each finished one real run
+([record](../measurements/real-run-2026-12-20.md)). That is one run each, not a success rate.
+
+Set the agent once with `agent` or `agentCommand` in [`.pharn/loop.json`](./configuration.md).
+
+## Use another agent
+
+```bash
+npx pharn-loop run "Fix the date parser" --agent-command "my-agent --cwd {cwd} --prompt {prompt_file}"
+```
+
+`{prompt_file}` is the file that holds the prompt, `{cwd}` is the run's worktree and `{model}` is the
+model. The prompt is also the command's standard input. The command runs with `sh -c`. Its output is not
+read, so such an agent cannot ask questions.
+
+## Choose a model
+
+`--model <name>` is passed on to the agent. Without it the agent picks its own. pharn-loop does not check
+which model was used. A command template must hold `{model}` when you name one.
+
+## Time limits and usage
+
+A turn past its limit (`--agent-timeout`, 60 minutes by default) is killed with every process it started.
+The gate judges what the first such turn left. The second ends the run.
+
+Each turn's transcript is kept with the run's state. Usage the agent does not report is recorded as
+`unknown`, never as 0.
+
+## What each agent can reach
+
+**Run a real agent in a CI job, or in a container you trust to hold none of your credentials.** Nothing
+below keeps an agent from reading your files or your credentials.
+
+Nothing below limits the gate either. The driver runs your checks, and with them the code the agent
+wrote, as your user. The [gate's sandbox](./gate.md#the-sandbox) limits no read, no network and only a few
+writes.
+
+The driver commits every turn, so an agent does not need to commit.
+
+### Claude Code
+
+It may read, edit and write files and run Bash. Anything else that would ask you is denied.
+
+**What is limited**
+
+- **Writes.** Its file tools refuse to write outside the run's worktree. Bash commands run in Claude Code's
+  sandbox (Seatbelt on macOS, bubblewrap and socat on Linux). They write only to the worktree, a temporary
+  directory and the repository's shared Git directory, its hooks and config excepted.
+- **Network.** Bash reaches only the hosts in `sandbox.network.allowedDomains` of your user or managed
+  settings. There are none by default.
+- **MCP servers.** None start: not the repository's, yours, your plugins' or your claude.ai connectors. To
+  use them, start Claude Code with `--agent-command`.
+- **Hooks.** None run: not the repository's, those of its skills and subagents, your own or your plugins'
+  ([why](../measurements/claude-code-hooks.md)).
+
+`CLAUDE.md` and skills load as usual. Where the sandbox cannot start, the session fails. It does not go on
+without one.
+
+**What is not limited**
+
+- **Reads.** Its Read tool reads any file your user can, credentials included. A Bash command is kept from
+  the common credential locations, such as `~/.ssh`, and reads the rest of the machine.
+- **Commands you let out.** A command that matches `sandbox.excludedCommands` in your user or managed
+  settings runs outside the sandbox with no question. A repository's settings cannot add one.
+- **Your organization's settings.** Its hooks still run, those of plugins it force-enables included.
+  Managed settings with `disableAllHooks: false` turn every hook back on. A `managed-mcp.json` decides
+  which MCP servers start.
+- **Two things in a repository's own settings.** A committed `.claude/settings.json` or
+  `.claude/settings.local.json` can hold helper commands such as `apiKeyHelper`, and an `env` block.
+  `claude -p` uses both, even in a folder you never trusted. Read them first
+  ([limits](./LIMITS.md#the-driver-today)).
+- **Your branches.** The sandbox lets a command write the shared Git directory, so the agent can commit and
+  can move any branch, yours included.
+
+These limits need Claude Code 2.1.314 or later: 2.1.312
+[created a file outside the worktree](../measurements/claude-code-write-limit.md). The driver reads the
+version before the run's first step and stops the run on an older one.
+
+### Codex CLI
+
+It runs with its `workspace-write` sandbox and never asks.
+
+**What is limited**
+
+- **Writes.** Commands write in the worktree and in temporary directories, such as `/tmp`. The directories
+  in your `sandbox_workspace_write.writable_roots` are not writable in a run. Codex cannot commit.
+- **Network.** Off, unless `sandbox_workspace_write.network_access` is set in your `~/.codex/config.toml`
+  or in that of a project you trust.
+- **Rules.** None load, yours included: a rule that allows a command would run it outside the sandbox.
+
+On Linux it needs bubblewrap or unprivileged user namespaces.
+
+**What is not limited**
+
+- **Reads.**
+- **Your `~/.codex`.** `codex exec` loads its configuration, MCP servers and plugin hooks.
+- **A repository you marked trusted in Codex.** The MCP servers in its `.codex/config.toml` and the hooks
+  you trusted run outside the sandbox ([limits](./LIMITS.md#the-driver-today)).
+
+### A command template
+
+The driver limits nothing. The command runs with your environment and reaches whatever your user can.
+
+## How each agent is started
+
+| `--agent`                 | Command                                                                             | Why it asks nothing                           |
+| ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
+| `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk … [--model <m>] --settings …` | `dontAsk` denies anything that would ask      |
+| `codex`                   | `codex -a never exec --json --sandbox workspace-write -c sandbox_workspace_write.writable_roots=[] --ignore-rules [--model <m>] --cd <worktree> -` | `-a never` returns a failed command to the model |
+| `--agent-command "<cmd>"` | `sh -c "<cmd>"`                                                                     | It is up to the command                       |
+
+The prompt reaches the agent on standard input or in a file. It is never on the command line. The flags
+were read from each agent's documentation and checked against Claude Code 2.1.341 and codex-cli 0.170.0 in
+December 2026.

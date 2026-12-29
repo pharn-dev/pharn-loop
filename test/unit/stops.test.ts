@@ -1,4 +1,5 @@
 // The stops and causes are closed lists, and the state validator refuses any value that is not in them.
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { parseState, STATE_VERSION, StateError, validateState } from "../../src/driver/state.js";
 import { CAUSES, isCause, isStop, STOPS, stopReason } from "../../src/driver/stops.js";
@@ -29,6 +30,16 @@ describe("the closed lists", () => {
       expect(isCause(cause), cause).toBe(true);
       expect(isStop(stop), `${cause} -> ${stop}`).toBe(true);
     }
+  });
+
+  test("docs/stops.md has a row for each cause but the green one, under its stop", () => {
+    const page = readFileSync(new URL("../../docs/stops.md", import.meta.url), "utf8");
+    const rows = page.split(/^## /m).flatMap((section) => {
+      const stop = /^`([\w-]+)`/.exec(section)?.[1];
+      return [...section.matchAll(/^\| `([\w-]+)` /gm)].flatMap(([, cause]) => (stop ? [`${cause} -> ${stop}`] : []));
+    });
+    const causes = Object.entries(CAUSES).filter(([, stop]) => stop !== "green");
+    expect(rows.sort()).toEqual(causes.map(([cause, stop]) => `${cause} -> ${stop}`).sort());
   });
 
   test.each([["red"], ["Green"], [""], [null], [1]])("%j is not a stop", (value) => {

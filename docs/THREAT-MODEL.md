@@ -55,7 +55,7 @@
   store a false run record for one repository. It can read nothing and changes no verdict.
 - A branch of the repository moved during a run, the default branch included. The gate's sandbox
   does not keep a gate command from writing the git directory, and Claude Code's sandbox lets a command write the shared git directory
-  ([README](../README.md#what-each-agent-can-reach)). The driver checks `HEAD` after each gate
+  ([Agents](./agents.md#what-each-agent-can-reach)). The driver checks `HEAD` after each gate
   command and the run's own branch at the squash, and no other branch.
 - A person with write access who merges a bad pull request.
 
