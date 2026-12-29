@@ -40,6 +40,7 @@ import {
   printedRunId,
   readRunLog,
   readRunState,
+  runBinary,
   runCli,
   stepTrace,
   TEST_COVERAGE,
@@ -941,6 +942,31 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(existsSync(readRunState(repo, id).root)).toBe(true);
   });
+
+  test.runIf(process.platform === "darwin")(
+    "during an agent turn, resumed inside a sandbox where ps does not start: the run ends terminal, and says to start a new one outside it",
+    async () => {
+      const repo = driverRepo({ ".pharn/loop.json": '{ "gateSandbox": false }\n' });
+      onTestFinished(repo.cleanup);
+      const marker = markerPath();
+      const stub = writeScenario({ steps: [{ hang: marker }] });
+      onTestFinished(stub.cleanup);
+      const args = ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE];
+      const id = await startAndKillBinary(repo, args, marker);
+
+      const inside = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"];
+      const resumed = await runBinary(["resume", id], repo, repo.env, ":", inside);
+      expect(resumed.code).toBe(EXIT_STOPPED);
+      const stop =
+        "stop: terminal (interrupted-agent-turn): build (iteration 1): it cannot tell whether its step build (iteration 1) " +
+        "left something running: ps does not start here, as in a sandbox, and what runs outside that one can be hidden. " +
+        "This run does not go on: outside that sandbox, end what is not yours, then start a new run\n";
+      expect(resumed.stdout).toContain(stop);
+      // A resume outside it goes on from nothing.
+      expect(pharnLoop(repo, "resume", id).stdout).toContain(`run ${id} had already stopped\n${stop}`);
+    },
+    60_000,
+  );
 
   test("a driver killed alone leaves its agent turn running: status names it and resume waits for it", async () => {
     const repo = driverRepo({ "code.txt": "ok\n" });

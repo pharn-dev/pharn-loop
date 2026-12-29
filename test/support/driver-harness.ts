@@ -145,7 +145,7 @@ export async function runBinary(
   under: readonly string[] = [],
 ): Promise<CliResult> {
   if (!existsSync(BIN)) throw new Error(`${BIN} is missing: run \`pnpm build\` (\`pnpm test\` does it first)`);
-  const args = argv.includes("--coverage") ? argv : [...argv, "--coverage", TEST_COVERAGE];
+  const args = argv[0] !== "run" || argv.includes("--coverage") ? argv : [...argv, "--coverage", TEST_COVERAGE];
   const stdio: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
   const child = spawn("/bin/sh", ["-c", `${first}\n"$@"`, "sh", ...under, process.execPath, BIN, ...args], {
     cwd: repo.dir,

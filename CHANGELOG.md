@@ -152,7 +152,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   run stops. That holds at entry too. Start such a service before the run, or start it in the gate command that needs it and
   stop it there. No option allows one. On macOS a step now runs at a nice value 6 or more above the driver's, and above 0.
 - `run`, `resume` and `answer` refuse where the driver cannot mark its steps ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): on macOS at nice 20, or in a sandbox
-  that refuses to make a process nicer, and on Linux with a limit on file locks below 2^41. Start it at nice 19 or lower.
+  that refuses to make a process nicer, and on Linux with a limit on file locks below 2^41. Start it at nice 19 or lower, and
+  outside such a sandbox, or end its profile with `(allow system-sched)`.
+  They refuse too on macOS in a sandbox that hides from the driver what a step there can start, where a run started before
+  ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)): start it outside that sandbox, or end its profile with
+  `(allow process-info* (target same-sandbox)) (allow process-info-listpids)`. And on macOS `resume` refuses in
+  every sandbox where `ps` does not start, when a step was cut off or the run stopped on what a turn left running: that can
+  run outside the sandbox and be hidden there. Resume the run outside it. When the step cut off was an agent turn, the run
+  stops for good, as anywhere: start a new one outside the sandbox.
 - A project whose lcov report is larger than 64 MB can no longer be run
   ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): the run stops `terminal (check-error)`, before any agent
   turn when the base's own report is that large, and names the size. Such a report was read before when the memory was
@@ -220,6 +227,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   checkout still starts a run, as after a `git pull` with no `git submodule update`. A turn that edits such a file, or a
   setup command that does, now stops the run there too, as it does where the checkout holds the submodule. The run also
   stops when git cannot read such a file, unless a partial clone lacks it.
+- In a sandbox on macOS that hides the processes of the machine, `run` no longer goes on without a look at what a step
+  leaves running ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)). A process that an agent turn, or a program
+  of git's configuration, started there could write the code under test where no commit holds it while the gate ran, and
+  the run ended green. `run`, `resume` and `answer` now refuse there and name what lets them start.
 - On macOS, code that loads `impl.js` as `./Impl.js` passed ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)): the
   coverage report then names a file the commit does not hold, so its untested lines did not count, and the code fails on
   Linux. The round is now red, and the fix turn is told to load the file by the name git holds, or to rename it. The output
@@ -420,9 +431,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   `<worktree>.left-<n>`, and `clean` names it. The start takes 0.6 s longer for 300 files and 3.2 s for 12,000
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/run-start.md)). Not covered
   ([limits](./docs/LIMITS.md)): a process that a first start named and
-  refused and that still runs at the second; and, inside
-  another sandbox on macOS that hides the machine's processes, any of them: `run` then says that it cannot look, and
-  goes on ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)).
+  refused and that still runs at the second.
 - A record of another worktree that cannot be read, such as one on a disk this user cannot reach, no longer stops a run
   `terminal (git-error)` at the first round after an agent turn
   ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). `clean` still

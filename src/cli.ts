@@ -847,11 +847,11 @@ async function runFrom(
   // No copy of the base is there meanwhile: Ctrl-C would leave it behind. What is left to read comes from another.
   const waits = source.kind === "stdin";
   // What the gits above left running does not outlive the wait either, so that what the person's own pipe starts meanwhile
-  // does not count as theirs. Where nothing can be looked for, startAlone says so.
+  // does not count as theirs.
   if (waits) {
     from.trees.remove();
     try {
-      if (from.mark.known !== null) await endLeftOf(io, commonDir, from.mark);
+      await endLeftOf(io, commonDir, from.mark);
     } catch (error) {
       return refuse(io, `cannot start from the base ${base} alone: ${escapeControlCharacters(messageOf(error))}`);
     }
@@ -3166,13 +3166,12 @@ const sayOfPrograms = (io: Io, commonDir: string, what: string): void =>
   io.stderr(`pharn-loop: ${escapeControlCharacters(`${what}; ${startsPrograms(commonDir)}`)}\n`);
 
 /**
- * Ends what the gits of `mark` left running and names it, or says that nothing here can look for it. Throws when something
- * else started meanwhile that the mark does not tell from it: that is named, and stays.
+ * Ends what the gits of `mark` left running and names it. Throws when something else started meanwhile that the mark does
+ * not tell from it: that is named, and stays.
  */
 async function endLeftOf(io: Io, commonDir: string, mark: Mark): Promise<void> {
   const say = (what: string): void => sayOfPrograms(io, commonDir, what);
   const left = await endLeft(mark);
-  if (left === null) return say("cannot look for what git left running: the processes here cannot be read");
   if (left.ended.length > 0) say(`ended what git left running: ${fewOf(left.ended)}`);
   if (left.denied !== undefined) {
     throw new Error(
