@@ -1507,7 +1507,8 @@ function gateFileProblem(pattern: string): string | null {
   if (namesGitDirectory(pattern)) {
     return (
       "takes a pattern with no .git part: no commit holds a file there, so it would match nothing. " +
-      "A run compares every file in .git/hooks: keep a program to watch there"
+      "A run compares the files in .git/hooks: keep a program to watch there, " +
+      "under a name that does not end in .sample"
     );
   }
   if (pattern.split("/").some((part) => part === "" || part === "." || part === "..")) {

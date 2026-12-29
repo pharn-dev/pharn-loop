@@ -770,8 +770,9 @@
     `x.sh` does not stop it. This is a limit ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). Nothing shows
     that change: no commit holds the file, and it stays there after the run, for the next time you use the alias. `gateFiles`
     takes no path under `.git/`, which would match nothing ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)).
-    Keep the program in `.git/hooks`, where a run compares every file, and end the alias with `&& ./hooks/x.sh`. Or
-    write the path after the command, as in
+    Keep the program in `.git/hooks`, where a run compares the files, and end the alias with `&& ./hooks/x.sh`. Give it no
+    name that ends in `.sample`: one of those may be added or removed there unseen. Or write the path after the
+    command, as in
     `"$(git rev-parse --git-common-dir)/x.sh"`, and a run follows it, also in single quotes or with backslashes, with a
     space in its name, or in an `sh -c`. Not one written as `$'x.sh'`, nor one whose name the shell makes, as `x*.sh` or
     `$n`, nor one with a space in its name in an `sh -c` inside another.
