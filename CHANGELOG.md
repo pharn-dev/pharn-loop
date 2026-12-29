@@ -39,7 +39,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   `PATH` (Ubuntu 22.04 has 0.6.1) and unprivileged user namespaces: on Ubuntu 26.04 installing it is
   enough, and on 24.04 load the AppArmor profile
   `bwrap-userns-restrict` of the `apparmor-profiles` package too
-  ([README](./README.md#what-you-will-need)). `run` refuses to start where the sandbox cannot start, inside an agent's
+  ([Quick start](./docs/quick-start.md#what-you-need)). `run` refuses to start where the sandbox cannot start, inside an agent's
   own sandbox on macOS too, a base with more than 5,000 directories on macOS or 2,900 on Linux, and on
   macOS a base whose profile `sandbox-exec` cannot compile, which with directories of 12-character names
   happens from 4,000. A command whose sandbox does not start stops the run `terminal (gate-error)`. The
@@ -173,6 +173,9 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
+- The README is short and shows a recording of a run. What it held is in [`docs/`](./docs/README.md), one page per
+  question: quick start, how a run works, agents, the gate, why a run stopped, configuration, where a run executes and
+  commands.
 - The gate is `pharn-guard` 0.17.0, pinned to that exact version, in place of 0.16.0
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)). `run` and `status` print `gate: pharn-guard 0.17.0`. The
   flags, exit codes, fix kinds, strict policy and `.pharn/ci.yml` the driver uses are the same. A change that passed

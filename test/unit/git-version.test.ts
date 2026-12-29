@@ -113,7 +113,7 @@ describe("run refuses a git older than the minimum", () => {
     expect(gitVersionRefusal(read)).toBe(message);
   });
 
-  test.each([["README.md"], ["docs/LIMITS.md"], ["FEATURES.md"]])("%s names the minimum", (path) => {
+  test.each([["docs/quick-start.md"], ["docs/LIMITS.md"], ["FEATURES.md"]])("%s names the minimum", (path) => {
     const text = readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replace(/\s+/g, " ");
     expect(text).toContain(`git ${GIT_MIN_VERSION} or later`);
   });

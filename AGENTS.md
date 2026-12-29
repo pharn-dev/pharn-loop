@@ -135,7 +135,9 @@ and reads `status`.
 - `scripts/check.mjs`: `pnpm check`, the checks CI runs, in its order. It leaves out `pnpm audit`,
   pharn-guard and the GitHub Apps.
 - `measurements/`: what was measured, each with the script that measures it.
-- `docs/`: threat model, limits and release process.
+- `docs/`: the user documentation, one question per page, with `docs/README.md` as its index; the limits,
+  the threat model and the release process. The README stays short: detail goes to these pages.
+- `assets/demo/`: the page and the script that make `assets/demo.gif`, the recording in the README.
 - `.github/`: workflows, rulesets as code, issue and pull request templates. `release.yml` publishes
   a release to npm; a maintainer runs it by hand ([`docs/RELEASING.md`](./docs/RELEASING.md)).
 

@@ -3102,8 +3102,8 @@
   not see the descriptor the shell waits on: it is closed before the command runs.
 - **The agent is started by an adapter**: `--agent claude-code`, `--agent codex`, or
   `--agent-command "<command>"` for any other headless agent. Each named adapter starts its agent in
-  the mode that asks no question and limits it as far as that agent can; the README's
-  [Agents](../README.md#agents) section says what each one can still reach. The limits of
+  the mode that asks no question and limits it as far as that agent can; the
+  [Agents](./agents.md#what-each-agent-can-reach) page says what each one can still reach. The limits of
   `--agent claude-code` need Claude Code 2.1.314 or later: with them, 2.1.312 let its Write tool
   create a file outside the working directory, [measured](../measurements/claude-code-write-limit.md)
   on macOS only, by hand, since it needs a signed-in Claude Code. Before the run's first step the

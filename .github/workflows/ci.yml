@@ -5,7 +5,7 @@ name: CI
 # (.github/rulesets/main.json): renaming one blocks every PR until the ruleset is edited to match. There
 # is no `strategy.matrix`: GitHub would report it as `<name> (<value>)` and change the check's name.
 #
-# The supported platforms are macOS and Linux (README, "What you will need"), so the tests run on both.
+# The supported platforms are macOS and Linux (docs/quick-start.md, "What you need"), so the tests run on both.
 # Third-party actions are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
 
 on:
@@ -61,7 +61,7 @@ jobs:
 
       # The gate's sandbox on Linux is bubblewrap: every run the tests start runs its gate commands in it. ubuntu-latest is
       # Ubuntu 26.04, which loads the AppArmor profile that lets bubblewrap make the user namespaces it needs, so
-      # installing it is enough, as the README says (CORE-1352). The last line fails the job where that is not so.
+      # installing it is enough, as docs/quick-start.md says (CORE-1352). The last line fails the job where that is not so.
       - name: Set up the gate's sandbox
         run: |
           sudo apt-get update -qq

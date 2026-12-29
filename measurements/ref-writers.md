@@ -129,6 +129,6 @@ does, the run stops, and the last comparison starts one git more for each ref th
 - **How often a real agent's turn fetches, pulls or tags.** No session was run for it. Claude Code's sandbox reaches no host by default
   ([`src/agents/claude-code.ts`](../src/agents/claude-code.ts)), and Codex CLI's has no network and does not write the git directory, so neither can fetch from
   a remote over the network by default. Claude Code's does let a turn move a ref
-  ([README](../README.md#what-each-agent-can-reach)). The sessions planned for [commit rewrites](./commit-rewrites.md) will count these commands.
+  ([Agents](../docs/agents.md#what-each-agent-can-reach)). The sessions planned for [commit rewrites](./commit-rewrites.md) will count these commands.
 - jest, nx, turbo and lerna themselves: git's own commands stand for them.
 - Linux, refs kept in tables (`--ref-format=reftable`), and an older git. The tests hold SHA-256 ids, and CI runs them on Linux.

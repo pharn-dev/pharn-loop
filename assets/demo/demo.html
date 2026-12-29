@@ -1,0 +1,80 @@
+<!doctype html>
+<!--
+  The pharn-loop demo of the README. render.mjs turns it into assets/demo.gif.
+
+  Every line of output is from one run of `pharn-loop run "Add the discount code HALF"` in a small shop repository with
+  one test, with pharn-guard 0.17.0, shortened to fit. A script played the agent, so that the run repeats: it wrote the
+  test, then built the change and skipped the older test, then took the skip back.
+-->
+<html lang="en">
+<meta charset="utf-8" />
+<title>pharn-loop demo</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 960px; height: 540px; overflow: hidden; background: #0f1720; color: #e6edf3; font-family: Inter, "DejaVu Sans", sans-serif; }
+  .mono { font-family: "DejaVu Sans Mono", Menlo, monospace; }
+  #command { position: absolute; left: 36px; right: 36px; top: 28px; height: 48px; padding: 0 16px; border-radius: 8px; background: #18222d; font-size: 17px; line-height: 48px; white-space: pre; }
+  #command b { color: #6fb3bf; font-weight: 400; }
+  svg { position: absolute; left: 0; top: 92px; }
+  #panel { position: absolute; left: 36px; right: 36px; top: 272px; height: 232px; padding: 20px 24px; border-radius: 10px; background: #18222d; }
+  #title { margin-bottom: 14px; font-size: 21px; font-weight: 600; }
+  #body { font-size: 16px; line-height: 29px; white-space: pre; }
+  .green { color: #6fcf8e; } .red { color: #ff8a80; } .dim { color: #8b9aa8; } .yellow { color: #e9c46a; }
+</style>
+<div id="command" class="mono"></div>
+<svg role="img" aria-label="test, build, gate, commit" width="960" height="170" viewBox="0 0 960 170"></svg>
+<div id="panel"><div id="title"></div><div id="body" class="mono"></div></div>
+<script>
+  const command = 'npx pharn-loop run "Add the discount code HALF"';
+  const boxes = [["test", 36], ["build", 268], ["gate", 500], ["commit", 788]];
+  const width = 136, height = 54, boxTop = 30;
+  const accent = "#6fb3bf", green = "#6fcf8e", red = "#ff8a80", idle = "#33424f", past = "#5b7a86";
+
+  // on: the box that is lit. goesBack: the red way back is lit.
+  const steps = [
+    { on: 0, color: accent, seconds: 2.6, title: "1. The agent writes a test. It has to fail first.",
+      body: `<span class="green">+ test('HALF halves the total', …)</span>\n\n<span class="red">✖ HALF halves the total</span>\n<span class="dim">  4 !== 2</span>` },
+    { on: 1, color: accent, seconds: 3, title: "2. The agent builds the change, and skips an old test.",
+      body: `<span class="dim">src/cart.js</span>\n<span class="green">+ return code === 'HALF' ? sum / 2 : sum;</span>\n<span class="dim">test/cart.test.js</span>\n<span class="yellow">- test('sums the prices', …)\n+ test.skip('sums the prices', …)</span>` },
+    { on: 2, color: red, goesBack: true, seconds: 3.2, title: "3. The gate runs your checks, then Pharn Guard.",
+      body: `<span class="green">✔ npm test</span>\n<span class="red">✖ pharn-guard\n  TI03 test/cart.test.js:5</span>\n<span class="dim">  An unconditional skip was added to a test that the diff shows\n  existed before this change, so that test no longer runs.</span>` },
+    { on: 1, color: accent, goesBack: true, seconds: 2.4, title: "4. What failed goes back to the agent.",
+      body: `<span class="dim">test/cart.test.js</span>\n<span class="yellow">- test.skip('sums the prices', …)\n+ test('sums the prices', …)</span>` },
+    { on: 2, color: green, seconds: 1.8, title: "5. The gate runs again.",
+      body: `<span class="green">✔ npm test\n✔ pharn-guard</span>` },
+    { on: 3, color: green, seconds: 4, title: "6. One commit on its own branch. You review it.",
+      body: `<span class="dim">branch</span>  pharn-loop/add-the-discount-code-half-b1e26f\n\n src/cart.js           | 5 <span class="green">+++</span><span class="red">--</span>\n test/discount.test.js | 7 <span class="green">+++++++</span>` },
+  ];
+
+  const typing = [];
+  for (let typed = 0; typed <= command.length; typed += 3) typing.push({ typed, seconds: 0.07 });
+  window.demoFrames = [...typing, { seconds: 0.5 }, ...steps];
+
+  const arrow = (from, to) =>
+    `<path d="M${from + width + 6},${boxTop + height / 2}H${to - 6}" stroke="#4b5b69" stroke-width="2" fill="none" marker-end="url(#grey)" />`;
+  const head = (id, color) =>
+    `<marker id="${id}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0L8,4L0,8" fill="none" stroke="${color}" /></marker>`;
+
+  function show(index) {
+    const frame = window.demoFrames[index];
+    const at = (id) => document.getElementById(id);
+    at("command").innerHTML = `<b>$ </b>${frame.typed === undefined ? command : `${command.slice(0, frame.typed)}▌`}`;
+    at("title").innerHTML = frame.title ?? "";
+    at("body").innerHTML = frame.body ?? "";
+    const back = frame.goesBack ? red : idle;
+    const text = frame.goesBack ? red : "#8b9aa8";
+    const drawn = boxes.map(([name, x], i) => {
+      const lit = i === frame.on;
+      const stroke = lit ? frame.color : i < (frame.on ?? 0) ? past : idle;
+      return `<rect x="${x}" y="${boxTop}" width="${width}" height="${height}" rx="10" fill="${lit ? frame.color : "#18222d"}" stroke="${stroke}" stroke-width="2" />
+        <text x="${x + width / 2}" y="${boxTop + 34}" text-anchor="middle" font-size="19" font-weight="600" fill="${lit ? "#0f1720" : "#c6d2dc"}">${name}</text>`;
+    });
+    document.querySelector("svg").innerHTML = `<defs>${head("grey", "#4b5b69")}${head("back", back)}</defs>
+      ${arrow(36, 268)}${arrow(268, 500)}${arrow(500, 788)}
+      <text x="712" y="${boxTop + height / 2 - 10}" text-anchor="middle" fill="#8b9aa8" font-size="14">green</text>
+      <path d="M568,${boxTop + height + 6}V122Q568,134 556,134H348Q336,134 336,122V${boxTop + height + 8}" fill="none" stroke-width="2" stroke="${back}" marker-end="url(#back)" />
+      <text x="452" y="156" text-anchor="middle" font-size="14" fill="${text}">red: what failed goes back</text>
+      ${drawn.join("")}`;
+  }
+</script>
+</html>

@@ -1,0 +1,150 @@
+# Quick start
+
+You need a repository with a test command that writes a coverage report. This page takes a Node
+project from no setup to a finished run.
+
+These pages describe the code on `main`. The version on npm is older: **Unreleased** in the
+[changelog](../CHANGELOG.md#unreleased) lists what it does not have yet, such as the gate's sandbox.
+
+## 1. Set it up
+
+```bash
+npx pharn-loop init --agent claude-code   # or --agent codex
+```
+
+`init` does three things:
+
+- It writes `.pharn/loop.json`.
+- It pins the version in `package.json`. Run your package manager's install after it.
+- It installs a skill, so you can also start a run from inside the agent.
+
+Open `.pharn/loop.json`. Fill in the value marked `FILL IN`, and add `setup` and `junit`, which `init` does
+not write. A Node project with vitest ends up with this:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json",
+  "agent": "claude-code",
+  "setup": "npm ci",
+  "coverage": "coverage/lcov.info",
+  "junit": ["reports/junit.xml"]
+}
+```
+
+- `setup` installs your dependencies. A run works in a new worktree, which has no `node_modules`. Without
+  `setup` your tests do not start there, and the run stops before the agent does anything.
+- `coverage` is the lcov or Cobertura report your tests write.
+- `junit` is optional. With it the agent [writes a failing test first](./how-it-works.md#the-test-comes-first).
+  Without it the run goes straight to the change.
+
+The checks are the scripts in your `package.json`. This `test` script writes both reports, with
+`@vitest/coverage-v8` installed:
+
+```json
+"test": "vitest run --coverage --coverage.reporter=lcov --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml"
+```
+
+Git must ignore both reports. Then commit the files. A run reads its settings from the commit it starts
+from, so a file you have not committed is not used.
+
+## 2. Accept that it runs on your machine
+
+```bash
+npx pharn-loop host accept
+```
+
+The agent and your checks will run as your user, with your files, your network and your credentials.
+Read [Where a run executes](./where-it-runs.md) before you accept. A job on a GitHub-hosted runner does
+not need this step.
+
+## 3. Start a run
+
+```bash
+npx pharn-loop run "Add a rate limit to the login route"
+```
+
+A longer task can come from a file or from another command:
+
+```bash
+npx pharn-loop run --task-file task.md
+gh issue view 42 --json body --jq .body | npx pharn-loop run -
+```
+
+Checklist items in the task (`- [ ] ...`) become its acceptance criteria.
+
+You can also start it from inside the agent: type `/pharn-loop <task>` in Claude Code or
+`$pharn-loop <task>` in Codex CLI.
+
+## 4. Look at the result
+
+```bash
+npx pharn-loop status
+```
+
+A run that passed prints its branch and one commit:
+
+```text
+stop: green (gate-passed): gate (iteration 2)
+branch: pharn-loop/add-the-discount-code-half-b1e26f
+```
+
+Nothing is pushed. Review the branch, push it and open the pull request yourself. If the run stopped
+for another reason, see [Why a run stopped](./stops.md).
+
+```bash
+npx pharn-loop clean   # remove the worktrees and state of stopped runs; the branches stay
+```
+
+## What you need
+
+- **macOS or Linux.** On Windows, use WSL.
+- **Node 24.**
+- **git 2.36.0 or later.** Ubuntu 22.04 ships an older one. `run` refuses it.
+- **A coding agent.** Claude Code 2.1.314 or later, or codex-cli 0.122.0 or later. pharn-loop checks the
+  version of Claude Code, not of Codex.
+- **Reports from your tests.** A coverage report in lcov or Cobertura format. A JUnit report too, if you
+  want [the test to come first](./how-it-works.md#the-test-comes-first). Git must ignore both.
+- **On Linux, bubblewrap** 0.8.0 or later and unprivileged user namespaces, for the
+  [gate's sandbox](./gate.md#the-sandbox). macOS ships what it needs.
+
+### Install bubblewrap
+
+On Ubuntu 26.04, which GitHub's `ubuntu-latest` runner is:
+
+```bash
+sudo apt-get install -y bubblewrap
+```
+
+On Ubuntu 24.04, load the AppArmor profile that Ubuntu has for bubblewrap too:
+
+```bash
+sudo apt-get install -y bubblewrap apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+On a runner you throw away, you can lift the restriction for every program instead:
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. Ubuntu 22.04's bubblewrap, 0.6.1, is
+too old.
+
+## Update
+
+Name the new version. Where a project has one installed, plain `npx pharn-loop` runs that one.
+
+```bash
+npx pharn-loop@<version> init
+```
+
+`init` updates the skills it wrote and keeps any you changed. `init --check` says what differs.
+
+## If you do not trust the agent
+
+`npx` runs programs from the project's `node_modules/.bin` first, and an agent can write one there. Then
+install pharn-loop outside the project and start it by name:
+
+```bash
+npm install --global pharn-loop
+pharn-loop run "Add a rate limit to the login route"
+```
+
+[Limits](./LIMITS.md#platforms) says why.

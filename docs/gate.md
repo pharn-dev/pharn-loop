@@ -1,0 +1,78 @@
+# The gate
+
+The gate is your own checks, then [Pharn Guard](https://github.com/pharn-dev/pharn-guard). A run is green
+only when all of them pass on the same commit.
+
+```text
+npm test          your check
+npm run lint      your check
+pharn-guard       did the change weaken the tests, and do the tests run the new lines?
+```
+
+## Your checks
+
+In a Node project they come from `package.json`: the first of `test:coverage` and `test`, then `lint`,
+`typecheck` and `format:check`. Anywhere else you name them:
+
+```bash
+npx pharn-loop run "Fix the date parser" --gate "pytest --cov --cov-report=xml:coverage.xml" --gate "ruff check ."
+```
+
+- One of them must write a coverage report. `coverage` names it.
+- Each must exit 0.
+- Each may take 4 times as long as it took on the starting commit, and at least 2 minutes. A command that is
+  killed at its limit has not passed.
+- A check must not change a file that Git does not ignore. A formatter that writes, or a code generator, stops the run.
+  Use the form that only checks.
+- Build outputs, caches and reports must be ignored by Git.
+
+## Pharn Guard
+
+It runs at the version pharn-loop pins, with test integrity set to `block` and a strict policy. In the
+forms Pharn Guard detects, a run does not end green when it:
+
+- deletes, skips or empties a test
+- edits an expected value to match its change
+- adds an assertion that always passes
+- weakens a matcher or mocks the module under test, which the strict policy adds
+- loosens the test runner's settings
+- adds more untested lines than your threshold allows
+
+Some forms still get through. Pharn Guard 0.17.0 does not see an expected value replaced by the call under
+test, as in `assert.strictEqual(sub(3, 2), sub(3, 2))`. [Limits](./LIMITS.md#the-driver-today) has the
+known gaps.
+
+The summary lists each finding that only warned. The coverage threshold comes from `.pharn/ci.yml`, as in
+CI ([Pharn Guard's documentation](https://github.com/pharn-dev/pharn-guard/blob/main/docs/config.md)).
+
+## The agent cannot change its own gate
+
+The checks, `.pharn/loop.json` and `.pharn/ci.yml` are read from the commit the run started from. A run that
+edits the two files is judged by the old ones, and the summary says so.
+
+A step that changes how the checks run stops the run, before anything reads the change:
+
+- a `package.json` script that a check runs, or a script that one calls by name
+- the settings of a test runner, coverage tool, build tool, linter, formatter or type checker, in
+  `package.json` or in their own files
+- a file you listed in `gateFiles`
+- the repository's Git hooks, a setting in `.git/config`, or a ref that would hide part of the change
+
+`gateFiles` adds files to the list. Use it for scripts your checks call:
+
+```json
+{ "gateFiles": ["scripts/ci.sh"] }
+```
+
+A file that nothing lists is not compared. [Limits](./LIMITS.md#the-driver-today) has the full list.
+
+## The sandbox
+
+Each check runs in a small sandbox: `sandbox-exec` on macOS, bubblewrap on Linux. It keeps a check from
+moving the worktree's directories or mounting other code over them. It does nothing else: a check can read
+your files, write elsewhere and use the network.
+
+A check cannot start a sandbox of its own inside it. Give headless Chrome `--no-sandbox`.
+
+`run` refuses to start when the sandbox cannot start. `"gateSandbox": false` in `.pharn/loop.json` turns it
+off. That is a person's decision, not an agent's.
