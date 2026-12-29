@@ -3260,7 +3260,10 @@
     one, or mount a `/proc` there (`--proc /proc`)
     ([CORE-1641](https://linear.app/pharn-dev/issue/CORE-1641)).
   - **`resume`, `answer` and `clean` need to write in the git directory**: each takes the run's lock, a file there, before it goes
-    on. Where a sandbox refuses that, as Codex's workspace-write mode does, they refuse and say to run them outside it.
+    on. Where a sandbox refuses that, as Codex's workspace-write mode does, they refuse and say to run them outside it. The
+    owner and mode of the lock's directory, or of one above it, can refuse it too (`EACCES`), as an earlier run under `sudo`
+    can leave them. Some sandboxes on Linux give the same error, so the message names both causes. With no sandbox there, a
+    person changes the owner or mode.
   - **On macOS a run whose step was cut off, or that stopped on what a turn left running, is resumed outside any sandbox
     where `ps` does not start.** What the step left can run outside that sandbox, or in another one with the same profile,
     and be hidden there, so `resume` refuses and says so. It does also where `lsof` reads every process, since the driver

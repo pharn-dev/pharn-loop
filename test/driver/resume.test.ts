@@ -860,7 +860,7 @@ describe("pharn-loop resume, in process", () => {
       mkdirSync(lock, { recursive: true });
       chmodSync(lock, 0o555);
       onTestFinished(() => chmodSync(lock, 0o755));
-      const why = `the system refuses to write in the run's lock directory ${lock} (EACCES), as a sandbox can: run this command outside that one\n`;
+      const why = `the system refuses to write in the run's lock directory ${lock} (EACCES), because of the owner and mode of that directory or of one above it, or as a sandbox can: run this command outside that one. With no sandbox here, the owner and mode are for a person to change\n`;
       for (const command of ["resume", "clean"]) {
         const refused = { code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}` };
         expect(await runCli([command, id], repo)).toEqual(refused);

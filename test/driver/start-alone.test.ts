@@ -390,7 +390,9 @@ test.skipIf(process.getuid?.() === 0)(
     const ran = await runCli(ARGV, repo);
     expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
     expect(ran.stderr).toContain(`the system refuses to write in the run's lock directory ${locks}/`);
-    expect(ran.stderr).toContain(" (EACCES), as a sandbox can: run this command outside that one\n");
+    expect(ran.stderr).toContain(
+      " (EACCES), because of the owner and mode of that directory or of one above it, or as a sandbox can: run this command outside that one. With no sandbox here, the owner and mode are for a person to change\n",
+    );
     madeNothing(repo);
   },
 );

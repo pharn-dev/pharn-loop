@@ -11,11 +11,19 @@ describe("writing", () => {
     expect(writing("the place /p", "do this", () => 7)).toBe(7);
   });
 
-  test.each(["EPERM", "EACCES", "EROFS"])("says where, why and what to do when the system refuses with %s", (code) => {
+  test.each([
+    ["EPERM", "as a sandbox can: do this"],
+    [
+      "EACCES",
+      "because of the owner and mode of that directory or of one above it, or as a sandbox can: do this. " +
+        "With no sandbox here, the owner and mode are for a person to change",
+    ],
+    ["EROFS", "as a sandbox can: do this"],
+  ])("says where, why and what to do when the system refuses with %s", (code, why) => {
     const refused = Object.assign(new Error(`${code}: mkdtemp '/p/x'`), { code });
     expect(() => writing("the place /p", "do this", failing(refused))).toThrow(
       expect.objectContaining({
-        message: `the system refuses to write in the place /p (${code}), as a sandbox can: do this`,
+        message: `the system refuses to write in the place /p (${code}), ${why}`,
         cause: refused,
       }),
     );

@@ -353,7 +353,7 @@ describe("answer refuses", () => {
       expect(await runCli(["answer", id, ANSWERS], repo, fake.env)).toEqual({
         code: EXIT_STOPPED,
         stdout: "",
-        stderr: `pharn-loop: the system refuses to write in the run's lock directory ${lock} (EACCES), as a sandbox can: run this command outside that one\n`,
+        stderr: `pharn-loop: the system refuses to write in the run's lock directory ${lock} (EACCES), because of the owner and mode of that directory or of one above it, or as a sandbox can: run this command outside that one. With no sandbox here, the owner and mode are for a person to change\n`,
       });
       expect(stateText(repo, id)).toBe(before);
       expect(fake.calls()).toHaveLength(1);

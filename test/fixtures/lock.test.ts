@@ -54,7 +54,7 @@ describe.skipIf(process.getuid?.() === 0)("a lock whose directory cannot be writ
     chmodSync(at, 0o555);
     onTestFinished(() => chmodSync(at, 0o755));
     expect(() => acquireLock(dir, holder(RUN_A), alive)).toThrow(
-      `the system refuses to write in the run's lock directory ${dir} (EACCES), as a sandbox can: run this command outside that one`,
+      `the system refuses to write in the run's lock directory ${dir} (EACCES), because of the owner and mode of that directory or of one above it, or as a sandbox can: run this command outside that one. With no sandbox here, the owner and mode are for a person to change`,
     );
     expect(readdirSync(at)).toEqual([]);
   });
