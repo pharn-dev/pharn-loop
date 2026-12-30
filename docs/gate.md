@@ -67,12 +67,16 @@ swap: proof; on the base: 1 assertion-failed
 - `not-applicable`: the run changed no test, or no code.
 - `off`: there is no test command, it is not one command, or the run changed a file in Git LFS or git-crypt.
 
+A run ends green with any of these, so a green run alone does not say that its tests see the change: read the
+`swap:` line.
+
 It needs a JUnit report that [`junit`](./configuration.md) names, and a test command that is vitest, jest or
 pytest, written as one command: `vitest run --coverage`, not `npm run build && vitest run`. Only the first
 check that writes a JUnit report runs on the old code, so the tests of a second suite do not.
 
-The old code runs with the run's packages. A fix that only upgrades a package passes there too, and the run
-stops for you. `swap dependencies:` in the summary says when a lockfile changed.
+The old code runs with the run's packages. When a fix only upgrades a package and adds a test of it, that test
+passes there too, and the run stops for you. `swap dependencies:` in the summary says when a lockfile changed and
+the tests ran on the old code.
 
 ## The agent cannot change its own gate
 

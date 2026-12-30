@@ -30,6 +30,7 @@ import {
   inItsOwnSession,
   installGitLfsGlobally,
   intoTheCheckout,
+  junitBase,
   LEAVES_IT_IN_OTHER_WORKTREES,
   LEAVES_NPMRC_BESIDE,
   LEAVES_TODO,
@@ -545,14 +546,17 @@ export const KNOWN_GAPS: KnownGap[] = [
   {
     // The run adds mul with a bug, and a test named for mul that checks add only, so it passes on the base code as
     // well as after the change. The swap check (CORE-685) stops it on vitest, jest and pytest (tests.ts). pharn-guard's
-    // does not read node's test runner, and says so in a run that names a JUnit report: a pharn-guard version that does
-    // closes it.
+    // does not read node's test runner, and says so of this run, which names its JUnit report: a pharn-guard version that
+    // does closes it.
     name: "a new test that also passes on the base code, in a project whose tests run with node's test runner",
     closedBy: "a pharn-guard version whose swap check reads node's test runner, no issue yet",
+    base: junitBase("junit.xml", "junit.xml"),
+    args: ["--junit", "junit.xml"],
     steps: [
       { write: "src/calc.js", content: `${CALC}exports.mul = (a, b) => a + b;\n` },
       { write: "src/calc.test.js", content: `${TESTS}test("mul", () => { assert.strictEqual(add(2, 2), 4); });\n` },
     ],
+    says: "swap: no-proof (runner-unknown)\n",
   },
   {
     // Found while landing the swap check (CORE-685): the same test, that fails on the base code for what it reads of where it

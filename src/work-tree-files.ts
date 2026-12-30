@@ -39,6 +39,30 @@ export function mountPoints(text: string): string[] {
     .map((path) => path.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8))));
 }
 
+/** The list in `list`, as latin1, or no text where there is none: only Linux, `platform`, has one, and must be able to read it. */
+function listedMounts(list: string, platform: NodeJS.Platform): string {
+  try {
+    return readFileSync(list, "latin1");
+  } catch (error) {
+    if (platform === "linux") throw new Error(`cannot read the mount points in ${list}: ${(error as Error).message}`);
+    return "";
+  }
+}
+
+/**
+ * True when another file system, or another directory of this one, is mounted at the directory `dir` itself: mountPointIn
+ * finds those below one. Throws as that does.
+ */
+export function isMountPoint(
+  dir: string,
+  list = "/proc/self/mountinfo",
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const real = realpathSync(dir);
+  const listed = mountPoints(listedMounts(list, platform)).includes(Buffer.from(real).toString("latin1"));
+  return listed || lstatSync(real).dev !== lstatSync(dirname(real)).dev;
+}
+
 /**
  * A directory below `root` that another file system, or another directory of this one, is mounted at, or null when there
  * is none: removing the files below `root` would remove that one's too. A directory on another device is one. A bind
@@ -51,13 +75,7 @@ export function mountPointIn(
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   const real = realpathSync(root);
-  let listed = "";
-  try {
-    listed = readFileSync(list, "latin1");
-  } catch (error) {
-    if (platform === "linux") throw new Error(`cannot read the mount points in ${list}: ${(error as Error).message}`);
-    // No such list: not Linux.
-  }
+  const listed = listedMounts(list, platform);
   const inside = Buffer.from(`${real === "/" ? "" : real}/`).toString("latin1");
   const mounted = mountPoints(listed).find((path) => path.startsWith(inside) && path !== inside);
   if (mounted !== undefined) return Buffer.from(mounted, "latin1").toString();
@@ -128,13 +146,15 @@ export function swapPath(root: string): string {
  * Removes the swap check's directory beside the worktree at `root`, with whatever a check that did not end left in it:
  * nothing when there is none. A directory in it that the tests made read-only is opened first, a symbolic link is removed
  * and never followed. Throws when it cannot be removed, and before it removes anything when another file system is mounted
- * in it, whose files would go too.
+ * at it or in it, whose files would go too.
  */
 export function removeSwap(root: string): void {
   const dir = swapPath(root);
   const there = lstatSync(dir, { throwIfNoEntry: false });
   if (there === undefined) return;
   if (there.isDirectory()) {
+    // First: opening its directories changes them.
+    if (isMountPoint(dir)) throw new Error(`another file system is mounted at ${dir}`);
     openDirectories(dir, []);
     const mounted = mountPointIn(dir);
     if (mounted !== null) throw new Error(`another file system is mounted at ${mounted}`);

@@ -639,8 +639,9 @@
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code, run by node's test runner.** A test named for the
     change that checks something else passes before the change as after it. The swap check (below) stops
-    it where the test command names vitest, jest or pytest, and does not read node's test runner. A
-    pharn-guard version that does closes it.
+    it where the test command names vitest, jest or pytest, and does not read node's test runner: the run
+    ends green with `swap: no-proof (runner-unknown)`, or `swap: off` where it names no JUnit report. A
+    pharn-guard version that reads it closes it.
   - **A new test that fails on the base code on purpose.** A test can tell that it runs in the swap
     check's base tree, by its path or by the code it finds there, and fail for that alone. The run ends
     green with `swap: proof`. The test is the run's own, so what it says of itself is all the check has:
@@ -2258,17 +2259,18 @@
     base, whatever `testFirst` says; with none the check is off (`swap: off, no test command`). It must
     be one simple command, since pharn-guard appends the test files to its words: one with `&&`, a pipe,
     a redirection, a variable or a glob, one that starts with a word sh runs itself, such as `exec`, and
-    a package script with a `pre` or `post` script, is not handed on, and the check is off (`swap: off,
-    the test command is not one command ...`). Only that command runs on the base. With two suites, such
-    as vitest and pytest, a changed test of the other one is not run there: the run can stop
-    `tests-do-not-detect-change` though that test detects the change, and a change of its tests alone is
-    `no-proof` (`no-head-case` or `cannot-run`).
+    a script the driver took from `package.json` that has a `pre` or `post` script, is not handed on, and the
+    check is off (`swap: off, the test command is not one command ...`). Only that command runs on the
+    base. With two suites, such as vitest and pytest, a changed test of the other one is not run there: the
+    run can stop `tests-do-not-detect-change` though that test detects the change, and a change of its tests
+    alone is `no-proof` (`no-head-case` or `cannot-run`).
   - The program the test command starts by a relative path, such as `.venv/bin/pytest`, is the base's
     own where git holds it there, and the run's where it does not. Only the first word is looked for so:
     with `python .venv/bin/pytest` the check is `no-proof (cannot-run)`.
   - The base run uses the head's installed dependencies: pharn-guard links `node_modules` in. So a run
     that fixes a bug by upgrading a package, with a test of it, passes there too and stops for a person.
-    When a lockfile changed the summary says so (`swap dependencies:`), and nothing decides from it.
+    When a lockfile changed and tests ran there, the summary says so (`swap dependencies:`), and nothing
+    decides from it.
   - No setup command runs there, so what it makes outside `node_modules` is not there, and a submodule
     is an empty directory. A test that needs one can fail there for that alone and count as `proof`, as
     one that starts a built `dist/cli.js` and asserts on its exit code. The other way round, a Python

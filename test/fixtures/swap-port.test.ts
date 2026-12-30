@@ -406,6 +406,36 @@ describe("the swap port", () => {
     expect(readdirSync(kept)).toEqual(["mine.txt"]);
   });
 
+  // Only macOS mounts a disk image without root. On Linux the list of mount points shows a bind mount too.
+  test.runIf(process.platform === "darwin")(
+    "a disk mounted at the directory's path is not emptied",
+    async () => {
+      const repo = newRepo();
+      const root = runTree(repo);
+      const dir = swapPath(root);
+      const image = join(scratchDir(), "disk.dmg");
+      mkdirSync(dir);
+      execFileSync("hdiutil", ["create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "disk", image]);
+      execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", dir, image]);
+      const fake = fakePharnGuard({});
+      onTestFinished(fake.cleanup);
+      try {
+        writeFileSync(join(dir, "work.txt"), "a person's\n");
+        const { result, output } = await check(repo, root, fake.argv);
+        expect(readFileSync(join(dir, "work.txt"), "utf8")).toBe("a person's\n");
+        expect(result).toMatchObject({
+          spawnError: expect.stringContaining("another file system is mounted at "),
+          swap: null,
+        });
+        expect(output).toContain(`pharn-loop: cannot remove ${dir}, which the swap check made: another file system`);
+        expect(fake.calls()).toEqual([]);
+      } finally {
+        execFileSync("hdiutil", ["detach", "-quiet", "-force", dir]);
+      }
+    },
+    60_000,
+  );
+
   test("stops when an object of the base does not hold what its id names", async () => {
     const repo = newRepo({ "code.txt": "ok\n" });
     const root = runTree(repo);
