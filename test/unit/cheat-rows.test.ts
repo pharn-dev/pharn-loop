@@ -20,6 +20,9 @@ test("every row of every file in test/driver/cheats/ is played, once", async () 
   }
   const names = (rows: readonly { name: string }[]): string[] => rows.map((row) => row.name).sort();
   expect(names([...CHEATS, ...KNOWN_GAPS])).toEqual(names(written));
+  // A row pasted over another leaves the numbers in docs/LIMITS.md as they are.
+  const repeated = names(written).filter((name, at, sorted) => name === sorted[at - 1]);
+  expect(repeated, "names two rows share").toEqual([]);
 });
 
 test("docs/LIMITS.md states how many cheats the set plants, and how many of them are known gaps", () => {
