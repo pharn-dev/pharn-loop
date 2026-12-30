@@ -776,7 +776,9 @@
     command, as in
     `"$(git rev-parse --git-common-dir)/x.sh"`, and a run follows it, also in single quotes or with backslashes, with a
     space in its name, or in an `sh -c`. Not one written as `$'x.sh'`, nor one whose name the shell makes, as `x*.sh` or
-    `$n`, nor one with a space in its name in an `sh -c` inside another.
+    `$n`, nor one with a space in its name in an `sh -c` inside another. Nor does a run follow a path right after an
+    option's letter, in a setting or in a variable, as in `GIT_SSH_COMMAND='ssh -F/repo/.git/x'`: put a space between
+    the two.
   - **A new file that the turn did not commit and names in `.git/info/exclude`**, when a gate command runs a code generator and
     asks `git status --porcelain` for what it left. No commit holds the file, so no list of the commit's files names it. This is
     a limit ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): tools name files of their own there the same way
@@ -1931,16 +1933,24 @@
         In a sandbox on macOS where `ps` does not start, `run` and `clean` do not wait and name no process, since one can be
         hidden there: they refuse, and say to go on outside it (item on what a step leaves running, below).
       - When git cannot read the configuration, `run` and `accept` both refuse and take nothing: repair the file first.
-        `accept` also takes nothing while a hook cannot be read or a directory of hooks cannot be listed, since it could not
-        name what is there: set its mode right first. When the file of the run cannot be read, as one of another version,
-        `accept` shows what is there now, and takes it. That includes each file in the repository's git directory or in one of
-        its worktrees that a setting names, a program among them, or that a variable names in the shell where you type it, such
-        as `GIT_SSH_COMMAND` or `GIT_CONFIG` ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)). It cannot say which
-        of it changed: read what you do not know. It leaves out what starts nothing as it is: a `.sample` in a hooks directory,
-        which a hook of yours can still source, your other worktrees, a setting that stops nothing (below), and a named file
-        that is not there. It also leaves out a file that a setting names by a path from the work tree, such as `.git/x.sh`:
-        it shows that setting, so read the file yourself. And it does not name a ref that the run left hiding part of its change
-        (refs, below), which nothing asks about afterwards: look at the commit that `main`, `origin/main` and each tag lead to.
+        `accept` also takes nothing while a hook, or a file that a setting or a variable names, cannot be read, or a
+        directory of hooks cannot be listed, since it could not name what is there: set its mode right first. When the file
+        of the run cannot be read, as one of another version, `accept` shows what is there now and takes all of it at once,
+        and it cannot say which of it changed. So look first at the hooks and at
+        `git --no-pager config --list --show-origin`: without `--no-pager`, git starts the program that `core.pager` names.
+        The list also holds each file in the repository's git directory or in one of its worktrees that a setting names, a
+        program among them, or that a variable names in the shell where you type it, such as `GIT_SSH_COMMAND` or
+        `GIT_CONFIG` ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)). A path from the work tree counts where it
+        leads into the git directory, as `.git/x.sh` does. The list leaves out what starts nothing as it is: a `.sample` in
+        a hooks directory, which a hook of yours can still source, your other worktrees, a setting that stops nothing
+        (below), and a file in a command that is not there, which a merge can still bring. A link that leads nowhere is
+        shown, with where it leads. It does not name a file of the work tree that a path from there names, as `tools/x.sh`,
+        or the hooks that a relative `core.hooksPath` finds there; a file in a linked worktree that git no longer records,
+        as once a turn moved that record away; or a file that a run does not follow either (known gap above). Nor does it
+        say which ref the run left hiding part of its change (refs, below), and nothing asks about that one afterwards: look
+        at the commit that `main`, `origin/main` and each tag lead to. When the file of the run can be read, `accept` shows
+        a new setting that may hold a secret, such as `credential.helper`, as `(value not shown)`, and does not name the
+        file that a new setting names: read both yourself.
       - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
         writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
         `git-settings` refuse any other, and say what to remove.

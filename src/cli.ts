@@ -1280,9 +1280,11 @@ async function changedByRuns(
     try {
       found = kept.found(id);
     } catch (error) {
+      // With no pager: git starts the one that core.pager names, which a turn can set.
       return escapeControlCharacters(
         `cannot read what run ${id} found of the repository's hooks and git settings: ${messageOf(error)}. pharn-loop ` +
-          `git-settings accept shows all that is there now. When all of it is yours, ${ACCEPT}` +
+          "git-settings accept shows what is there now and takes all of it at once, so a person looks first at the hooks " +
+          `and at git --no-pager config --list --show-origin. When all of it is yours, ${ACCEPT}` +
           (goesOn ? `, once run ${id} has ended` : ""),
       );
     }
@@ -1413,6 +1415,8 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
           : [
               `cannot read what run ${id} found: ${lost}. All that is there is yours now, and what is gone is not known:`,
               ...(await kept.all()).map((says) => `yours now: ${says}`),
+              `yours now: every ref as it leads now: run ${id} may have left one that hides part of its change. Look at the ` +
+                "commit that main, origin/main and each tag lead to",
             ];
     } catch (error) {
       return refuse(io, `nothing${nothing ? "" : " more"} is accepted: ${unreadable(commonDir, error)}`);

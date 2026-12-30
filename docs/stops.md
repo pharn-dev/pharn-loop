@@ -87,6 +87,9 @@ A run that stopped or was killed may have left a changed Git hook, Git setting o
 npx pharn-loop git-settings accept
 ```
 
+When `run` cannot read what the earlier run found, it names none. `accept` then shows what is there and
+takes all of it at once, so look first at your hooks and at `git --no-pager config --list --show-origin`.
+
 ## Clean up
 
 ```bash

@@ -72,6 +72,15 @@ async function stopped(repo: FixtureRepo): Promise<string> {
   return printedRunId(ran.stdout);
 }
 
+/** Makes the file of what run `id` found one that another version of pharn-loop wrote. Returns its path. */
+function asAnotherVersion(repo: FixtureRepo, id: string): string {
+  const dir = join(repo.home, ".local/state/pharn-loop/seals");
+  const [seals = ""] = readdirSync(dir);
+  const file = join(dir, seals, `${id}.git-settings.json`);
+  writeFileSync(file, readFileSync(file, "utf8").replace(`"version":${KEPT_VERSION}`, `"version":${KEPT_VERSION - 1}`));
+  return file;
+}
+
 /** Checks that `ran` was refused before it made anything, and that it says each of `says`. */
 function expectRefused(repo: FixtureRepo, ran: CliResult, runs: number, ...says: string[]): void {
   expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
@@ -243,6 +252,18 @@ describe("a turn that left a ref holding part of its change (CORE-1611)", () => 
     const stdout = `yours now: ${head}\nyours now: ${says}\n`;
     expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout, stderr: "" });
     expect(kept(repo)).toEqual([]);
+    await expectStarts(repo);
+  });
+
+  test("is not named once the run's file cannot be read, and accept says where to look", async () => {
+    const { repo, id } = await moved();
+    asAnotherVersion(repo, id);
+    const accepted = await accept(repo);
+    expect(accepted.code).toBe(EXIT_OK);
+    expect(accepted.stdout).toContain(
+      `\nyours now: every ref as it leads now: run ${id} may have left one that hides part of its change. Look at the ` +
+        "commit that main, origin/main and each tag lead to\n",
+    );
     await expectStarts(repo);
   });
 
@@ -891,12 +912,11 @@ describe("a run that goes on beside this one", () => {
 test("a file that cannot be read stops run, which names it, and accept shows all that is there", async () => {
   const repo = newRepo();
   const id = await stopped(repo);
-  const dir = join(repo.home, ".local/state/pharn-loop/seals");
-  const [seals = ""] = readdirSync(dir);
-  const file = join(dir, seals, `${id}.git-settings.json`);
-  writeFileSync(file, readFileSync(file, "utf8").replace(`"version":${KEPT_VERSION}`, `"version":${KEPT_VERSION - 1}`));
-  const why = `${file} is not one this pharn-loop writes`;
-  const found = `cannot read what run ${id} found of the repository's hooks and git settings: ${why}. pharn-loop git-settings accept shows all that is there now`;
+  const why = `${asAnotherVersion(repo, id)} is not one this pharn-loop writes`;
+  const found =
+    `cannot read what run ${id} found of the repository's hooks and git settings: ${why}. pharn-loop git-settings accept ` +
+    "shows what is there now and takes all of it at once, so a person looks first at the hooks and at git --no-pager " +
+    "config --list --show-origin. When all of it is yours, a person, not an agent, may say so: pharn-loop git-settings accept";
   expectRefused(repo, await run(repo), 1, found);
   const accepted = await accept(repo);
   expect(accepted.stdout).toContain(`cannot read what run ${id} found: ${why}. All that is there is yours now`);

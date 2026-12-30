@@ -293,6 +293,33 @@ describe("what a setting or a variable names is shown too for a person whose run
       "file .git/named/tools",
       () => "a file of 11 bytes, sha256 ",
     ],
+    [
+      "a program that a variable names by a path from the work tree",
+      () => {
+        put(at("ssh"));
+        return { GIT_SSH_COMMAND: ".git/named/ssh -v" };
+      },
+      "file .git/named/ssh",
+      () => program,
+    ],
+    [
+      "a program that a setting names by such a path",
+      set("credential.helper", () => {
+        put(at("x.sh"));
+        return "!.git/named/x.sh";
+      }),
+      "file .git/named/x.sh",
+      () => program,
+    ],
+    [
+      "a hook where a relative core.hooksPath leads into the git directory",
+      set("core.hooksPath", () => {
+        put(at("pre-commit"));
+        return ".git/named";
+      }),
+      "hook .git/named/pre-commit",
+      () => program,
+    ],
   ])("%s", async (_, setUp, entry, shows) => {
     const [kind, path] = entry.split(" ");
     const start = `git ${kind} ${JSON.stringify(path)}: ${shows()}`;
@@ -301,6 +328,46 @@ describe("what a setting or a variable names is shown too for a person whose run
     expect(lines.filter((line) => line.startsWith("git hook ") && line.includes(".sample"))).toEqual([]);
   });
 
+  test("also where the setting names it by a path that is not there too", async () => {
+    put(at("x.sh"));
+    repo.git("config", "credential.helper", `!${git}/none/../named/x.sh; ${at("x.sh")}`);
+    const lines = (await all()).filter((line) => line.startsWith('git file ".git/named/x.sh"'));
+    expect(lines).toEqual([expect.stringMatching(/: a file of 10 bytes, /)]);
+  });
+
+  // A merge can bring what such a link leads to.
+  test("and a link that leads nowhere, by its own path and with where it leads", async () => {
+    symlinkSync("../../tools/x.sh", at("l.sh"));
+    symlinkSync("../../later", at("dir"));
+    repo.git("config", "core.fsmonitor", at("l.sh"));
+    repo.git("config", "credential.helper", `${at("dir")}//x.sh --token=abc`);
+    symlinkSync("../../then", at("then"));
+    repo.git("config", "alias.x", `!cd ${at("then")}/ && ./x.sh`);
+    const lines = (await all()).filter((line) => line.startsWith('git file ".git/named/'));
+    expect(lines).toEqual([
+      `git file ".git/named/dir": not there at ${JSON.stringify(`${at("dir")} -> ../../later`)}`,
+      `git file ".git/named/l.sh": not there at ${JSON.stringify(`${at("l.sh")} -> ../../tools/x.sh`)}`,
+      `git file ".git/named/then": not there at ${JSON.stringify(`${at("then")} -> ../../then`)}`,
+    ]);
+  });
+
+  // Root searches it all the same.
+  test.skipIf(process.getuid?.() === 0)(
+    "a directory that nobody may search is named, and not the command",
+    async () => {
+      repo.git("config", "credential.helper", `${put(at("x.sh"))} --token=abc`);
+      chmodSync(join(git, "named"), 0o600);
+      try {
+        const why = await all().then(String, (error: Error) => error.message);
+        const named = JSON.stringify(join(git, "named"));
+        expect(why).toContain(`git file ${named} is not readable (EACCES), so no change of it would show`);
+        expect(why).not.toContain("token");
+      } finally {
+        chmodSync(join(git, "named"), 0o755);
+      }
+    },
+  );
+
   // The whole command counts as a file too, for a program that no shell starts, and its name would show the argument.
   test("but not a file that is not there, whose name can be a command with a secret in it", async () => {
     const command = `${put(at("x.sh"))} --token=abc`;
@@ -308,6 +375,33 @@ describe("what a setting or a variable names is shown too for a person whose run
     const lines = await all({ GIT_SSH_COMMAND: command });
     expect(lines).toContain('git setting "core.fsmonitor": (value not shown) in ".git/config"');
     expect(lines.join("\n")).not.toContain("token=abc");
+  });
+
+  test("but not the command of a person's own configuration, only the program in it", async () => {
+    const own = join(repo.stateHome, "gitconfig");
+    writeFileSync(own, `[credential]\n\thelper = ${put(at("x.sh"))} --token=abc\n`);
+    const lines = await all({ GIT_CONFIG_GLOBAL: own });
+    expect(lines.filter((line) => line.includes("named"))).toEqual([
+      expect.stringMatching(/^git file "\.git\/named\/x\.sh": a file of 10 bytes, /),
+    ]);
+    expect(lines.join("\n")).not.toContain("token=abc");
+  });
+
+  test("but not what the work tree holds, where a path from there names it", async () => {
+    const [husky, tools] = [join(repo.dir, "husky"), join(repo.dir, "tools")];
+    for (const top of [husky, tools]) mkdirSync(top);
+    try {
+      put(join(husky, "pre-commit"));
+      put(join(tools, "x.sh"));
+      repo.git("config", "core.hooksPath", "husky");
+      repo.git("config", "alias.x", "!sh tools/x.sh");
+      const lines = await all();
+      expect(lines.filter((line) => /^git (?:file|hook|directory) .*(?:husky|tools)/.test(line))).toEqual([]);
+      expect(lines).toContain('git setting "core.hookspath": "husky" in ".git/config"');
+      expect(lines).toContain(`${ALIAS}: "!sh tools/x.sh" in ".git/config"`);
+    } finally {
+      for (const top of [husky, tools]) rmSync(top, { recursive: true, force: true });
+    }
   });
 
   test("but not another worktree, or a setting that stops nothing", async () => {
