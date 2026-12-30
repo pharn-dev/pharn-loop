@@ -351,6 +351,34 @@ describe("what a setting or a variable names is shown too for a person whose run
     ]);
   });
 
+  test("but not a file that a setting includes and that is not there, unless it is a link that leads nowhere", async () => {
+    repo.git("config", "include.path", at("more"));
+    const lines = await all();
+    expect(lines).toContain(`git setting "include.path": ${JSON.stringify(at("more"))} in ".git/config"`);
+    expect(lines.filter((line) => /^git file .*more"/.test(line))).toEqual([]);
+    symlinkSync("../../later", at("more"));
+    expect(await all()).toContain(
+      `git file ".git/named/more": at ${JSON.stringify(`${at("more")} -> ../../later`)}, not there`,
+    );
+  });
+
+  // Root reads both all the same.
+  test.skipIf(process.getuid?.() === 0).each<[string, string, () => string]>([
+    ["a hooks directory below one that nobody may search", "core.hooksPath", () => join(at("closed"), "hooks")],
+    ["a file below one that a setting may include", "includeIf.onbranch:x.path", () => join(at("closed"), "more")],
+  ])("%s keeps the list from a person, and is named", async (_, key, path) => {
+    mkdirSync(at("closed"));
+    repo.git("config", key, path());
+    chmodSync(at("closed"), 0o600);
+    try {
+      await expect(all()).rejects.toThrow(
+        `${JSON.stringify(at("closed"))} is not readable (EACCES), so no change of it`,
+      );
+    } finally {
+      chmodSync(at("closed"), 0o755);
+    }
+  });
+
   // Root searches it all the same.
   test.skipIf(process.getuid?.() === 0)(
     "a directory that nobody may search is named, and not the command",

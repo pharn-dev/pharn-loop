@@ -431,6 +431,11 @@ async function readSettings(
       }
     }
   };
+  /** The link that leads nowhere for which nothing is at `path`, itself or one on the way, or null when there is none. */
+  const deadLinkOn = (path: string): string | null => {
+    const at = deepest(path);
+    return contentOf(at).kind === "absent" ? at : null;
+  };
   /**
    * Where `path`, of a setting or a variable, leads from. A shared reading has no work tree for a relative one. A list takes
    * it from the main one where it goes through the git directory: by such a path no run records what a work tree holds.
@@ -606,6 +611,7 @@ async function readSettings(
   /** Adds the files of the hooks directory `path`, at any depth and through links. `top` is the one git is told. */
   const addDirectory = async (path: string, passes: Passes, top = path): Promise<void> => {
     const { kind, what, shows } = contentOf(path);
+    if (kind === "unreadable") unread("directory", path, shows);
     if (path === top || !inTree(top)) addPlace("directory", path, passes);
     // Of a directory below one in the work tree, git tracks the files alone. A link in its place is a file.
     else if (leadsTo(path) !== `${leadsTo(dirname(path))}/${basename(path)}`) await addHook(top, path);
@@ -686,6 +692,8 @@ async function readSettings(
     if (read.has(id)) return;
     read.add(id);
     const { kind, what, shows } = contentOf(path);
+    if (kind === "unreadable") unread("file", path, shows);
+    if (list && kind === "absent" && deadLinkOn(path) === null) return;
     const goes = (await goesFrom(path, path, kind !== "absent")) ? "file" : null;
     addPlace("file", path, comes, goes);
     // One that a setting names and that is not there now can be once a command runs.
@@ -722,10 +730,9 @@ async function readSettings(
   const presentFiles = (): Map<string, Passes> => {
     const present = new Map<string, Passes>();
     for (const [path, comes] of files) {
-      const at = deepest(path);
       // Behind a directory that nobody may search it is unreadable, not gone, and addFiles says so.
-      if (at === path || contentOf(path).kind !== "absent") present.set(path, comes);
-      else if (contentOf(at).kind === "absent") present.set(at, comes);
+      const at = contentOf(path).kind === "absent" ? deadLinkOn(path) : path;
+      if (at !== null) present.set(at, comes);
     }
     return present;
   };

@@ -207,7 +207,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   of the repository that a git setting or a variable such as `GIT_SSH_COMMAND` names, a program among them
   ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)). It took them as yours without a word. It also says that a
   ref can still hide that run's change, and `run`, which sends you there, says that `accept` takes all of it at once. An
-  error about a file that cannot be read no longer holds the command that names it.
+  error about a file that cannot be read no longer holds the command that names it. `accept` takes nothing, and a run stops
+  before its first agent turn, also when a hooks directory or a file that a setting may include cannot be reached.
   [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) says what the list still leaves out.
 - `--gate-file` and the `gateFiles` key refuse a pattern with a `.git` part, such as `.git/x.sh`
   ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). It was taken and matched nothing, since no commit
