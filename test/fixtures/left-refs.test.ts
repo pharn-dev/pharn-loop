@@ -33,7 +33,7 @@ const MAIN = "refs/remotes/origin/main";
 const [P, X, Y] = ["a", "b", "c"].map((char) => char.repeat(40)) as [string, string, string];
 /** Where a run before found MAIN, as the next one hands it on. */
 const FROM_P = { ref: MAIN, names: [MAIN, "remotes/origin/main", "origin/main"], was: P, led: P };
-const never = (): boolean => false;
+const atRest = (_: string, does: () => void): void => does();
 
 let repo: FixtureRepo;
 let dir: string;
@@ -105,19 +105,21 @@ test("another run takes over what moved, and removes the file only once it says 
   await kept.open(ONE, { before: { [MAIN]: P }, earlier: [] });
   await kept.close(ONE, { [MAIN]: X });
   await kept.open(TWO, { before: { [MAIN]: X }, earlier: [] });
-  const { earlier, handedOn } = await another().takeOver(THREE, { [MAIN]: X }, (id) => id === TWO);
+  const { earlier, handedOn } = await another().takeOver(THREE, { [MAIN]: X }, (id, does) => {
+    if (id !== TWO) does();
+  });
   expect(earlier).toEqual([FROM_P]);
   expect(kept.runs()).toEqual([ONE, TWO]);
   await kept.open(THREE, { before: { [MAIN]: X }, earlier });
   handedOn();
   expect(kept.runs()).toEqual([TWO, THREE]);
-  expect((await another().takeOver(ONE, { [MAIN]: X }, never)).earlier).toEqual(earlier);
+  expect((await another().takeOver(ONE, { [MAIN]: X }, atRest)).earlier).toEqual(earlier);
 });
 
 test("does not hold a run against its own file, read beside another's", async () => {
   await kept.open(ONE, { before: { [MAIN]: P }, earlier: [] });
   await kept.open(TWO, { before: { [MAIN]: Y }, earlier: [] });
-  const { earlier, handedOn } = await another().takeOver(ONE, { [MAIN]: Y }, never);
+  const { earlier, handedOn } = await another().takeOver(ONE, { [MAIN]: Y }, atRest);
   expect(earlier).toEqual([]);
   handedOn();
   expect(kept.runs()).toEqual([ONE]);
@@ -125,7 +127,7 @@ test("does not hold a run against its own file, read beside another's", async ()
 
 test("a file written since it was read stays for the next run, which nobody else would tell", async () => {
   await kept.open(ONE, { before: { [MAIN]: P }, earlier: [] });
-  const { handedOn } = await another().takeOver(TWO, { [MAIN]: P }, never);
+  const { handedOn } = await another().takeOver(TWO, { [MAIN]: P }, atRest);
   await kept.close(ONE, { [MAIN]: X });
   handedOn();
   expect(kept.runs()).toEqual([ONE]);
@@ -143,7 +145,7 @@ test("one that a third run took over just as this one reads it is found in that 
     writeFileSync(join(dir, `${TWO}.refs.json`), JSON.stringify(other));
     rmSync(file);
   };
-  expect((await another().takeOver(THREE, { [MAIN]: X }, never)).earlier).toEqual([FROM_P]);
+  expect((await another().takeOver(THREE, { [MAIN]: X }, atRest)).earlier).toEqual([FROM_P]);
   expect(first).toBe(false);
 });
 
@@ -160,7 +162,7 @@ test.each<[string, string]>([
   mkdirSync(dir, { recursive: true });
   writeFileSync(file, text);
   expect(() => another().found(ONE)).toThrow(`${file} is not one this pharn-loop writes`);
-  await expect(another().takeOver(TWO, {}, never)).rejects.toThrow("is not one this pharn-loop writes");
+  await expect(another().takeOver(TWO, {}, atRest)).rejects.toThrow("is not one this pharn-loop writes");
   another().write(ONE, { before: { [MAIN]: X }, earlier: [], after: null });
   expect(another().found(ONE)).toEqual({ before: { [MAIN]: X }, earlier: [], after: null });
 });

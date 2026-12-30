@@ -285,7 +285,7 @@ export function fixturePorts(
     foundRefs: fixtureLeftRefs(repo, (text) => {
       collected += text;
     }),
-    foundByRuns: ({ id, now }) => fixtureLeftRefs(repo).takeOver(id, now, () => false),
+    foundByRuns: ({ id, now }) => fixtureLeftRefs(repo).takeOver(id, now, (_, does) => does()),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),

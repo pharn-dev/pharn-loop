@@ -41,12 +41,13 @@ export interface LeftRefs {
   /**
    * What run `own`, which found the refs as `now`, holds its change against besides: the names that another run, one that goes
    * on too, can have moved a ref of. `handedOn` is called once `open` has kept that for `own`, and removes what is in it now, but not
-   * what a run that `goesOn` keeps. Rejects when one of the files cannot be read.
+   * what a run that goes on keeps: `atRest` does what it is given for a run that no driver works on, or begins to meanwhile.
+   * Rejects when one of the files cannot be read.
    */
   takeOver: (
     own: string,
     now: Refs,
-    goesOn: (id: string) => boolean,
+    atRest: (id: string, does: () => void) => void,
   ) => Promise<{ earlier: EarlierRef[]; handedOn: () => void }>;
   /** The runs that kept something, oldest first. Throws when nothing can say so. */
   runs: () => string[];
@@ -140,7 +141,7 @@ export function leftRefs(dir: string, say: (text: string) => void = () => {}): L
         say(`pharn-loop: cannot keep where the refs led when this run ended, for the next run: ${why}\n`);
       }
     },
-    takeOver: async (own, now, goesOn) => {
+    takeOver: async (own, now, atRest) => {
       const read = new Map<string, string>();
       // One that is gone since it was listed was taken over by another run, which wrote its own first: that is there by now.
       // So the list is read again until each one on it was read.
@@ -160,7 +161,9 @@ export function leftRefs(dir: string, say: (text: string) => void = () => {}): L
           for (const [id, bytes] of others) {
             // One written since, or that nobody can read any more, holds what this run did not read: the next one asks of it.
             try {
-              if (!goesOn(id) && bytesOf(id) === bytes) drop(id);
+              atRest(id, () => {
+                if (bytesOf(id) === bytes) drop(id);
+              });
             } catch {}
           }
         },

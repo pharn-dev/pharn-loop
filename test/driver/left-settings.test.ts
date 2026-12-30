@@ -978,15 +978,10 @@ describe("a run that goes on beside this one", () => {
     expect(kept(repo)).toEqual([id]);
   });
 
-  /**
-   * The environment of a command as whose first git starts a driver begins to work on the killed run `id`, as a `resume` does:
-   * it takes the lock and then, but not with `lockAlone`, writes the state. `begun` says whether one has.
-   */
-  function resumedAtFirstGit(
-    repo: FixtureRepo,
-    id: string,
-    lockAlone = false,
-  ): { env: NodeJS.ProcessEnv; begun: () => boolean } {
+  // A resume writes the same file again. The first git that `run` asks what changed stands for the moment it begins.
+  test("keeps what it found when it is resumed as the next one asks", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo);
     const seals = join(repo.home, ".local/state/pharn-loop/seals");
     const places = [
       join(fixtureRunsDir(repo), id, "state.json"),
@@ -1000,42 +995,61 @@ describe("a run that goes on beside this one", () => {
     for (const [path, copy] of copies(resumed)) cpSync(path, copy, { recursive: true });
     lock.release();
     for (const [path, copy] of copies(gone).slice(0, 2)) cpSync(copy, path);
-    const puts = copies(resumed)
-      .slice(lockAlone ? 2 : 0)
-      .map(([path, copy]) => `rm -rf '${path}' && cp -R '${copy}' '${path}'`);
+    const puts = copies(resumed).map(([path, copy]) => `rm -rf '${path}' && cp -R '${copy}' '${path}'`);
     const env = fakeGit(repo, "2.36.0", `[ ! -e '${resumed}' ] || { ${puts.join(" && ")} && rm -rf '${resumed}'; }`);
-    return { env, begun: () => !existsSync(resumed) };
-  }
-
-  // A resume writes the same file again. The first git that `run` asks what changed stands for the moment it begins.
-  test("keeps what it found when it is resumed as the next one asks", async () => {
-    const repo = newRepo();
-    const { id } = await killed(repo);
-    const { env, begun } = resumedAtFirstGit(repo, id);
     const argv = ["run", TASK, "--agent-command", "true", "--gate", "false"];
     expect((await runCli(argv, repo, env)).stdout).toContain("stop: blocked-at-entry");
-    expect(begun()).toBe(true);
+    expect(existsSync(resumed)).toBe(false);
     expect(kept(repo)).toEqual([id]);
   });
 
-  test.each([
-    ["has only taken the run's lock by then", true],
-    ["works on it", false],
-  ])(
-    "keeps what it found of the settings and the refs when it is resumed as accept asks, by a driver that %s",
-    async (_, lockAlone) => {
-      const repo = newRepo();
-      const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
-      const refs = fixtureLeftRefs(repo).found(id);
-      const { env, begun } = resumedAtFirstGit(repo, id, lockAlone);
-      const { stdout } = await runCli(["git-settings", "accept"], repo, env);
-      expect(stdout).toBe(`nothing of run ${id} is accepted: process ${OTHER.pid} is working on it\n`);
-      expect(begun()).toBe(true);
-      expect(kept(repo)).toEqual([id]);
-      expect(refs?.after).toBeNull();
-      expect(fixtureLeftRefs(repo).found(id)).toEqual(refs);
-    },
-  );
+  /** Has another process hold the lock of run `id`, as a `resume` does before it writes the state, until `release`. */
+  const taken = (repo: FixtureRepo, id: string) => {
+    const lock = acquireLock(lockPath(join(repo.dir, ".git"), id), holder(id), isAlive);
+    if (lock.kind !== "held") throw new Error("the lock is taken");
+    return lock;
+  };
+
+  test("keeps what it found of the settings and the refs while its lock is taken, though its state names no driver yet", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
+    const refs = fixtureLeftRefs(repo).found(id);
+    expect(refs?.after).toBeNull();
+    const lock = taken(repo, id);
+    expect((await accept(repo)).stdout).toBe(
+      `nothing of run ${id} is accepted: process ${OTHER.pid} is working on it\n`,
+    );
+    expect(kept(repo)).toEqual([id]);
+    expect(fixtureLeftRefs(repo).found(id)).toEqual(refs);
+    lock.release();
+    expect((await accept(repo)).stdout).toBe(`yours now: ${ALIAS}\n`);
+  });
+
+  test("does not go on while accept reads and writes what it keeps", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
+    const says = join(repo.stateHome, "says");
+    // In the checkout, as a person does: that git runs elsewhere.
+    const resumes = `(cd '${repo.dir}' && '${process.execPath}' '${BIN}' resume ${id})`;
+    const env = fakeGit(repo, "2.36.0", `[ -e '${says}' ] || { : > '${says}'; ${resumes} 2> '${says}' > /dev/null; }`);
+    expect((await runCli(["git-settings", "accept"], repo, env)).stdout).toBe(`yours now: ${ALIAS}\n`);
+    expect(readFileSync(says, "utf8")).toBe(
+      `pharn-loop: cannot resume run ${id}: it is still running: its driver is process ${process.pid}\n`,
+    );
+    // And can once accept has ended.
+    taken(repo, id).release();
+  });
+
+  test("keeps where it found the refs when the next run takes that over while its lock is taken", async () => {
+    const repo = newRepo();
+    const { id } = await killed(repo);
+    const lock = taken(repo, id);
+    const next = printedRunId((await run(repo)).stdout);
+    expect(fixtureLeftRefs(repo).runs()).toEqual([id, next].sort());
+    lock.release();
+    const last = printedRunId((await run(repo)).stdout);
+    expect(fixtureLeftRefs(repo).runs()).toEqual([last]);
+  });
 
   // A gate command of its entry stands for the turn of the other run (CORE-1626): the cheat set plays two whole runs.
   test("holds this one before its first agent turn, and not stopped, until what changed meanwhile is undone", async () => {

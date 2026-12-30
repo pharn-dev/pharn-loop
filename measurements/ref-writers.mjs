@@ -579,10 +579,10 @@ async function keeps(refs) {
       return `${Math.round(times.sort((a, b) => a - b)[4])} ms`;
     };
     const opens = await median(() => kept.open(first, { before, earlier: [] }));
-    const none = await median(() => kept.takeOver(second, before, () => false));
+    const none = await median(() => kept.takeOver(second, before, () => {}));
     await kept.close(first, after);
-    const every = await median(() => kept.takeOver(second, after, () => false));
-    const { earlier } = await kept.takeOver(second, after, () => false);
+    const every = await median(() => kept.takeOver(second, after, () => {}));
+    const { earlier } = await kept.takeOver(second, after, () => {});
     await kept.open(second, { before: after, earlier });
     await kept.close(second, after);
     const size = (id) => `${Math.round(statSync(join(top, `${id}.refs.json`)).size / 1024)} KB`;
