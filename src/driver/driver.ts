@@ -957,6 +957,11 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const needsPerson = result.needsPerson ?? null;
     const swap = step.kind === "swap" ? (result.swap ?? null) : null;
     const off = step.kind === "swap" ? (result.off ?? null) : null;
+    // What kept the swap check from an end that can be read: its stop says so, as one says what could not be compared.
+    if (step.kind === "swap" && result.failed !== undefined) {
+      const { what, error } = result.failed;
+      failed.push(error === undefined ? what : `${what}: ${oneLine(error)}`);
+    }
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
     // A build turn that replied with questions and left HEAD and the work tree as the last step did asked instead of
     // building: it is not committed. Any other turn is, and its questions are dropped.
@@ -1171,6 +1176,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             notCheckedOut: submodules?.notCheckedOut ?? [],
             swap,
             off,
+            why: whyOf(failed) ?? null,
           });
     // What a step may have left would run beside the next one, and beside the delivery. After an agent turn that did not
     // stop the run otherwise, how the run goes on is kept with the stop: a resume does, once none of it runs any more.

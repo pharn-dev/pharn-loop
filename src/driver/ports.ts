@@ -309,13 +309,21 @@ export interface SwapRequest extends ProcessRequest {
  * How the swap check ended. `swap` is its report as the port validated it against the values pharn-guard defines, or
  * null when it wrote none that validates; the driver decides from its result alone, and never reads the report.
  * `off` says why the port started nothing, and the result then holds no exit code; null when it started pharn-guard or
- * could not.
+ * could not. `failed` says what it could not do, when it was to start the check and has no end of it to read: `what` for
+ * the stop, so with no path or name that a turn can choose, and the error, where there is one. The output has it whole.
  */
 export type SwapResult = CommandResult & {
   report: string | null;
   swap: SwapSummary | null;
   off: SwapNotStarted | null;
+  failed?: SwapFailure;
 };
+
+/** What the swap port could not do, as the stop says it, and the error that kept it from it. */
+export interface SwapFailure {
+  what: string;
+  error?: unknown;
+}
 
 /** Runs the swap check and returns how it ended. */
 export interface SwapPort {

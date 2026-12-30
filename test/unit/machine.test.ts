@@ -48,6 +48,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     notCheckedOut: [],
     swap: null,
     off: null,
+    why: null,
   };
 }
 
@@ -77,6 +78,7 @@ function killed(exitCode = 143): StepOutcome {
     notCheckedOut: [],
     swap: null,
     off: null,
+    why: null,
   };
 }
 
@@ -105,6 +107,7 @@ const NO_CHANGE: StepOutcome = {
   notCheckedOut: [],
   swap: null,
   off: null,
+  why: null,
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -132,6 +135,7 @@ const NO_REPORT: StepOutcome = {
   notCheckedOut: [],
   swap: null,
   off: null,
+  why: null,
 };
 
 /** A check that did not start, because the coverage report holds no record of lines the run added. */
@@ -1146,6 +1150,7 @@ describe("withAnswers (A1)", () => {
     notCheckedOut: [],
     swap: null,
     off: null,
+    why: null,
   });
 
   test("sends the run back to its build turn, at the same iteration, with the questions and the answers", () => {
@@ -1860,20 +1865,25 @@ describe("the swap check (SW)", () => {
     expect(state.swap).toEqual({ kind: "checked", ...summary("tests-do-not-detect-change") });
   });
 
-  test.each([
-    ["exited 2", { ...ended(2), swap: summary("proof") }],
-    ["exited 0 with no report that validates", ended(0)],
-    ["could not start", ended(null)],
-    ["was killed at its limit", { ...killed(), swap: summary("proof") }],
-  ])("SW5: a swap check that %s is an error of the check, never green", (_name, outcome) => {
-    const state = next(swapping, outcome);
-    expect(state.stop).toEqual({
-      stop: "terminal",
-      cause: "check-error",
-      step: 'swap check of "test" on the base (iteration 1)',
-    });
-    expect(state.swap).toBeNull();
-  });
+  test.each<[string, StepOutcome, string | undefined]>([
+    ["exited 2", { ...ended(2), swap: summary("proof") }, "it exited 2"],
+    ["exited 0 with no report that validates", ended(0), "it wrote no report that can be read"],
+    ["could not start", ended(null), undefined],
+    ["could not be set up", { ...ended(null), why: "it cannot be set up: EACCES" }, "it cannot be set up: EACCES"],
+    ["was killed at its limit", { ...killed(), swap: summary("proof") }, "it was killed at its limit of 14m0s"],
+  ])(
+    "SW5: a swap check that %s is an error of the check, never green, and the stop says why",
+    (_name, outcome, why) => {
+      const state = next(swapping, outcome);
+      expect(state.stop).toEqual({
+        stop: "terminal",
+        cause: "check-error",
+        step: 'swap check of "test" on the base (iteration 1)',
+        ...(why !== undefined && { why }),
+      });
+      expect(state.swap).toBeNull();
+    },
+  );
 
   test.each([
     [

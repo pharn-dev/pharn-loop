@@ -417,7 +417,8 @@ describe("the swap port", () => {
     const fake = fakePharnGuard({});
     onTestFinished(fake.cleanup);
     const { result, output } = await check(repo, root, fake.argv);
-    expect(result).toMatchObject({ spawnError: `git's objects ${id} do not hold what their ids name`, swap: null });
+    const what = `git's objects ${id} do not hold what their ids name`;
+    expect(result).toMatchObject({ spawnError: what, swap: null, failed: { what } });
     expect(output).toContain(id);
     expect(fake.calls()).toEqual([]);
     expect(existsSync(swapPath(root))).toBe(false);
@@ -540,7 +541,8 @@ describe("the test command on the base", () => {
     const sandbox = { sandbox: { ...hostSandbox(), program: "/usr/bin/false" }, pinned: new Map() };
     const none = report({ base, result: "no-proof", reason: "cannot-run" });
     const { result } = await swapCheck({ tree: true, run: true, report: none }, { sandbox }, repo);
-    expect(result).toMatchObject({ spawnError: expect.stringContaining("did not start the test command"), swap: null });
+    const what = expect.stringContaining("did not start the test command on the base; the output says why");
+    expect(result).toMatchObject({ spawnError: what, swap: null, failed: { what } });
     // With no changed test the command is not started, and that is a result.
     const { result: early } = await swapCheck({}, { sandbox });
     expect(early).toMatchObject({ exitCode: 0, swap: { reason: "no-changed-test" } });
@@ -603,6 +605,20 @@ describe("the swap port with the real pharn-guard", () => {
     expect(more).toEqual([]);
     expect(left()).toEqual(before);
     expectParkedIntact(repo, parked);
+  }, 180_000);
+
+  test("reads a run whose last commit joins a branch of the turn's own, which began before the run's base", async () => {
+    // What the driver's commit is after a turn that went back to a branch on which it had committed (CORE-1660).
+    const { repo, root, request } = newRun();
+    const commit = (...args: string[]): string => repo.git("-C", root, "commit-tree", ...args).trim();
+    const earlier = commit("-m", "before the base", "HEAD~1^{tree}");
+    const own = commit("-m", "on the turn's branch", "-p", earlier, "-p", "HEAD~1", "HEAD^{tree}");
+    repo.git("-C", root, "update-ref", "HEAD", commit("-m", "joined", "-p", "HEAD", "-p", own, "HEAD^{tree}"));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const { result, output } = await check(repo, root, pharnGuardArgv(), request);
+    expect(result, output).toMatchObject({ exitCode: 0, swap: { result: "proof", runner: "vitest" } });
+    expect(JSON.parse(readFileSync(result.report as string, "utf8"))).toMatchObject({ base });
+    expect(existsSync(swapPath(root))).toBe(false);
   }, 180_000);
 
   test("a base that keeps a file in a filter the run recorded is not checked out: no-proof, never a proof", async () => {

@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gateCommandEnv } from "../command-ports.js";
 import { filterKey } from "../conversions.js";
-import type { SwapPort, SwapRequest, SwapResult } from "../driver/ports.js";
+import type { SwapFailure, SwapPort, SwapRequest, SwapResult } from "../driver/ports.js";
 import { readRegularFile } from "../driver/run-store.js";
 import {
   SWAP_OUTCOMES,
@@ -203,15 +203,17 @@ export function createSwapPort(
   repository: string,
 ): SwapPort {
   /**
-   * Makes what the check needs in `dir`, or says why it cannot, or why the check is off. `made` gets the git directory as
-   * soon as it is there.
+   * Makes what the check needs in `dir`, or says why it cannot, whole in `why` and for the stop in `failed`, or why the
+   * check is off. `made` gets the git directory as soon as it is there.
    */
   const prepare = async (
     request: SwapRequest,
     dir: string,
     made: (git: GitDir) => void,
   ): Promise<
-    { env: NodeJS.ProcessEnv; script: string; wrapped: Wrapped } | { why: string } | { off: SwapNotStarted }
+    | { env: NodeJS.ProcessEnv; script: string; wrapped: Wrapped }
+    | { why: string; failed: SwapFailure }
+    | { off: SwapNotStarted }
   > => {
     try {
       // A swap check that was killed may have left its base tree.
@@ -224,11 +226,13 @@ export function createSwapPort(
       made(git);
       const copied = await readThroughCopy(git, request.cwd, request.base);
       if ("mismatched" in copied) {
-        return { why: `git's objects ${namedObjects(copied.mismatched)} do not hold what their ids name` };
+        const why = `git's objects ${namedObjects(copied.mismatched)} do not hold what their ids name`;
+        return { why, failed: { what: why } };
       }
       if (copied.missing.length > 0) {
         const named = namedObjects(copied.missing);
-        return { why: `the repository does not hold git's objects ${named} that the swap check reads` };
+        const why = `the repository does not hold git's objects ${named} that the swap check reads`;
+        return { why, failed: { what: why } };
       }
       if (changesFiltered(copied.git, request.cwd, request.base, filters)) return { off: "filtered-file" };
       const env = { ...copied.git.env, RUNNER_TEMP: realpathSync.native(dir) };
@@ -240,7 +244,13 @@ export function createSwapPort(
         sandbox === null
           ? { argv: [...ENTERS], started: () => true, remove: () => {} }
           : sandboxed(sandbox.sandbox, { cwd: request.cwd, pinned: sandbox.pinned, argv: ENTERS });
-      if ("spawnError" in wrapped) return { why: wrapped.spawnError };
+      // Not in the stop: it can name a directory of the turn's.
+      if ("spawnError" in wrapped) {
+        return {
+          why: wrapped.spawnError,
+          failed: { what: "the gate's sandbox cannot be set up; the output says why" },
+        };
+      }
       try {
         const gateEnv = gateCommandEnv(inherited, request.cwd, request.path);
         const { script: text, handed } = baseRun(env, gateEnv, wrapped.argv, request.cwd);
@@ -251,16 +261,17 @@ export function createSwapPort(
         throw error;
       }
     } catch (error) {
-      return { why: `the swap check cannot be set up: ${messageOf(error)}` };
+      const what = "the swap check cannot be set up";
+      return { why: `${what}: ${messageOf(error)}`, failed: { what, error } };
     }
   };
   return {
     run: async (request) => {
       const words = simpleWords(request.command);
       if (words === null) return notRun(NOT_ONE_COMMAND, "not-one-command");
-      const refused = (why: string): SwapResult => {
+      const refused = (why: string, failed: SwapFailure): SwapResult => {
         request.output(`pharn-loop: ${escapeControlCharacters(why)}\n`);
-        return notRun(why);
+        return { ...notRun(why), failed };
       };
       const dir = swapPath(request.cwd);
       let git: GitDir | null = null;
@@ -281,7 +292,7 @@ export function createSwapPort(
         const ready = await prepare(request, dir, (made) => {
           git = made;
         });
-        if ("why" in ready) return refused(ready.why);
+        if ("why" in ready) return refused(ready.why, ready.failed);
         if ("off" in ready) return notRun(FILTERED_FILE, ready.off);
         wrapped = ready.wrapped;
         // Not caught: a process id that cannot be recorded stops the driver.
@@ -301,7 +312,10 @@ export function createSwapPort(
         });
         const { left } = outcome;
         if (left !== undefined) return { ...notRun(left.why), timedOut: outcome.timedOut, left };
-        if (!("exitCode" in outcome)) return notRun(outcome.spawnError);
+        if (!("exitCode" in outcome)) {
+          const failed = { what: "the swap check did not start", error: new Error(outcome.spawnError) };
+          return { ...notRun(outcome.spawnError), failed };
+        }
         const written = isReportFile(request.reportPath) ? request.reportPath : null;
         // A report next to any other end, or cut short by a kill, is not read.
         const read = !outcome.timedOut && outcome.exitCode === 0 && written !== null;
@@ -309,9 +323,8 @@ export function createSwapPort(
         // A sandbox that did not start the command leaves no results of the base run: that says nothing of the tests.
         if (request.sandbox !== null && swap !== null && !BEFORE_THE_BASE_RUN.has(swap.reason) && !wrapped.started()) {
           const name = sandboxName(request.sandbox.sandbox.kind);
-          return refused(
-            `the gate's sandbox, ${name}, did not start the test command on the base; the output says why`,
-          );
+          const why = `the gate's sandbox, ${name}, did not start the test command on the base; the output says why`;
+          return refused(why, { what: why });
         }
         return { exitCode: outcome.exitCode, timedOut: outcome.timedOut, report: written, swap, off: null };
       } finally {

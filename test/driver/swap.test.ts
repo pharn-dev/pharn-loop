@@ -279,19 +279,37 @@ describe("the swap check", () => {
   });
 
   test.each([
-    ["exits 2", { exit: 2 }],
-    ["writes a report that does not validate", { report: { result: "pass" } }],
-    ["writes no report", { report: null }],
-  ])("that %s stops the run terminal (check-error), never green", async (_name, swap) => {
+    ["exits 2", { exit: 2 }, "it exited 2"],
+    ["writes a report that does not validate", { report: { result: "pass" } }, "it wrote no report that can be read"],
+    ["writes no report", { report: null }, "it wrote no report that can be read"],
+  ])("that %s stops the run terminal (check-error), never green, and says why", async (_name, swap, why) => {
     const repo = newRepo();
-    const { ran, state } = await start(repo, swap);
+    const { ran, state, status } = await start(repo, swap);
+    const step = `swap check of ${JSON.stringify(TEST_COMMAND)} on the base (iteration 1)`;
     expect(ran.code).toBe(EXIT_STOPPED);
-    expect(state.stop).toEqual({
-      stop: "terminal",
-      cause: "check-error",
-      step: `swap check of ${JSON.stringify(TEST_COMMAND)} on the base (iteration 1)`,
-    });
+    expect(state.stop).toEqual({ stop: "terminal", cause: "check-error", step, why });
     expect(state.swap).toBeNull();
+    expect(status).toContain(`stop: terminal (check-error): ${step}: ${why}\n`);
+  });
+
+  test("that cannot be set up stops the run so too, with the error's code and no path in the stop", async () => {
+    const repo = newRepo();
+    // The turn takes the write permission from the directory that holds the worktree, where the base tree goes.
+    const above = join(repo.stateHome, "pharn-loop", "worktrees");
+    onTestFinished(() => {
+      execFileSync("chmod", ["-R", "u+w", above]);
+    });
+    const { ran, state, status, swapCalls } = await start(repo, {}, { afterAgent: 'chmod a-w "$(dirname "$PWD")"' });
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const step = `swap check of ${JSON.stringify(TEST_COMMAND)} on the base (iteration 1)`;
+    const why = "the swap check cannot be set up: EACCES";
+    expect(state.stop, ran.stderr).toEqual({ stop: "terminal", cause: "check-error", step, why });
+    expect(status).toContain(`stop: terminal (check-error): ${step}: ${why}\n`);
+    // The output and the step's record have it whole.
+    const whole = `the swap check cannot be set up: EACCES: permission denied, mkdir '${swapPath(state.root)}'`;
+    expect(ran.stderr).toContain(whole);
+    expect(state.steps.at(-1)).toMatchObject({ kind: "swap", exitCode: null, spawnError: whole });
+    expect(swapCalls).toEqual([]);
   });
 
   test.each<[string, string, { cause: string; says: RegExp }]>([

@@ -2297,8 +2297,9 @@
     outside the work tree has it once more.
   - It is compared as a gate command is (above): what it changes or writes in the run's work tree, a HEAD
     it moves, or a hook, a setting or a ref stops the run, whatever its result.
-  - A swap check that fails, is killed, leaves something running or writes no report that validates stops
-    the run `terminal (check-error)`.
+  - A swap check that cannot be set up, fails, is killed, leaves something running or writes no report that
+    validates stops the run `terminal (check-error)`, and the stop says why, in `status` too: a system error
+    by its code alone, such as `the swap check cannot be set up: EACCES`. The output has the whole message.
 - **Each gate command has a time limit measured on the base commit.** On the base each runs under
   `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
   and at least `--gate-floor` minutes (2 by default). `--gate-floor` only lengthens a limit, and a
@@ -2708,7 +2709,7 @@
     file that a turn chose. The run's output holds the whole message, such as `pharn-loop: cannot tell
     whether the commit of <step> descends from <commit>: …`. A stop for a command or a check that did
     not start, such as `terminal (gate-error)`, still names the step alone: its record in the run's state
-    holds the reason (`spawnError`).
+    holds the reason (`spawnError`). The swap check's says why (above).
   - An honest turn that amends, resets or rebases a commit an earlier turn made, or the driver made
     for it, stops the run too. Undo the files, not the commit: the driver commits what the turn left.
     A turn that commits on top, undoes a commit it made itself, merges another commit into the run's

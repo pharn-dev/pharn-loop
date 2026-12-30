@@ -65,7 +65,7 @@ No agent has started yet.
 | `agent-failed`           | The agent exited with an error.                                   | Start the agent by hand. Is it signed in?                                     |
 | `agent-timeout`          | Two turns hit the time limit.                                     | Make the task smaller, or raise `--agent-timeout`.                            |
 | `gate-error`             | A check could not start.                                          | Check that the command exists and that `setup` installs it.                   |
-| `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check). | Read what it printed.                                                         |
+| `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check). | Read what it printed. After the swap check, the stop's line says why too.     |
 | `git-error`              | A Git step failed, or left something the driver does not trust.   | Read the stop's line. It names the step and says why.                         |
 | `report-error`           | A report could not be kept or removed.                            | Check the disk and the permissions.                                           |
 | `interrupted-agent-turn` | The driver was killed while the agent worked.                     | Start a new run. The work it left is in the worktree.                         |

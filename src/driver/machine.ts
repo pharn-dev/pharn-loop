@@ -134,7 +134,7 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           not-applicable
 //   SW4 swap                                0, a validated report: needs-person (tests-do-not-detect-change)
 //                                           tests-do-not-detect-change
-//   SW5 swap                                any other, killed,     terminal (check-error)
+//   SW5 swap                                any other, killed,     terminal (check-error), with why
 //                                           cannot be spawned
 //   SW6 swap                                any but SW2 and one    needs-person (gate-command-changed)
 //                                           not spawned, and the
@@ -281,11 +281,11 @@ import { type Cause, stopReason } from "./stops.js";
 // decides from its result alone, a value of a closed list that pharn-guard defines:
 // `tests-do-not-detect-change`, the tests ran on the base and all passed, stops the run for a person (SW4); `proof`,
 // `no-proof` and `not-applicable` end it green, and the summary names them (SW3). The loop judges no test itself. A swap
-// check that exits otherwise, is killed, or writes no report that validates is an error of the check (SW5): the run is
-// never green on a check that did not end. The step runs the tests the run wrote after every other judge has ended, and
-// the run delivers the commit HEAD names after it: so what it left in the run's work tree is compared as a gate
-// command's is, before its result counts (SW6, SW7). A result pharn-guard gives can be forged by a test written to fail
-// on the base, so `proof` is shown and never a reason to pass.
+// check that exits otherwise, is killed, or writes no report that validates is an error of the check (SW5), and the stop
+// says which: the run is never green on a check that did not end. The step runs the tests the run wrote after every
+// other judge has ended, and the run delivers the commit HEAD names after it: so what it left in the run's work tree is
+// compared as a gate command's is, before its result counts (SW6, SW7). A result pharn-guard gives can be forged by a
+// test written to fail on the base, so `proof` is shown and never a reason to pass.
 //
 // Three stops do not come from an exit code. When the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
@@ -397,6 +397,8 @@ export interface StepOutcome {
   swap: SwapSummary | null;
   /** Why the swap port started nothing, when the step was the swap check and it did not; null otherwise. */
   off: SwapNotStarted | null;
+  /** In one line, what kept the swap check from an end that can be read, for its stop: shown, never read. Null for none. */
+  why: string | null;
 }
 
 /** The most entries of a turn's gate changes a stop names; the rest are counted. */
@@ -684,12 +686,19 @@ function afterChecks(state: RunState): RunState {
 function afterSwap(state: RunState, step: Step, outcome: StepOutcome): RunState {
   const { exitCode, timedOut, swap } = outcome;
   if (outcome.off !== null) return gatePassed(state, { kind: "off", why: outcome.off }); // SW2
-  if (exitCode === null) return stopRun(state, "check-error", stepName(step)); // SW5
+  if (exitCode === null) return stopRun(state, "check-error", stepName(step), outcome.why ?? undefined); // SW5
   if (changesGate(outcome)) {
     return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome)); // SW6
   }
   if (changedByCommand(outcome)) return stopRun(state, "gate-changed-files", changedStep(step, outcome)); // SW7
-  if (timedOut || exitCode !== 0 || swap === null) return stopRun(state, "check-error", stepName(step)); // SW5
+  if (timedOut || exitCode !== 0 || swap === null) {
+    const how = timedOut
+      ? `it was killed at its limit of ${duration(step.timeoutMs ?? 0)}`
+      : exitCode !== 0
+        ? `it exited ${exitCode}`
+        : "it wrote no report that can be read";
+    return stopRun(state, "check-error", stepName(step), how); // SW5
+  }
   const checked: SwapSettled = { kind: "checked", ...swap };
   if (swap.result === "tests-do-not-detect-change") {
     return { ...stopRun(state, "tests-do-not-detect-change", `${stepName(step)}: ${swap.result}`), swap: checked }; // SW4
