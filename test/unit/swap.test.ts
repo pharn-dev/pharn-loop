@@ -49,6 +49,8 @@ describe("simpleWords", () => {
     ["vitest --name='it'\\''s'", ["vitest", "--name=it's"]],
     ["'A=b' vitest", ["A=b", "vitest"]],
     ["vitest A=b", ["vitest", "A=b"]],
+    ["env CI=1 vitest run", ["env", "CI=1", "vitest", "run"]],
+    ["vitest exec", ["vitest", "exec"]],
   ])("%j is one command: %j", (command, words) => {
     expect(simpleWords(command)).toEqual(words);
   });
@@ -81,6 +83,14 @@ describe("simpleWords", () => {
     ["NODE_OPTIONS=--x vitest run", "an assignment first"],
     ["  CI=1 vitest", "an assignment first, after blanks"],
     ["A='b c' vitest", "an assignment with a quoted value"],
+    ["exec vitest run", "a word sh runs itself first"],
+    ["command vitest run", "a word sh runs itself first"],
+    ["eval vitest run", "a word sh runs itself first"],
+    ["time vitest run", "a word sh runs itself first"],
+    [". ./run.sh", "a word sh runs itself first"],
+    ["source run.sh", "a word sh runs itself first"],
+    ["builtin exec vitest", "a word sh runs itself first"],
+    ["'exec' vitest run", "a word sh runs itself first"],
     ["sh -c 'vitest run' && sh -c 'node post.js'", "a script with its post script, as discover.ts writes it"],
   ])("%j is not one command: %s", (command) => {
     expect(simpleWords(command)).toBeNull();

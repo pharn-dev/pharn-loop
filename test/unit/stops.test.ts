@@ -260,7 +260,8 @@ describe("validateState", () => {
     ["version 31, from before a run recorded where the refs lead", { version: 31 }, notNow(31)],
     ["version 32, from before a run kept which refs moved", { version: 32 }, notNow(32)],
     ["version 33, from before a run recorded what info/exclude names", { version: 33 }, notNow(33)],
-    ["version 34, from before a run ran the swap check", { version: 34 }, notNow(34)],
+    ["version 34, from before a run kept where an earlier run found the refs", { version: 34 }, notNow(34)],
+    ["version 35, from before a run ran the swap check", { version: 35 }, notNow(35)],
     ["no mark of its steps", { stepMark: undefined }, /stepMark is not a whole number/],
     ["a mark that is no whole number", { stepMark: 6.5 }, /stepMark is not a whole number/],
     ["a list of processes a step left with none", left({ left: [] }), /stop\.left is not a list of processes/],
@@ -1279,6 +1280,7 @@ describe("validateState: the swap check", () => {
 
   test.each<[string, object]>([
     ["green, with the swap check off", greenWith({ kind: "off", why: "no-test-command" })],
+    ["green, with the swap check off for a file in a filter", greenWith({ kind: "off", why: "filtered-file" })],
     ["green, with a proof", greenWith({ kind: "checked", ...summary() })],
     [
       "green, with no-proof and its reason",

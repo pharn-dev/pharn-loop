@@ -47,7 +47,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     unrecordedSubmodules: [],
     notCheckedOut: [],
     swap: null,
-    notOneCommand: false,
+    off: null,
   };
 }
 
@@ -76,7 +76,7 @@ function killed(exitCode = 143): StepOutcome {
     unrecordedSubmodules: [],
     notCheckedOut: [],
     swap: null,
-    notOneCommand: false,
+    off: null,
   };
 }
 
@@ -104,7 +104,7 @@ const NO_CHANGE: StepOutcome = {
   unrecordedSubmodules: [],
   notCheckedOut: [],
   swap: null,
-  notOneCommand: false,
+  off: null,
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -131,7 +131,7 @@ const NO_REPORT: StepOutcome = {
   unrecordedSubmodules: [],
   notCheckedOut: [],
   swap: null,
-  notOneCommand: false,
+  off: null,
 };
 
 /** A check that did not start, because the coverage report holds no record of lines the run added. */
@@ -1145,7 +1145,7 @@ describe("withAnswers (A1)", () => {
     unrecordedSubmodules: [],
     notCheckedOut: [],
     swap: null,
-    notOneCommand: false,
+    off: null,
   });
 
   test("sends the run back to its build turn, at the same iteration, with the questions and the answers", () => {
@@ -1831,10 +1831,13 @@ describe("the swap check (SW)", () => {
     expect(state.swap).toEqual({ kind: "off", why: "no-test-command" });
   });
 
-  test("SW2: a test command that is not one command leaves the swap check off, and the run green", () => {
-    const state = next(swapping, { ...ended(null), notOneCommand: true });
+  test.each([
+    ["a test command that is not one command", "not-one-command"],
+    ["a run that changed a file in a filter", "filtered-file"],
+  ] as const)("SW2: %s leaves the swap check off, and the run green", (_name, off) => {
+    const state = next(swapping, { ...ended(null), off });
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
-    expect(state.swap).toEqual({ kind: "off", why: "not-one-command" });
+    expect(state.swap).toEqual({ kind: "off", why: off });
   });
 
   test.each([

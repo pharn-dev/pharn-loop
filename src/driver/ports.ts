@@ -6,6 +6,7 @@ import type {
   GateWatch,
   GitSetting,
   PersonFix,
+  SwapNotStarted,
   SwapSummary,
   TestCounts,
   Usage,
@@ -297,20 +298,23 @@ export interface SwapRequest extends ProcessRequest {
   timeoutMs: number;
   /** The sandbox the test command runs in on the base, as `GateRequest.sandbox` says, or null for none. */
   sandbox: { sandbox: GateSandbox; pinned: FileStats } | null;
-  /** The filters the run recorded: a base that keeps a file in one of them cannot be checked out for this check. */
+  /**
+   * The filters the run recorded: a base that keeps a file in one of them cannot be checked out for this check, and a run
+   * that changed a file in one is not checked.
+   */
   conversions: Conversions;
 }
 
 /**
  * How the swap check ended. `swap` is its report as the port validated it against the values pharn-guard defines, or
  * null when it wrote none that validates; the driver decides from its result alone, and never reads the report.
- * `notOneCommand` is true when the test command is not one command that test files can be added to: the port then
- * started nothing, and the result holds no exit code.
+ * `off` says why the port started nothing, and the result then holds no exit code; null when it started pharn-guard or
+ * could not.
  */
 export type SwapResult = CommandResult & {
   report: string | null;
   swap: SwapSummary | null;
-  notOneCommand: boolean;
+  off: SwapNotStarted | null;
 };
 
 /** Runs the swap check and returns how it ended. */

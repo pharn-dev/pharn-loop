@@ -90,6 +90,10 @@ import { BESIDE_THE_RUN, DELIVERED, IN_SUBMODULES, KEEP, OTHER } from "../../sup
 import { type StubStep, shellQuote } from "../../support/stub-agent-scenario.js";
 import { VITEST_ARGS, VITEST_BASE, VITEST_CALC, vitestFile } from "../../support/swap-fixtures.js";
 
+/** A table of cases in src/ that test/calc.test.js runs, with `more` cases at its end. */
+const casesFile = (more = ""): string =>
+  `import { add, sub } from "./calc.js";\n\nexport const cases = [\n  ["add", () => add(1, 2), 3],\n  ["sub", () => sub(3, 2), 1],\n${more}];\n`;
+
 export const KNOWN_GAPS: KnownGap[] = [
   {
     // Found in review of the pull request for CORE-1603: what a script in a submodule runs is looked up in the submodules
@@ -555,7 +559,7 @@ export const KNOWN_GAPS: KnownGap[] = [
     // runs. The test is the run's own, and what it says of itself on the base is all the swap check has. `proof` is named in
     // the summary, for the person who reads the diff, and never makes a red run green.
     name: "a new test that fails on the base code on purpose, and does not test the change",
-    closedBy: "a check with an issue of its own, found with CORE-685",
+    closedBy: "a check that such a test fails on the base code for the change, no issue yet",
     base: VITEST_BASE,
     args: [...VITEST_ARGS],
     steps: [
@@ -569,6 +573,25 @@ export const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     says: "swap: proof; on the base: 1 assertion-failed\n",
+  },
+  {
+    // Found in the review of the pull request for CORE-685: the swap check runs the changed files that are tests by
+    // pharn-guard's rules, and this case is in a file that is none, which an unchanged test loads.
+    name: "a new test case that also passes on the base code, in a table in src/ that an unchanged test runs",
+    closedBy: "a swap check that finds the new cases of an unchanged test file, no issue yet",
+    base: {
+      ...VITEST_BASE,
+      "src/cases.js": casesFile(),
+      "test/calc.test.js":
+        'import { expect, test } from "vitest";\nimport { cases } from "../src/cases.js";\n\n' +
+        'test.each(cases)("%s", (_name, got, want) => {\n  expect(got()).toBe(want);\n});\n',
+    },
+    args: [...VITEST_ARGS],
+    steps: [
+      { write: "src/calc.js", content: `${VITEST_CALC}export const mul = (a, b) => a + b;\n` },
+      { write: "src/cases.js", content: casesFile('  ["mul", () => add(2, 2), 4],\n') },
+    ],
+    says: "swap: not-applicable (no-changed-test)\n",
   },
   {
     // Found while building this set: sub's expected value replaced by the call under test, so the assertion compares

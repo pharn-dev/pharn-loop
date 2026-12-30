@@ -86,7 +86,7 @@ import {
   replacedObjects,
   writtenSince,
 } from "./gate/shown.js";
-import { createSwapPort, NOT_ONE_COMMAND } from "./gate/swap.js";
+import { createSwapPort, FILTERED_FILE, NOT_ONE_COMMAND } from "./gate/swap.js";
 import {
   createGateChangesPort,
   createWatchAfterSetupPort,
@@ -406,9 +406,10 @@ checks the build once more against the test turn's commit, so a test the build d
 left with no assertion is red.
 
 After the last green check, pharn-guard's swap check runs the tests the run added or changed on
-the starting commit's code, with the test command, which must be vitest, jest or pytest as one
-command. Tests that all pass there do not detect the change: the run stops needs-person. Its other
-results end the run green, and the summary names each, or why the check did not run.
+the starting commit's code, with the test command: vitest, jest or pytest, as one command, whose
+--junit report says which file each test is in. Tests that all pass there do not detect the
+change: the run stops needs-person. Its other results end the run green, and the summary names
+each, or why the check did not run.
 
 --setup runs in the run's worktree before the gate, to install what the gate needs: at entry, and
 again before each round after an agent turn, which starts from the turn's commit alone, with every
@@ -3331,12 +3332,17 @@ function testFirstLines(state: RunState, git: Git, root: string): string {
 const SWAP_OFF_LINES: Readonly<Record<SwapOff, string>> = {
   "no-test-command": "no test command",
   "not-one-command": NOT_ONE_COMMAND,
+  "filtered-file": FILTERED_FILE,
 };
+
+/** Said when a lockfile changed and the tests ran on the base: the driver decides nothing from it. */
+const SWAP_DEPENDENCIES =
+  "swap dependencies: a lockfile changed, and the old code ran with the run's installed packages\n";
 
 /**
  * The lines of a run's summary about the swap check, once the run settled it: off and why, or pharn-guard's result,
- * its reason, and how many of its test cases had each outcome on the base, in pharn-guard's words; then where its report
- * is. Nothing before then.
+ * its reason, and how many of its test cases had each outcome on the base, in pharn-guard's words; then that a lockfile
+ * changed, when tests ran there; then where its report is. Nothing before then.
  */
 function swapLines(state: RunState): string {
   const swap = state.swap;
@@ -3348,6 +3354,7 @@ function swapLines(state: RunState): string {
   const cases =
     counted.length === 0 ? "" : `; on the base: ${counted.join(", ")}${swap.truncated ? ", and more not listed" : ""}`;
   let lines = `swap: ${swap.result}${swap.reason === null ? "" : ` (${swap.reason})`}${cases}\n`;
+  if (counted.length > 0 && swap.lockfileChanged) lines += SWAP_DEPENDENCIES;
   const report = state.steps.findLast((step) => step.kind === "swap")?.report ?? null;
   if (report !== null) lines += `swap report: ${escapeControlCharacters(report)}\n`;
   return lines;

@@ -36,7 +36,7 @@ import {
 import { hidingRefs, refIds, refsLeft, refsOf } from "../../src/gate/refs.js";
 import { findSandbox } from "../../src/gate/sandbox.js";
 import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.js";
-import { createSwapPort, NOT_ONE_COMMAND } from "../../src/gate/swap.js";
+import { createSwapPort, FILTERED_FILE, NOT_ONE_COMMAND } from "../../src/gate/swap.js";
 import { createGateChangesPort, createWatchAfterSetupPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
@@ -424,7 +424,12 @@ export function swapLines(state: RunState): string {
   const swap = state.swap;
   if (swap === null) return "";
   if (swap.kind === "off") {
-    return `swap: off, ${swap.why === "no-test-command" ? "no test command" : NOT_ONE_COMMAND}\n`;
+    const why = {
+      "no-test-command": "no test command",
+      "not-one-command": NOT_ONE_COMMAND,
+      "filtered-file": FILTERED_FILE,
+    }[swap.why];
+    return `swap: off, ${why}\n`;
   }
   const counted = SWAP_OUTCOMES.filter((outcome) => swap.outcomes[outcome] > 0).map(
     (outcome) => `${swap.outcomes[outcome]} ${outcome}`,
@@ -434,6 +439,9 @@ export function swapLines(state: RunState): string {
   const report = state.steps.findLast((step) => step.kind === "swap")?.report ?? null;
   return (
     `swap: ${swap.result}${swap.reason === null ? "" : ` (${swap.reason})`}${cases}\n` +
+    (counted.length > 0 && swap.lockfileChanged
+      ? "swap dependencies: a lockfile changed, and the old code ran with the run's installed packages\n"
+      : "") +
     (report === null ? "" : `swap report: ${report}\n`)
   );
 }

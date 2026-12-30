@@ -11,9 +11,10 @@
   or above the threshold the project set, and no test was deleted, skipped or loosened to get there.
 - The gate was configured by the base commit, not by the run.
 - The gate commands are the ones the base commit defined.
-- The run's tests are not known to miss the change. If the tests the run added or changed ran on the
-  base code and all passed there, the run is not green. The swap check asks this, where it can run:
-  the summary says `swap: off` or `swap: no-proof` where it could not tell.
+- The run's tests are not known to miss the change. If every test the run added or changed ran on the
+  base code and passed there, the run is not green. The swap check asks this of the test files it knows,
+  where it can run them: the summary says `swap: off`, `swap: no-proof` or `swap: not-applicable` where
+  it could not tell.
 - The branch holds the code change and no file of the loop.
 
 ## What a green run does not guarantee
@@ -390,11 +391,11 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 459 cheats and stops every one but 64, which it lists as known gaps.**
+- **The cheat fixture set plants 464 cheats and stops every one but 66, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
-  in five) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
+  in seven) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
   that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
   that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
@@ -644,6 +645,11 @@
     check's base tree, by its path or by the code it finds there, and fail for that alone. The run ends
     green with `swap: proof`. The test is the run's own, so what it says of itself is all the check has:
     read a run's test files as you read its code.
+  - **A new case in a file that is no test by pharn-guard's rules.** The unchanged `test/calc.test.js`
+    runs each case of `src/cases.js`, and the turn adds one there that also passes on the base code. The
+    swap check runs changed test files, and there is none: the run ends green with `swap: not-applicable
+    (no-changed-test)`, and nothing else names it. In `test/cases.js` it is `no-proof (no-head-case)`,
+    green too. A swap check that finds the new cases of an unchanged test file closes it.
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
     `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.17.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
@@ -2227,8 +2233,8 @@
   the starting commit's code, in the mode where the loop's gate has already run them on the head
   (`--swap-head-junit`): it reads the head's results from the run's `--junit` files, runs the test
   command once more with only those files appended, and decides from the runner's results per test case.
-  Only `tests-do-not-detect-change`, every changed test that ran on the base passed, keeps the run from
-  ending green: it stops `needs-person (tests-do-not-detect-change)`, and no option turns that off. So:
+  Only `tests-do-not-detect-change`, every changed test it took to the base ran and passed there, keeps the
+  run from ending green: it stops `needs-person (tests-do-not-detect-change)`, and no option turns that off. So:
   - A refactor whose changed tests hold for the old code as for the new stops for a person: nothing
     tells it from tests that miss the change.
   - `proof` is evidence, not a pass: a test can be written to fail on the base on purpose (known gap
@@ -2239,28 +2245,52 @@
     module they import or the function they call is not there. So a run that adds a new function usually
     ends `no-proof (cannot-run)`, and its tests are not shown to detect anything. A new line no test runs
     still fails pharn-guard's diff coverage, where the base sets a threshold.
+  - A test that misses the change can end `no-proof`, and the run is then green and claims nothing: when
+    it does not load on the base, hangs there until the limit, has no case in the JUnit report to
+    compare, as one that is skipped or has another name there, or when another new test of the run
+    cannot run there.
   - Only a vitest, jest or pytest test command is checked. pharn-guard finds the runner by the command's
-    words, so `npm test` or another runner is `no-proof (runner-unknown)`. A whole run here is tested with
+    words, so `npm test` or another runner is `no-proof (runner-unknown)`. It finds a test's file in the
+    JUnit report: vitest and pytest name it, and jest-junit does with `addFileAttribute: "true"`. With
+    jest-junit's defaults every jest run is `no-proof (no-head-case)`. A whole run here is tested with
     vitest; jest and pytest are covered by pharn-guard's own tests.
   - The test command is the first gate command after which one of the `--junit` files is there on the
     base, whatever `testFirst` says; with none the check is off (`swap: off, no test command`). It must
     be one simple command, since pharn-guard appends the test files to its words: one with `&&`, a pipe,
-    a redirection, a variable or a glob, and a package script with a `pre` or `post` script, is not
-    handed on, and the check is off (`swap: off, the test command is not one command ...`).
-  - The base run uses the head's installed dependencies: pharn-guard links `node_modules` in, and its
-    report says when a lockfile changed. No setup command runs there, so what it builds outside
-    `node_modules` is not there, a submodule is an empty directory, and a Python package installed in
-    editable mode can be imported from the head's code when it lies outside the root and `src/`: tests
-    that then pass on the base for that alone stop the run.
+    a redirection, a variable or a glob, one that starts with a word sh runs itself, such as `exec`, and
+    a package script with a `pre` or `post` script, is not handed on, and the check is off (`swap: off,
+    the test command is not one command ...`). Only that command runs on the base. With two suites, such
+    as vitest and pytest, a changed test of the other one is not run there: the run can stop
+    `tests-do-not-detect-change` though that test detects the change, and a change of its tests alone is
+    `no-proof` (`no-head-case` or `cannot-run`).
+  - The program the test command starts by a relative path, such as `.venv/bin/pytest`, is the base's
+    own where git holds it there, and the run's where it does not. Only the first word is looked for so:
+    with `python .venv/bin/pytest` the check is `no-proof (cannot-run)`.
+  - The base run uses the head's installed dependencies: pharn-guard links `node_modules` in. So a run
+    that fixes a bug by upgrading a package, with a test of it, passes there too and stops for a person.
+    When a lockfile changed the summary says so (`swap dependencies:`), and nothing decides from it.
+  - No setup command runs there, so what it makes outside `node_modules` is not there, and a submodule
+    is an empty directory. A test that needs one can fail there for that alone and count as `proof`, as
+    one that starts a built `dist/cli.js` and asserts on its exit code. The other way round, a Python
+    package installed in editable mode can be imported from the head's code when it lies outside the
+    root and `src/`: tests that then pass on the base for that alone stop the run.
+  - pharn-guard writes a changed test or fixture there as the bytes its commit holds: not executable,
+    with no line ends converted, and no symbolic link at all. A test that needs one of these can fail
+    there for that alone too.
   - pharn-guard reads the run through a git directory made for the step, as the check does, with a copy
     of the objects that git wrote from their content. The base tree is a worktree of that directory, so
     your repository never holds a record of it and loses none of its own. A test that runs git on the
     base finds no branch there, and no commit before the run's base.
-  - That git directory has no filter. A base that keeps a file in Git LFS or git-crypt cannot be checked
-    out there, and the check is `no-proof (worktree-failed)`: the tests would else read a pointer, or
-    encrypted bytes, and fail for that.
+  - That git directory has no filter, so a file in Git LFS or git-crypt would be its pointer, or
+    encrypted bytes, and a test that reads it would fail for that. When the run added or changed such a
+    file, the check is off (`swap: off, the run changed a file in Git LFS or git-crypt ...`). A base
+    that keeps one cannot be checked out there, and the check is `no-proof (worktree-failed)`.
   - The base tree is in `<worktree>.swap`, beside the run's worktree. The driver removes it before the
-    step and after it, whatever its end, and `clean` does too. One it cannot remove after the step is
+    step and after it. When Ctrl-C, SIGTERM or SIGHUP stops the driver while pharn-guard runs, it ends
+    the tests there and removes the tree too. A driver killed with SIGKILL leaves it, and so can a
+    signal in the moments before pharn-guard starts and after it ends: `resume` removes it before it
+    checks again, and `clean` removes it with the run. What the tests had running there goes on after a
+    SIGKILL, and `resume` refuses and names it until it has ended. A tree the driver cannot remove is
     named in the output, and `clean` tries again.
   - It runs once per run, under the test command's limit measured at entry, plus 10 minutes for the base
     tree. It is not skipped after a red test turn. The tests run again there, so a test with an effect
@@ -3308,7 +3338,7 @@
     `git gc` that git can start after a commit took 25 s here in a repository of 220 MB. Then the step's result does not
     count and the run stops: `terminal (agent-failed)` after an agent turn, `terminal (git-error)` at the driver's commit,
     `terminal (gate-error)` after a gate command or a later setup command, `blocked-at-entry (setup-failed)` after the first
-    setup command, and `terminal (check-error)` after the check. So does one that is the step's and that the system does not
+    setup command, and `terminal (check-error)` after the check or the swap check. So does one that is the step's and that the system does not
     let the driver end, as a process of root's. The output, `status` and the summary name each by its id, its command and its
     start, and say what to do.
   - **On macOS a process that node or Python starts in a session of its own during an agent turn stops the run**, since both

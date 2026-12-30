@@ -10,6 +10,7 @@ import {
   SWAP_RESULTS,
   SWAP_RESULTS_WITH_REASON,
   SWAP_RUNNERS,
+  type SwapNotStarted,
   type SwapOutcome,
   type SwapReason,
   type SwapSummary,
@@ -20,6 +21,7 @@ import { escapeControlCharacters } from "../text.js";
 import { removeSwap, swapPath } from "../work-tree-files.js";
 import { foldsLetterCase } from "../worktree-path.js";
 import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
+import { nulFields, readGit } from "./git-read.js";
 import { namedObjects } from "./pharn-guard.js";
 import { type Sandboxed, sandboxed, sandboxName } from "./sandbox.js";
 import { shellWord, simpleWords } from "./shell.js";
@@ -34,23 +36,28 @@ import { shellWord, simpleWords } from "./shell.js";
 // pharn-guard runs the test command without a shell and appends the files as words, and it finds the runner by the words'
 // names. So the test command goes to it as the words sh would run, only when it is one simple command (`simpleWords`): a
 // command that is not, such as `a && b`, is never handed on as `sh -c`, where pharn-guard could take a word for a runner
-// and run the whole suite on the base. The port then starts nothing, and says so (`notOneCommand`).
+// and run the whole suite on the base. The port then starts nothing, and says so (`off`).
 //
 // pharn-guard reads the run as the check does, through a git directory of its own whose objects are a copy that git wrote
 // from their content (git-dir.ts): nothing an agent turn wrote to the repository's shapes the change it plans from or the
 // base it checks out. Its base tree is a worktree of that directory, so the repository never holds a record of it, and
 // none of its own, one of a worktree the user moved away or whose disk is not mounted included, can go with it. That git
 // has no filter set up: a base that keeps a file in one the run recorded, as Git LFS, cannot be checked out there, and
-// pharn-guard says `no-proof (worktree-failed)`, where the tests would else have read a pointer.
+// pharn-guard says `no-proof (worktree-failed)`, where the tests would else have read a pointer. pharn-guard writes the
+// run's own files there from their blobs, past any checkout, so when the run changed a file in such a filter the port
+// starts nothing (`filtered-file`).
 //
 // The test command on the base runs as the gate ran it on the head: in the gate's sandbox, and with the gate's
 // environment, not with the variables that point pharn-guard's git at the run. pharn-guard hands its own environment on, so
-// a script that the port writes (BASE_RUN) puts the gate's back first. It is not wrapped in a shell command line: the
-// words stay words.
+// a script that the port writes (BASE_RUN) puts the gate's back first. The values reach it in pharn-guard's own
+// environment, under names no program reads, and it takes those away: the file holds none. A program the setup command
+// made in the run's worktree, such as `.venv/bin/pytest`, is run from there (`baseRun`). It is not wrapped in a shell
+// command line: the words stay words.
 //
 // pharn-guard makes its base tree under `RUNNER_TEMP` and removes it when it ends, but a process that is killed does not
 // end. So `RUNNER_TEMP` is a directory beside the run's worktree (`swapPath`), which the port removes before pharn-guard
-// starts and after it ends, whatever its end; `clean` removes it too.
+// starts and after it ends, also when a signal stops the driver meanwhile (`onStop`). A driver killed with SIGKILL leaves
+// it to the next swap check of the run, or to `clean`.
 //
 // The report is read only when pharn-guard exited 0, which it does once the report is written; it is checked against the
 // values pharn-guard defines, and only its validated fields are kept. That is a check of the report's shape, not a second
@@ -68,6 +75,10 @@ export const MAX_SWAP_SECONDS = 86_400;
 
 /** Why the port started nothing, for a test command that is not one simple command. */
 export const NOT_ONE_COMMAND = "the test command is not one command the swap check can add test files to";
+
+/** Why the port started nothing, for a run that changed a file in a filter it recorded. */
+export const FILTERED_FILE =
+  "the run changed a file in Git LFS or git-crypt, which the swap check cannot write as the tests read it";
 
 /** A full object id, as pharn-guard writes `base`. */
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -114,22 +125,59 @@ const ENTERS: readonly [string, ...string[]] = ["/bin/sh", "-c", 'cd "$0" && exe
 /** A name sh can set as a variable. A variable with another name is the same in both environments, or left as it is. */
 const SHELL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** The start of the names under which the gate's values reach the script: no program reads one. */
+const HANDED = "PHARN_LOOP_GATE_ENV_";
+
 /**
  * The script that runs its arguments, the test command and the files pharn-guard appended, in the directory it is started
- * in and with the environment `to`, when it is started with `from`: each variable `to` does not have is unset, and each it
- * has otherwise is set. One that is in neither, as the PYTHONPATH pharn-guard adds for pytest, stays. `argv` starts them:
- * ENTERS, in the sandbox when the run has one.
+ * in and with the environment `to`, when it is started with `from` and `handed`: each variable `to` does not have is unset,
+ * and each it has otherwise is set from its value in `handed`, whose name is then unset. So the file holds no value, which
+ * can be a token. One that is in neither, as the PYTHONPATH pharn-guard adds for pytest, stays. A program named by a
+ * relative path that the base tree does not hold, as `.venv/bin/pytest` that the setup command made, runs from the run's
+ * worktree, `root`: only the first word, since an argument such as the JUnit report's path is one of the base tree. `argv`
+ * starts them: ENTERS, in the sandbox when the run has one.
  */
-export function baseRunScript(from: NodeJS.ProcessEnv, to: NodeJS.ProcessEnv, argv: readonly string[]): string {
+function baseRun(
+  from: NodeJS.ProcessEnv,
+  to: NodeJS.ProcessEnv,
+  argv: readonly string[],
+  root: string,
+): { script: string; handed: NodeJS.ProcessEnv } {
   const lines = ["#!/bin/sh"];
+  const handed: NodeJS.ProcessEnv = {};
   for (const name of Object.keys(from).sort()) {
     if (SHELL_NAME.test(name) && from[name] !== undefined && to[name] === undefined) lines.push(`unset ${name}`);
   }
   for (const [name, value] of Object.entries(to).sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (!SHELL_NAME.test(name) || value === undefined || value === from[name]) continue;
-    lines.push(`${name}=${shellWord(value)}`, `export ${name}`);
+    const as = `${HANDED}${Object.keys(handed).length}`;
+    handed[as] = value;
+    lines.push(`${name}="$${as}"; export ${name}; unset ${as}`);
   }
-  return `${[...lines, `exec ${argv.map(shellWord).join(" ")} "$(pwd -P)" "$@"`].join("\n")}\n`;
+  const inRun = shellWord(`${root}/`);
+  lines.push(
+    'case "$1" in',
+    "  /*) ;;",
+    `  */*) if [ ! -e "$1" ] && [ ! -L "$1" ] && [ -e ${inRun}"$1" ]; then set -- ${inRun}"$@"; fi ;;`,
+    "esac",
+    `exec ${argv.map(shellWord).join(" ")} "$(pwd -P)" "$@"`,
+  );
+  return { script: `${lines.join("\n")}\n`, handed };
+}
+
+/**
+ * Whether a file that differs from `base` at HEAD is in one of `filters`, by the `.gitattributes` HEAD's tree holds:
+ * pharn-guard writes the run's files into the base tree from their blobs, past any checkout, so a test would read a
+ * pointer, or encrypted bytes, and fail for that alone. A file the run deleted is left out: nothing writes it there.
+ */
+function changesFiltered({ env }: GitDir, cwd: string, base: string, filters: readonly string[]): boolean {
+  if (filters.length === 0) return false;
+  const listed = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=d", base, "HEAD"];
+  const changed = readGit(cwd, env, listed);
+  if (changed.length === 0) return false;
+  // Three fields for each path: the path, `filter`, and its value.
+  const said = nulFields(readGit(cwd, env, ["check-attr", "--cached", "-z", "--stdin", "filter"], changed));
+  return said.some((value, at) => at % 3 === 2 && filters.includes(value.toString()));
 }
 
 /** The command line that runs the test command on the base, in the sandbox when the run has one. */
@@ -154,18 +202,24 @@ export function createSwapPort(
   argv: readonly [string, ...string[]],
   repository: string,
 ): SwapPort {
-  /** Makes what the check needs in `dir`, or says why it cannot. `made` gets the git directory as soon as it is there. */
+  /**
+   * Makes what the check needs in `dir`, or says why it cannot, or why the check is off. `made` gets the git directory as
+   * soon as it is there.
+   */
   const prepare = async (
     request: SwapRequest,
     dir: string,
     made: (git: GitDir) => void,
-  ): Promise<{ env: NodeJS.ProcessEnv; script: string; wrapped: Wrapped } | { why: string }> => {
+  ): Promise<
+    { env: NodeJS.ProcessEnv; script: string; wrapped: Wrapped } | { why: string } | { off: SwapNotStarted }
+  > => {
     try {
       // A swap check that was killed may have left its base tree.
       removeSwap(request.cwd);
       mkdirSync(dir, { mode: 0o700 });
       const names = Object.keys(request.conversions.filters).flatMap((key) => filterKey(key)?.name ?? []);
-      const checkout = { ignoreCase: foldsLetterCase(dir), filters: [...new Set(names)] };
+      const filters = [...new Set(names)];
+      const checkout = { ignoreCase: foldsLetterCase(dir), filters };
       const git = makeGitDir(judgeEnv(inherited), request.cwd, repository, checkout);
       made(git);
       const copied = await readThroughCopy(git, request.cwd, request.base);
@@ -176,6 +230,7 @@ export function createSwapPort(
         const named = namedObjects(copied.missing);
         return { why: `the repository does not hold git's objects ${named} that the swap check reads` };
       }
+      if (changesFiltered(copied.git, request.cwd, request.base, filters)) return { off: "filtered-file" };
       const env = { ...copied.git.env, RUNNER_TEMP: realpathSync.native(dir) };
       const script = join(env.RUNNER_TEMP, BASE_RUN);
       // The sandbox pins the run's worktree, as for the gate commands; pharn-guard itself makes and removes the base tree,
@@ -188,12 +243,13 @@ export function createSwapPort(
       if ("spawnError" in wrapped) return { why: wrapped.spawnError };
       try {
         const gateEnv = gateCommandEnv(inherited, request.cwd, request.path);
-        writeFileSync(script, baseRunScript(env, gateEnv, wrapped.argv), { mode: 0o600, flag: "wx" });
+        const { script: text, handed } = baseRun(env, gateEnv, wrapped.argv, request.cwd);
+        writeFileSync(script, text, { mode: 0o600, flag: "wx" });
+        return { env: { ...env, ...handed }, script, wrapped };
       } catch (error) {
         wrapped.remove();
         throw error;
       }
-      return { env, script, wrapped };
     } catch (error) {
       return { why: `the swap check cannot be set up: ${messageOf(error)}` };
     }
@@ -201,7 +257,7 @@ export function createSwapPort(
   return {
     run: async (request) => {
       const words = simpleWords(request.command);
-      if (words === null) return notRun(NOT_ONE_COMMAND, true);
+      if (words === null) return notRun(NOT_ONE_COMMAND, "not-one-command");
       const refused = (why: string): SwapResult => {
         request.output(`pharn-loop: ${escapeControlCharacters(why)}\n`);
         return notRun(why);
@@ -209,11 +265,24 @@ export function createSwapPort(
       const dir = swapPath(request.cwd);
       let git: GitDir | null = null;
       let wrapped: Wrapped | null = null;
+      /** Removes what the step made: after it, whatever its end, and before a signal stops the driver. */
+      const remove = (): void => {
+        wrapped?.remove();
+        git?.remove();
+        try {
+          removeSwap(request.cwd);
+        } catch (error) {
+          // It says nothing of the tests, and nothing of the run reads it: named here, and `clean` removes it.
+          const why = `cannot remove ${dir}, which the swap check made: ${messageOf(error)}`;
+          request.output(`pharn-loop: ${escapeControlCharacters(why)}\n`);
+        }
+      };
       try {
         const ready = await prepare(request, dir, (made) => {
           git = made;
         });
         if ("why" in ready) return refused(ready.why);
+        if ("off" in ready) return notRun(FILTERED_FILE, ready.off);
         wrapped = ready.wrapped;
         // Not caught: a process id that cannot be recorded stops the driver.
         const outcome = await runStep({
@@ -226,6 +295,9 @@ export function createSwapPort(
           output: request.output,
           onStart: request.onStart,
           timeoutMs: request.timeoutMs,
+          // pharn-guard runs the tests in a process group of their own.
+          signalsAll: true,
+          onStop: remove,
         });
         const { left } = outcome;
         if (left !== undefined) return { ...notRun(left.why), timedOut: outcome.timedOut, left };
@@ -241,26 +313,18 @@ export function createSwapPort(
             `the gate's sandbox, ${name}, did not start the test command on the base; the output says why`,
           );
         }
-        return { exitCode: outcome.exitCode, timedOut: outcome.timedOut, report: written, swap, notOneCommand: false };
+        return { exitCode: outcome.exitCode, timedOut: outcome.timedOut, report: written, swap, off: null };
       } finally {
         // Whatever the end: a pharn-guard that was killed did not remove its base tree.
-        wrapped?.remove();
-        (git as GitDir | null)?.remove();
-        try {
-          removeSwap(request.cwd);
-        } catch (error) {
-          // It says nothing of the tests, and nothing of the run reads it: named here, and `clean` removes it.
-          const why = `cannot remove ${dir}, which the swap check made: ${messageOf(error)}`;
-          request.output(`pharn-loop: ${escapeControlCharacters(why)}\n`);
-        }
+        remove();
       }
     },
   };
 }
 
-/** The result of a swap check that did not start, or whose end is not read, for `spawnError`. */
-function notRun(spawnError: string, notOneCommand = false): SwapResult {
-  return { spawnError, timedOut: false, report: null, swap: null, notOneCommand };
+/** The result of a swap check that did not start, or whose end is not read, for `spawnError`; `off` when it is off. */
+function notRun(spawnError: string, off: SwapNotStarted | null = null): SwapResult {
+  return { spawnError, timedOut: false, report: null, swap: null, off };
 }
 
 /** True when `path` is a regular file, not a symbolic link. */

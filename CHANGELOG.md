@@ -33,8 +33,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - A run whose new and changed tests all pass on the starting commit's code too no longer ends green
   ([CORE-685](https://linear.app/pharn-dev/issue/CORE-685)): it stops `needs-person
-  (tests-do-not-detect-change)`, also for a refactor. No option turns it off. It needs a `--junit` report and a
-  test command that is vitest, jest or pytest, as one command.
+  (tests-do-not-detect-change)`, also for a refactor and for a fix that only upgrades a package. No option turns it
+  off. It asks only where the test command is vitest, jest or pytest, as one command, and its `--junit` report says
+  which file each test is in, which jest's does with `addFileAttribute: "true"` in jest-junit
+  ([the swap check](./docs/gate.md#the-swap-check)).
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
   anything over a directory that holds a file git does not ignore, the root of the run's worktree or any
   directory above it ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
@@ -185,9 +187,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   worktree. `run` and `status` name its result: `swap: proof`, `swap: no-proof (<why>)`, `swap:
   not-applicable (<why>)`, `swap: tests-do-not-detect-change`, which stops the run, or `swap: off, <why>`,
   and where its report is. A swap check that cannot be read stops the run `terminal (check-error)`. The
-  repository gets no record of that tree. This closes the known gap "a new test that also passes on the
-  base code" for vitest, jest and pytest. For node's test runner it stays open, and so does a test written
-  to fail on the base on purpose ([`docs/LIMITS.md`](./docs/LIMITS.md)).
+  repository gets no record of that tree. `swap dependencies:` says when a lockfile changed. This closes the
+  known gap "a new test that also passes on the base code" where the swap check can run the tests. It stays
+  open for node's test runner, for a new case in a file that is no test by pharn-guard's rules, and for a test
+  written to fail on the base on purpose ([`docs/LIMITS.md`](./docs/LIMITS.md)).
 
 ### Changed
 

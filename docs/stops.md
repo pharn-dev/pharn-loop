@@ -40,7 +40,7 @@ fix the cause.
 | `review-requested`           | Pharn Guard says that only a person can accept the change.               | Review the branch.                                                               |
 | `split-requested`            | Pharn Guard says that the change is too large.                           | Split the task.                                                                  |
 | `non-test-change`            | The test turn changed a file that is not a test.                         | Read the change, then run again.                                                 |
-| `tests-do-not-detect-change` | The test turn wrote no test, all its tests passed already, or [the run's changed tests also pass on the old code](./gate.md#the-swap-check). | Check that the work is not done yet. Say in the task what should change. After a swap check, read the tests: if they are right, as in a refactor, take the branch yourself. |
+| `tests-do-not-detect-change` | The test turn wrote no test, all its tests passed already, or [the run's changed tests also pass on the old code](./gate.md#the-swap-check). | Check that the work is not done yet. Say in the task what should change. After a swap check, read the tests: if they are right, as in a refactor, an upgraded package, or a change that a second test suite tests, take the branch yourself. |
 | `tests-not-red`              | The new tests failed for the wrong reason: they do not load, for example. | Look at the test output, then run again.                                         |
 
 ## `blocked-at-entry`
@@ -65,7 +65,7 @@ No agent has started yet.
 | `agent-failed`           | The agent exited with an error.                                   | Start the agent by hand. Is it signed in?                                     |
 | `agent-timeout`          | Two turns hit the time limit.                                     | Make the task smaller, or raise `--agent-timeout`.                            |
 | `gate-error`             | A check could not start.                                          | Check that the command exists and that `setup` installs it.                   |
-| `check-error`            | Pharn Guard could not judge the run.                              | Read what it printed.                                                         |
+| `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check). | Read what it printed.                                                         |
 | `git-error`              | A Git step failed, or left something the driver does not trust.   | Read the stop's line. It names the step and says why.                         |
 | `report-error`           | A report could not be kept or removed.                            | Check the disk and the permissions.                                           |
 | `interrupted-agent-turn` | The driver was killed while the agent worked.                     | Start a new run. The work it left is in the worktree.                         |

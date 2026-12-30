@@ -171,11 +171,14 @@ export const SWAP_RESULTS_WITH_REASON: ReadonlySet<SwapCheckResult> = new Set(["
 
 /**
  * Why the loop did not call the swap check: its own words, never one of pharn-guard's results. No entry command wrote a
- * JUnit report the run names, so there is no test command; or the test command is not one command that test files can
- * be added to.
+ * JUnit report the run names, so there is no test command; the test command is not one command that test files can be
+ * added to; or the run changed a file that Git LFS or git-crypt keeps, which the base tree would hold as its pointer or
+ * encrypted.
  */
-export const SWAP_OFF = ["no-test-command", "not-one-command"] as const;
+export const SWAP_OFF = ["no-test-command", "not-one-command", "filtered-file"] as const;
 export type SwapOff = (typeof SWAP_OFF)[number];
+/** Those of them the swap port gives: the driver settles the first itself. */
+export type SwapNotStarted = Exclude<SwapOff, "no-test-command">;
 
 /**
  * The swap report as the swap port validated it: pharn-guard's result and reason, the runner it found, whether a

@@ -7,6 +7,7 @@ import {
   type Step,
   type StepKind,
   type StepRecord,
+  type SwapNotStarted,
   type SwapSettled,
   type SwapSummary,
   type TestCounts,
@@ -124,8 +125,10 @@ import { type Cause, stopReason } from "./stops.js";
 //   C1  check or check-tests                0                      the swap check (SW1), or green with it off (SW0)
 //   SW0 C1, and no test command                                    green (gate-passed), swap off (no-test-command)
 //   SW1 C1, and a test command                                     swap: the changed tests on the base
-//   SW2 swap                                not one command, so    green (gate-passed), swap off (not-one-command)
-//                                           not started
+//   SW2 swap                                not started: not one   green (gate-passed), swap off (not-one-command,
+//                                           command, or a changed  filtered-file)
+//                                           file Git LFS or
+//                                           git-crypt keeps
 //   SW3 swap                                0, a validated report: green (gate-passed), swap checked
 //                                           proof, no-proof or
 //                                           not-applicable
@@ -273,8 +276,9 @@ import { type Cause, stopReason } from "./stops.js";
 // run's added or changed tests run on the base code: pharn-guard's swap check, in the mode where the loop's own gate
 // already ran them on the head. It needs the test command, the one the entry round finds whatever testFirst says; without
 // one the swap check is off and the run is green (SW0). The swap port says, without starting anything, when the test
-// command is not one command that test files can be added to: off again, green (SW2). Otherwise the port validates
-// pharn-guard's report, and the driver decides from its result alone, a value of a closed list that pharn-guard defines:
+// command is not one command that test files can be added to, or when the run changed a file that Git LFS or git-crypt
+// keeps: off again, with the reason, green (SW2). Otherwise the port validates pharn-guard's report, and the driver
+// decides from its result alone, a value of a closed list that pharn-guard defines:
 // `tests-do-not-detect-change`, the tests ran on the base and all passed, stops the run for a person (SW4); `proof`,
 // `no-proof` and `not-applicable` end it green, and the summary names them (SW3). The loop judges no test itself. A swap
 // check that exits otherwise, is killed, or writes no report that validates is an error of the check (SW5): the run is
@@ -391,11 +395,8 @@ export interface StepOutcome {
    * other step.
    */
   swap: SwapSummary | null;
-  /**
-   * True when the step was the swap check and the test command is not one command that test files can be added to: the
-   * port started nothing.
-   */
-  notOneCommand: boolean;
+  /** Why the swap port started nothing, when the step was the swap check and it did not; null otherwise. */
+  off: SwapNotStarted | null;
 }
 
 /** The most entries of a turn's gate changes a stop names; the rest are counted. */
@@ -682,7 +683,7 @@ function afterChecks(state: RunState): RunState {
 /** The state after the swap check. */
 function afterSwap(state: RunState, step: Step, outcome: StepOutcome): RunState {
   const { exitCode, timedOut, swap } = outcome;
-  if (outcome.notOneCommand) return gatePassed(state, { kind: "off", why: "not-one-command" }); // SW2
+  if (outcome.off !== null) return gatePassed(state, { kind: "off", why: outcome.off }); // SW2
   if (exitCode === null) return stopRun(state, "check-error", stepName(step)); // SW5
   if (changesGate(outcome)) {
     return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome)); // SW6

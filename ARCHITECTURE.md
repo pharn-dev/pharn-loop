@@ -363,9 +363,10 @@ interface, and a test checks the import boundary.
   --swap-check`), the one definition of its four results, in the mode where the loop's own gate has run
   the tests on the head: the driver maps the result to a stop, judges no test, and the summary names it.
   It needs the test command, the entry command after which a JUnit report the run names was there,
-  whatever `testFirst` says; without one, or with one that is not one simple command, it is off and the
-  summary says so. pharn-guard reads the run through a git directory made for the step, and makes its
-  base tree as a worktree of that one, beside the run's worktree: the repository holds no record of it.
+  whatever `testFirst` says; without one, with one that is not one simple command, or when the run changed a
+  file in Git LFS or git-crypt, it is off and the summary says so. pharn-guard reads the run through a git
+  directory made for the step, and makes its base tree as a worktree of that one, beside the run's worktree:
+  the repository holds no record of it.
   The test command runs there as the gate runs it, in the gate's sandbox and with the gate's environment.
   It runs the tests the run wrote after every judge has ended, so what it leaves in the run's work tree,
   HEAD, the hooks, the git settings and the refs are compared as after a gate command. It starts no agent,

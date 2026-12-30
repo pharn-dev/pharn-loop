@@ -73,6 +73,12 @@ export interface ProcessSpec {
    * process in its own group.
    */
   timeoutMs?: number | null;
+  /**
+   * Passes a signal that stops the driver on to what the process started outside its group too, as at the time limit: for a
+   * program that starts its own children so, as pharn-guard starts the swap check's base run. Only for a process in its own
+   * group.
+   */
+  signalsAll?: boolean;
   /** Runs the process in a process group of its own, killed after the process exits. */
   ownGroup?: boolean;
   /** The mark the process and all it starts get, by which what it leaves running is told: none by default. */
@@ -142,6 +148,7 @@ export type ProcessOutcome = ProcessResult & {
 /** Starts the process `spec` describes and resolves when it has ended. */
 export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
   const ownGroup = spec.ownGroup === true;
+  const signalsAll = spec.signalsAll === true;
   const graceMs = spec.graceMs ?? KILL_GRACE_MS;
   return new Promise((resolve, reject) => {
     let transcriptFd: number | null = null;
@@ -207,7 +214,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
         // No process is left in the group.
       }
     };
-    /** What the process started outside its group, as last seen past the time limit. */
+    /** What the process started outside its group, as last seen past the time limit or, with `signalsAll`, after a signal. */
     let escaped: ProcessEntry[] = [];
     const killAll = (signal: NodeJS.Signals): void => {
       // Read before anything is killed: a process whose parent has ended can no longer be told from any other.
@@ -221,6 +228,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
         }
       }
     };
+    const passOn = signalsAll ? killAll : killGroup;
     const forward = (signal: NodeJS.Signals): void => {
       if (exit !== null) {
         // The agent has exited and its group is killed: only the streams are still open.
@@ -229,12 +237,12 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       }
       if (stopping !== null) {
         // A second signal does not wait for the grace.
-        killGroup("SIGKILL");
+        passOn("SIGKILL");
         return;
       }
       stopping = signal;
-      killGroup(signal);
-      timers.push(setTimeout(() => killGroup("SIGKILL"), graceMs));
+      passOn(signal);
+      timers.push(setTimeout(() => passOn("SIGKILL"), graceMs));
     };
 
     const finish = (): void => {
@@ -319,7 +327,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       timers.length = 0;
       // Whatever the process left running in its group is killed, so it cannot change the work tree after the turn. A
       // process that left the group keeps the output open: the streams are given a while to close, then let go.
-      if (timedOut) killAll("SIGKILL");
+      if (timedOut || (signalsAll && stopping !== null)) killAll("SIGKILL");
       else killGroup("SIGKILL");
       if (stopping !== null) {
         // The driver stops as the signal asks, now that its agent and the group are gone.
@@ -351,6 +359,8 @@ export interface StepSpec extends Omit<ProcessSpec, "ownGroup" | "mark" | "signa
   who: string;
   /** Receives what is said of the processes it left running. */
   say: (text: string) => void;
+  /** Removes what the caller made for the step, when a signal stops the driver: its process then ends with no `finally` run. */
+  onStop?: () => void;
 }
 
 /**
@@ -358,7 +368,7 @@ export interface StepSpec extends Omit<ProcessSpec, "ownGroup" | "mark" | "signa
  * left running in another process group or session, whoever its parent is by then (left-running.ts). What still runs then,
  * and may be the step's, is in `left`: the caller decides what the step's result is worth.
  */
-export async function runStep({ who, say, ...spec }: StepSpec): Promise<ProcessOutcome> {
+export async function runStep({ who, say, onStop, ...spec }: StepSpec): Promise<ProcessOutcome> {
   let mark: Mark;
   try {
     mark = await newMark();
@@ -367,6 +377,7 @@ export async function runStep({ who, say, ...spec }: StepSpec): Promise<ProcessO
   }
   const signals = holdSignals();
   signals.cleanups.add(() => killLeft(mark));
+  if (onStop !== undefined) signals.cleanups.add(onStop);
   try {
     const outcome = await besideOthers(runProcess({ ...spec, ownGroup: true, mark, signals }));
     if ("spawnError" in outcome) return outcome;

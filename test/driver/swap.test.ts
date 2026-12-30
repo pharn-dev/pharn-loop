@@ -4,16 +4,32 @@
 // last block runs the real pharn-guard at its pinned version, with the real vitest as the project's test command, so the
 // result is the one a run gets. The port's own call and cleanup are in test/fixtures/swap-port.test.ts, the transitions
 // in test/unit/machine.test.ts.
-import { existsSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { isAlive } from "../../src/command-ports.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
-import { NOT_ONE_COMMAND } from "../../src/gate/swap.js";
+import { FILTERED_FILE, NOT_ONE_COMMAND } from "../../src/gate/swap.js";
 import { swapPath } from "../../src/work-tree-files.js";
-import { driverRepo, printedRunId, readRunState, runCli, TEST_COVERAGE } from "../support/driver-harness.js";
+import {
+  BIN,
+  driverRepo,
+  fixtureRunsDir,
+  printedRunId,
+  readRunState,
+  runBinary,
+  runCli,
+  TEST_COVERAGE,
+} from "../support/driver-harness.js";
+import { fakeLfsSettings, setGlobally } from "../support/fake-filters.js";
 import { type FakeSwap, fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
+import { endsSoon } from "../support/let-end.js";
 import { DELIVERED } from "../support/shown-forms.js";
 import {
   type StubStep,
@@ -30,7 +46,9 @@ import {
   VITEST_CALC,
   VITEST_FIX,
   vitestFile,
+  vitestHangsOnBase,
 } from "../support/swap-fixtures.js";
+import { waitFor } from "../support/wait.js";
 
 const RUNNER = fileURLToPath(new URL("../support/fake-test-runner.mjs", import.meta.url));
 const JUNIT = "junit.xml";
@@ -53,12 +71,13 @@ const BUILDS: Turn = {
   ],
 };
 
-/** A repository whose test command ran one green test on the base. */
-function newRepo(): FixtureRepo {
+/** A repository whose test command ran one green test on the base, with `more` files. */
+function newRepo(more: Readonly<Record<string, string>> = {}): FixtureRepo {
   const repo = driverRepo({
     ".gitignore": `${TEST_COVERAGE}\n${JUNIT}\n`,
     "src/slug.mjs": "export const slug = (text) => text;\n",
     "test/base.test.mjs": BASE_TEST,
+    ...more,
   });
   onTestFinished(repo.cleanup);
   return repo;
@@ -203,6 +222,29 @@ describe("the swap check", () => {
     },
   );
 
+  test("says that the old code ran with the run's packages when a lockfile changed", async () => {
+    const repo = newRepo();
+    const { ran, state, status } = await start(repo, { report: report(head(repo), { lockfileChanged: true }) });
+    expect(ran.code).toBe(EXIT_OK);
+    expect(state.swap).toMatchObject({ kind: "checked", result: "proof", lockfileChanged: true });
+    const lines =
+      "swap: proof; on the base: 1 assertion-failed, 1 passed\n" +
+      "swap dependencies: a lockfile changed, and the old code ran with the run's installed packages\n";
+    expect(ran.stdout).toContain(lines);
+    expect(status).toContain(lines);
+  });
+
+  test("says nothing of a changed lockfile when no test ran on the old code", async () => {
+    const repo = newRepo();
+    const none = { result: "not-applicable", reason: "no-source-change", cases: [], lockfileChanged: true };
+    const { ran, status } = await start(repo, { report: report(head(repo), none) });
+    expect(ran.code).toBe(EXIT_OK);
+    for (const text of [ran.stdout, status]) {
+      expect(text).toContain("swap: not-applicable (no-source-change)\n");
+      expect(text).not.toContain("swap dependencies:");
+    }
+  });
+
   test("is off with no test command: the run is green and pharn-guard's swap check is never called", async () => {
     const repo = newRepo();
     const { ran, state, status, swapCalls } = await start(repo, {}, { junit: false });
@@ -222,6 +264,18 @@ describe("the swap check", () => {
     expect(state.steps.at(-1)).toMatchObject({ kind: "swap", exitCode: null, spawnError: NOT_ONE_COMMAND, swap: null });
     expect(state.swap).toEqual({ kind: "off", why: "not-one-command" });
     expect(ran.stdout).toContain(`swap: off, ${NOT_ONE_COMMAND}\n`);
+  });
+
+  test("is off for a run that changed a file in Git LFS: nothing is started, and the run is green", async () => {
+    const repo = newRepo({ ".gitattributes": "*.bin filter=lfs -text\n" });
+    setGlobally(repo, fakeLfsSettings(repo));
+    const { ran, state, status, swapCalls } = await start(repo, {}, { afterAgent: "printf 'raw\\n' > test/data.bin" });
+    expect(ran.code, ran.stderr).toBe(EXIT_OK);
+    expect(swapCalls).toEqual([]);
+    expect(state.steps.at(-1)).toMatchObject({ kind: "swap", exitCode: null, spawnError: FILTERED_FILE, swap: null });
+    expect(state.swap).toEqual({ kind: "off", why: "filtered-file" });
+    expect(ran.stdout).toContain(`swap: off, ${FILTERED_FILE}\n`);
+    expect(status).toContain(`swap: off, ${FILTERED_FILE}\n`);
   });
 
   test.each([
@@ -419,4 +473,137 @@ describe("the swap check with the real pharn-guard and the real vitest", () => {
     },
     REAL_RUN_TIMEOUT_MS,
   );
+
+  describe("while the changed test runs on the base", () => {
+    beforeAll(() => {
+      if (!existsSync(BIN)) throw new Error(`${BIN} is missing: run \`pnpm build\` (\`pnpm test\` does it first)`);
+    });
+
+    test("Ctrl-C ends the tests there, and leaves no base tree, sandbox file or git directory", async () => {
+      const { repo, parked, driver, exited, state, tests, made, asItIs } = await hangingOnTheBase();
+      const before = asItIs();
+      expect(made()).toEqual(["git", "sandbox"]);
+      expect(existsSync(swapPath(state.root))).toBe(true);
+
+      // Ctrl-C in a terminal reaches the driver's whole group.
+      process.kill(-(driver.pid as number), "SIGINT");
+      expect(await exited).toEqual([null, "SIGINT"]);
+      expect(existsSync(swapPath(state.root))).toBe(false);
+      expect(made()).toEqual([]);
+      await waitFor(() => !isAlive(tests), "the test's process to be gone");
+      // Nothing that still ended wrote there again.
+      expect(existsSync(swapPath(state.root))).toBe(false);
+      expect(asItIs()).toEqual(before);
+      expectParkedIntact(repo, parked);
+    }, 180_000);
+
+    test("killed with pharn-guard, the driver leaves the tree: resume refuses while the tests run there, then checks again", async () => {
+      const { repo, env, parked, driver, exited, id, state, tests, group, asItIs } = await hangingOnTheBase();
+      const before = asItIs();
+      killGroup(driver.pid);
+      killGroup(state.inFlight?.pid);
+      expect(await exited).toEqual([null, "SIGKILL"]);
+      const step = state.inFlight?.pid as number;
+      await waitFor(() => !isAlive(step), "pharn-guard's process to be gone");
+      expect(existsSync(swapPath(state.root))).toBe(true);
+      expect(isAlive(tests)).toBe(true);
+
+      const refused = await runBinary(["resume", id], repo, endsSoon(env));
+      expect(refused.code).toBe(EXIT_STOPPED);
+      expect(refused.stderr).toContain(`it cannot tell whether its step ${ON_THE_BASE} left these running`);
+      expect(isAlive(tests)).toBe(true);
+      expect(existsSync(swapPath(state.root))).toBe(true);
+      expect(asItIs()).toEqual(before);
+
+      // A person ends them.
+      killGroup(group);
+      await waitFor(() => !isAlive(tests), "the test's process to be gone");
+      const resumed = await runBinary(["resume", id], repo, env);
+      expect(resumed.code, resumed.stderr).toBe(EXIT_OK);
+      expect(resumed.stdout).toContain("stop: green (gate-passed): gate (iteration 1)\n");
+      expect(resumed.stdout).toContain("swap: proof; on the base: 1 assertion-failed\n");
+      expect(existsSync(swapPath(state.root))).toBe(false);
+      const [check, swap] = readRunState(repo, id).steps.slice(-2);
+      expect([check?.kind, swap?.kind]).toEqual(["check", "swap"]);
+      expect(swap?.tree).toBe(check?.tree);
+      const after = asItIs();
+      expect(after.worktrees).toEqual(before.worktrees);
+      expect(after.status).toBe("");
+      expectParkedIntact(repo, parked);
+    }, 180_000);
+  });
 });
+
+/** Kills the process group `group` leads, when there is one. */
+function killGroup(group: number | null | undefined): void {
+  if (group == null) return;
+  try {
+    process.kill(-group, "SIGKILL");
+  } catch {
+    // It is gone.
+  }
+}
+
+/**
+ * A run of the built binary, a process group of its own, whose changed test hangs on the base code: it returns once the
+ * test is there. The run has a temporary directory of its own, so what it makes there can be told from another's.
+ */
+async function hangingOnTheBase() {
+  const repo = driverRepo(VITEST_BASE);
+  onTestFinished(repo.cleanup);
+  const parked = parkedWorktree(repo);
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-hanging-")));
+  onTestFinished(() => rmSync(scratch, { recursive: true, force: true }));
+  const [marker, temporary] = [join(scratch, "hangs"), join(scratch, "tmp")];
+  mkdirSync(temporary);
+  const env = { ...repo.env, TMPDIR: temporary };
+  const stub = writeScenario({ steps: vitestHangsOnBase(marker) });
+  onTestFinished(stub.cleanup);
+  const argv = ["run", TASK, "--agent-command", stubAgentCommand(stub.path), ...VITEST_ARGS];
+  const options = { cwd: repo.dir, env, detached: true, stdio: "ignore" } as const;
+  const driver: ChildProcess = spawn(process.execPath, [BIN, ...argv], options);
+  const exited = once(driver, "exit");
+  let step: number | null = null;
+  let group: number | null = null;
+  // Registered before any wait: one that fails must not leave the step or the tests, in groups of their own, running.
+  onTestFinished(() => {
+    killGroup(driver.pid);
+    killGroup(step ?? recordedStep(repo));
+    killGroup(group);
+  });
+  await waitFor(() => existsSync(marker), "the test to run on the base", 90_000);
+  const tests = Number(readFileSync(marker, "utf8"));
+  group = Number(execFileSync("ps", ["-o", "pgid=", "-p", String(tests)], { encoding: "utf8" }));
+  const [id = ""] = readdirSync(fixtureRunsDir(repo));
+  const state = readRunState(repo, id);
+  expect(state.inFlight).toMatchObject({ kind: "swap", pid: expect.any(Number) });
+  step = state.inFlight?.pid ?? null;
+  return {
+    ...{ repo, env, parked, driver, exited, id, state, tests, group },
+    /** What the run's process made in its temporary directory and has not removed: a git directory, a sandbox's files. */
+    made: (): string[] =>
+      readdirSync(temporary)
+        .flatMap((name) => /^pharn-loop-(git|sandbox)-/.exec(name)?.[1] ?? [])
+        .sort(),
+    /** What git says of the repository's worktrees, and of the run's. */
+    asItIs: () => ({
+      worktrees: repo
+        .git("worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.startsWith("worktree ")),
+      head: repo.git("-C", state.root, "rev-parse", "HEAD"),
+      status: repo.git("-C", state.root, "status", "--porcelain"),
+    }),
+  };
+}
+
+/** The process id of the step the one run of `repo` records in flight, or null. */
+function recordedStep(repo: FixtureRepo): number | null {
+  try {
+    const [id = ""] = readdirSync(fixtureRunsDir(repo));
+    return readRunState(repo, id).inFlight?.pid ?? null;
+  } catch {
+    // No state yet, or one being written.
+    return null;
+  }
+}

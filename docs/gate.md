@@ -56,13 +56,23 @@ swap: proof; on the base: 1 assertion-failed
 ```
 
 - `proof`: at least one changed test failed on the old code. Read the test all the same: it can fail there
-  for another reason.
-- `no-proof`: nothing was shown. This is normal for new code, whose tests cannot load on the old one.
+  for another reason, such as a build output that `setup` makes and the old code's copy does not have.
+- `no-proof`: nothing was shown. The word in brackets says why, such as:
+  - `cannot-run`: a test did not load there, or called code that is not there. This is normal for new code.
+  - `no-head-case`: the JUnit report names no changed test file. jest-junit needs `addFileAttribute: "true"`
+    for that.
+  - `runner-unknown`: the test command does not name vitest, jest or pytest. `npm test` does not.
+  - `base-timeout`: the tests did not end there within the test command's time limit.
+  - `worktree-failed`: the old code could not be checked out, as with a file in Git LFS or git-crypt.
 - `not-applicable`: the run changed no test, or no code.
-- `off`: there is no test command, or it is not one command.
+- `off`: there is no test command, it is not one command, or the run changed a file in Git LFS or git-crypt.
 
 It needs a JUnit report that [`junit`](./configuration.md) names, and a test command that is vitest, jest or
-pytest, written as one command: `vitest run --coverage`, not `npm run build && vitest run`.
+pytest, written as one command: `vitest run --coverage`, not `npm run build && vitest run`. Only the first
+check that writes a JUnit report runs on the old code, so the tests of a second suite do not.
+
+The old code runs with the run's packages. A fix that only upgrades a package passes there too, and the run
+stops for you. `swap dependencies:` in the summary says when a lockfile changed.
 
 ## The agent cannot change its own gate
 

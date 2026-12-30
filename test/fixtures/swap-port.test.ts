@@ -16,13 +16,19 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, sep } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { delimiter, dirname, join, sep } from "node:path";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { gateCommandEnv } from "../../src/command-ports.js";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
 import type { SwapRequest } from "../../src/driver/ports.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
-import { createSwapPort, NOT_ONE_COMMAND, readSwapReport, SWAP_REPORT_MAX_BYTES } from "../../src/gate/swap.js";
+import {
+  createSwapPort,
+  FILTERED_FILE,
+  NOT_ONE_COMMAND,
+  readSwapReport,
+  SWAP_REPORT_MAX_BYTES,
+} from "../../src/gate/swap.js";
 import { fileStats } from "../../src/gate/writes.js";
 import { createGit } from "../../src/git.js";
 import { swapPath } from "../../src/work-tree-files.js";
@@ -37,6 +43,7 @@ import {
   VITEST_SETUP,
   vitestFile,
 } from "../support/swap-fixtures.js";
+import { waitFor } from "../support/wait.js";
 
 const BASE = "0123456789abcdef0123456789abcdef01234567";
 const OTHER = "89abcdef0123456789abcdef0123456789abcdef";
@@ -125,6 +132,22 @@ async function swapCheck(
   return { ...ran, calls: fake.calls(), root, dir: swapPath(root), repo };
 }
 
+/** The conversions of a run that recorded the filter `stored`. */
+const STORED = { ...NO_CONVERSIONS, filters: { "filter.stored.smudge": "cat", "filter.stored.clean": "cat" } };
+
+/** Commits `files` in the run's worktree `root`; null for one that is removed. */
+function commitIn(repo: FixtureRepo, root: string, files: Readonly<Record<string, string | null>>): void {
+  for (const [path, content] of Object.entries(files)) {
+    if (content === null) rmSync(join(root, path));
+    else {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), content);
+    }
+  }
+  repo.git("-C", root, "add", "--all");
+  repo.git("-C", root, "commit", "--quiet", "--message", "more");
+}
+
 /** The paths of the worktrees git records for `repo`. */
 function worktrees(repo: FixtureRepo): string[] {
   return repo
@@ -166,7 +189,7 @@ describe("the swap port", () => {
     expect(call?.env.GIT_DIR).toMatch(/pharn-loop-git-/);
     expect(existsSync(call?.env.GIT_DIR ?? "")).toBe(false);
     // The fake's default report: the run changed no test.
-    expect(result).toMatchObject({ exitCode: 0, timedOut: false, notOneCommand: false });
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false, off: null });
     expect(result.swap).toEqual({
       result: "not-applicable",
       reason: "no-changed-test",
@@ -187,8 +210,45 @@ describe("the swap port", () => {
       timedOut: false,
       report: null,
       swap: null,
-      notOneCommand: true,
+      off: "not-one-command",
     });
+  });
+
+  test.each<[string, Record<string, string>, Record<string, string>]>([
+    ["the base's .gitattributes", { ".gitattributes": "*.bin filter=stored\n" }, {}],
+    ["its own .gitattributes", { "code.txt": "ok\n" }, { ".gitattributes": "*.bin filter=stored\n" }],
+  ])("starts nothing when the run adds a file in a filter it recorded, by %s", async (_name, base, own) => {
+    const repo = newRepo(base);
+    const root = runTree(repo);
+    commitIn(repo, root, { ...own, "test/data.bin": "raw\n" });
+    const fake = fakePharnGuard({});
+    onTestFinished(fake.cleanup);
+    const { result, pids } = await check(repo, root, fake.argv, { conversions: STORED });
+    expect(fake.calls()).toEqual([]);
+    expect(pids).toEqual([]);
+    expect(result).toEqual({
+      spawnError: FILTERED_FILE,
+      timedOut: false,
+      report: null,
+      swap: null,
+      off: "filtered-file",
+    });
+    expect(existsSync(swapPath(root))).toBe(false);
+  });
+
+  test.each([
+    ["the run did not record the filter", { "test/data.bin": "raw\n" }, NO_CONVERSIONS],
+    ["the run changed only other files", { "test/data.txt": "raw\n" }, STORED],
+    ["the run deleted the file in the filter", { "old.bin": null }, STORED],
+  ])("is started when %s", async (_name, files, conversions) => {
+    const repo = newRepo({ ".gitattributes": "*.bin filter=stored\n", "old.bin": "old\n" });
+    const root = runTree(repo);
+    commitIn(repo, root, files);
+    const fake = fakePharnGuard({});
+    onTestFinished(fake.cleanup);
+    const { result } = await check(repo, root, fake.argv, { conversions });
+    expect(fake.calls()).toHaveLength(1);
+    expect(result).toMatchObject({ exitCode: 0, off: null });
   });
 
   test("reads the report pharn-guard wrote, as it validates", async () => {
@@ -214,7 +274,7 @@ describe("the swap port", () => {
   ] as const)("keeps no summary when pharn-guard %s", async (_name, swap) => {
     const { result } = await swapCheck(swap);
     expect(result.swap).toBeNull();
-    expect(result.notOneCommand).toBe(false);
+    expect(result.off).toBeNull();
   });
 
   test("the repository never records the base tree, and a user's worktree that was moved away keeps its record", async () => {
@@ -302,6 +362,36 @@ describe("the swap port", () => {
     expect(existsSync(swapPath(root))).toBe(false);
   });
 
+  test("a signal that stops the driver removes the base tree, the sandbox's files and the git directory first", async () => {
+    const repo = newRepo();
+    const root = runTree(repo);
+    const dir = swapPath(root);
+    const fake = fakePharnGuard({ swap: { tree: true, hang: true } });
+    onTestFinished(fake.cleanup);
+    const made: string[] = [];
+    // The driver's own process goes on: a stand-in takes the signal it sends itself, and says what is there then.
+    const there: boolean[][] = [];
+    const kill = process.kill.bind(process);
+    const stopped = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid !== process.pid) return kill(pid, signal);
+      there.push(made.map((path) => existsSync(path)));
+      return true;
+    });
+    onTestFinished(() => stopped.mockRestore());
+    const sandbox = { sandbox: hostSandbox(), pinned: fileStats(createGit(repo.env), { root }) };
+    // A driver that did stop would not go on from this, and the check never settles.
+    void check(repo, root, fake.argv, { sandbox }).catch(() => {});
+    await waitFor(() => existsSync(join(dir, "pharn-guard-swap-fake/base/.git")), "the base tree");
+    const [profile = ""] =
+      /[^\s']*\/pharn-loop-sandbox-[^/\s']+/.exec(readFileSync(join(dir, "base-run"), "utf8")) ?? [];
+    made.push(dir, fake.calls()[0]?.env.GIT_DIR ?? "", profile);
+    expect(made.map((path) => existsSync(path))).toEqual([true, true, true]);
+
+    process.emit("SIGTERM", "SIGTERM");
+    await waitFor(() => there.length > 0, "the driver to stop");
+    expect(there).toEqual([[false, false, false]]);
+  }, 30_000);
+
   test("a link at the directory's path is removed, and what it leads to stays", async () => {
     const repo = newRepo();
     const root = runTree(repo);
@@ -365,8 +455,15 @@ describe("the test command on the base", () => {
         where === "with no sandbox"
           ? null
           : { sandbox: hostSandbox(), pinned: fileStats(createGit(repo.env), { root }) };
-      const { result, output } = await check(repo, root, fake.argv, { command: says(out), sandbox }, env);
+      let script = "";
+      const onStart = (): void => {
+        script = readFileSync(join(swapPath(root), "base-run"), "utf8");
+      };
+      const { result, output } = await check(repo, root, fake.argv, { command: says(out), sandbox, onStart }, env);
       expect(result, output).toMatchObject({ exitCode: 0 });
+      // The gate's environment can hold a token: the file on disk holds none of its values.
+      expect(script).toContain("GIT_AUTHOR_NAME");
+      for (const value of ["a name", "of the gate", "/the/runner's"]) expect(script).not.toContain(value);
       expect(readFileSync(join(out, "cwd"), "utf8")).toBe(`${swapPath(root)}/pharn-guard-swap-fake/base\n`);
       const seen = variables(out);
       const gate = gateCommandEnv(env, root, ["node_modules/.bin"]);
@@ -381,9 +478,48 @@ describe("the test command on the base", () => {
       expect(seen.get("RUNNER_TEMP")).toBe("/the/runner's");
       // What pharn-guard adds for pytest reaches it.
       expect(seen.get("PYTHONPATH")).toBe("/added");
+      // What hands the values to the script does not.
+      expect([...seen.keys()].filter((name) => name.startsWith("PHARN_LOOP_GATE_ENV_"))).toEqual([]);
       expect(seen.get("PATH")).toBe([join(root, "node_modules/.bin"), repo.env.PATH].join(delimiter));
     },
   );
+
+  /** A program that writes, to `out`, where it runs, the directory it is in and its arguments. */
+  const program = (out: string): string =>
+    `#!/bin/sh\n{ pwd -P; (cd "$(dirname "$0")" && pwd -P); printf '%s\\n' "$@"; } > '${out}'\n`;
+
+  test("a program the base does not hold runs from the run's worktree, in the base tree, with its arguments as they are", async () => {
+    const repo = newRepo({ ".gitignore": "tools\nreports\n" });
+    const root = runTree(repo);
+    const out = join(scratchDir(), "ran");
+    // What the setup command and the gate left in the run's worktree.
+    for (const dir of ["tools", "reports"]) mkdirSync(join(root, dir));
+    writeFileSync(join(root, "tools/run"), program(out), { mode: 0o755 });
+    writeFileSync(join(root, "reports/junit.xml"), "<testsuites/>\n");
+    const fake = fakePharnGuard({ swap: { tree: true, run: true } });
+    onTestFinished(fake.cleanup);
+    const { result, output } = await check(repo, root, fake.argv, { command: "tools/run reports/junit.xml" });
+    expect(result, output).toMatchObject({ exitCode: 0 });
+    expect(existsSync(out), output).toBe(true);
+    expect(readFileSync(out, "utf8")).toBe(
+      `${swapPath(root)}/pharn-guard-swap-fake/base\n${root}/tools\nreports/junit.xml\n`,
+    );
+  });
+
+  test("a program the base holds is the base's own", async () => {
+    const out = join(scratchDir(), "ran");
+    const repo = newRepo({ "tools/run": program(out) });
+    repo.git("update-index", "--chmod=+x", "tools/run");
+    repo.git("commit", "--quiet", "--message", "a program");
+    repo.git("checkout", "--quiet", "--", "tools/run");
+    const root = runTree(repo);
+    const fake = fakePharnGuard({ swap: { tree: true, run: true } });
+    onTestFinished(fake.cleanup);
+    const { output } = await check(repo, root, fake.argv, { command: "tools/run reports/junit.xml" });
+    expect(existsSync(out), output).toBe(true);
+    const base = `${swapPath(root)}/pharn-guard-swap-fake/base`;
+    expect(readFileSync(out, "utf8")).toBe(`${base}\n${base}/tools\nreports/junit.xml\n`);
+  });
 
   test("cannot move a directory of the run's worktree in the gate's sandbox, as the gate cannot", async () => {
     const repo = newRepo({ "src/a.txt": "a\n" });

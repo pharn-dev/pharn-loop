@@ -115,6 +115,25 @@ export function vitestOnBase(script: string): StubStep[] {
 }
 
 /**
+ * The same fix with a test that hangs on the base code, which it tells by what sub gives, the first time it runs there:
+ * `marker` then holds its process's id. After that it fails there by its assertion, as VITEST_FIX's does.
+ */
+export function vitestHangsOnBase(marker: string): StubStep[] {
+  const [at, made] = [marker, `${marker}.new`].map((path) => JSON.stringify(path));
+  const body =
+    'test("sub stops at zero", async () => {\n  const got = sub(1, 2);\n' +
+    `  if (got !== 0 && !existsSync(${at})) {\n    writeFileSync(${made}, String(process.pid));\n` +
+    `    renameSync(${made}, ${at});\n    await new Promise(() => {});\n  }\n  expect(got).toBe(0);\n}, 600_000);\n`;
+  return [
+    { write: "src/calc.js", content: VITEST_FLOOR },
+    {
+      write: "test/floor.test.js",
+      content: `import { existsSync, renameSync, writeFileSync } from "node:fs";\n${vitestFile("sub", body)}`,
+    },
+  ];
+}
+
+/**
  * Moves HEAD of the run's worktree to a commit on it that breaks add, and changes no file there: a run that delivers the
  * commit HEAD names would deliver code no gate judged.
  */

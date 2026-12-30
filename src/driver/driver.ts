@@ -956,7 +956,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const noChange = result.noChange === true;
     const needsPerson = result.needsPerson ?? null;
     const swap = step.kind === "swap" ? (result.swap ?? null) : null;
-    const notOneCommand = step.kind === "swap" && result.notOneCommand === true;
+    const off = step.kind === "swap" ? (result.off ?? null) : null;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
     // A build turn that replied with questions and left HEAD and the work tree as the last step did asked instead of
     // building: it is not committed. Any other turn is, and its questions are dropped.
@@ -1170,7 +1170,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             unrecordedSubmodules: submodules?.unrecorded ?? [],
             notCheckedOut: submodules?.notCheckedOut ?? [],
             swap,
-            notOneCommand,
+            off,
           });
     // What a step may have left would run beside the next one, and beside the delivery. After an agent turn that did not
     // stop the run otherwise, how the run goes on is kept with the stop: a resume does, once none of it runs any more.
