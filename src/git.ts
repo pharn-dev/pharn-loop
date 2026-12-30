@@ -1136,7 +1136,8 @@ export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
 
 /**
  * The script of SUPERVISOR, which ends the group once the shell command `until` has ended: there, the read of the driver's
- * pipe. For a git that `writes` it is a `sleep` as long as that git's limit (argvOf).
+ * pipe. For a git that `writes` it is a `sleep` as long as that git's limit (argvOf), and that read where no `sleep` can run,
+ * as with a PATH that holds none: without it git would be ended as it starts.
  */
 const supervisor = (until: string): string =>
   'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; trap "" HUP INT PIPE TERM; exec 9<&- 2>/dev/null; ' +
@@ -1205,7 +1206,7 @@ function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.Pr
   const git: [string, ...string[]] = [gitProgram(env), ...DRIVER_CONFIG, ...names, ...args];
   const beside = (env as MarkedEnv)[SUPERVISED];
   if (beside === undefined) return git;
-  const script = beside.writes ? supervisor(`sleep ${beside.limitMs / 1000}`) : SUPERVISOR;
+  const script = beside.writes ? supervisor(`sleep ${beside.limitMs / 1000} || read -r _ <&4`) : SUPERVISOR;
   return ["/bin/sh", "-c", script, "sh", ...besideShell(env).git, ...git];
 }
 

@@ -3916,6 +3916,21 @@ describe("squash", () => {
     await waitFor(() => !isAlive(pid), "it to be ended at its limit", 20_000);
   });
 
+  test("is taken back also where the PATH holds no sleep, which counts the limit of the git that does it (CORE-1668)", async () => {
+    const { repo, base, path, tip } = await iterated();
+    const root = join(repo.dir, ".git");
+    // Neither needs the PATH. The second is longer than a git that is ended as it starts has.
+    const then = `printf 'ref: refs/heads/%s\\n' ${BRANCH} > ${shellQuote(join(root, "refs/heads/main"))}`;
+    const env = gitThatSquashes(repo, then, "/bin/sleep 1");
+    env.PATH = env.PATH?.split(delimiter)[0];
+    expect(spawnSync("/bin/sh", ["-c", "command -v sleep"], { env }).status).not.toBe(0);
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    expect(() => squash(createGit(env), root, request)).toThrow(
+      /^it moved more than the run's branch .* lead too: refs\/heads\/main, .*; the branch is back at the run's last commit$/,
+    );
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
+  });
+
   test.each<[string, (repo: FixtureRepo, heads: string) => void, string]>([
     [
       "a worktree's path",

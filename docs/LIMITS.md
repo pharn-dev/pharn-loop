@@ -2540,12 +2540,13 @@
   was held. Remove the FIFO, then `pharn-loop resume <id>` squashes the run. Before that a `resume` can wait for the same
   FIFO with no limit. What puts the branch back has a limit of 30 seconds, and the FIFO can hold it too, such as one in the
   place of the configuration. Once it has started, a signal that ends the driver, SIGKILL too, does not stop it: it goes on
-  alone up to that limit, and is ended then. Wait those 30 seconds before a `resume`: it could still move the branch back
+  alone up to that limit, and is ended then (at once where the `PATH` holds no `sleep`). Wait those 30 seconds before a `resume`: it could still move the branch back
   once the `resume` delivered the squash. A lock that something left on the branch has it fail after 1 second. Standard error
   then says that the branch may still be at the squash, and gives the `git update-ref` command that puts it back. The summary and
   `status` give it too, as long as the branch is at the squash that the run's `candidate` ref names, so also after a driver
   that a signal ended there; when git does not say in 30 seconds where the branch is, they say that instead, and
-  while a process still works on the run, `status` names that process instead. Run the command
+  while a process still works on the run, `status` names that process instead. When something has removed that ref, as a
+  process that a gate command left running could, only standard error says it, and `clean` removes the run. Run the command
   before `pharn-loop resume <id>` or `pharn-loop clean <id>`: neither looks again at a squash it finds made. A `clean` that
   squashes the run itself and cannot put the branch back keeps the run, and gives the command. A `clean` whose squash a FIFO
   held keeps the run too when the FIFO also keeps git from saying which commit HEAD names, as one in the place of
