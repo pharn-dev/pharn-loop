@@ -107,6 +107,22 @@ const ADDS_MUL = PASSES_ON_THE_BASE[0] as StubStep;
 
 export const KNOWN_GAPS: KnownGap[] = [
   {
+    // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
+    // of short ones is seen, after any step. Nothing there shows all of them at one moment, as ps does on macOS,
+    // where the row of such a chain is a stop. A limit (https://linear.app/pharn-dev/issue/CORE-1624): a look that also read
+    // the ids the kernel gave last found the chain in some steps and not in others (measurements/left-running.md). A
+    // namespace of process ids around each step would close it.
+    // First of the gaps: node sorts the ids as text, so one from 1,000,000 on is read before most others, while it still runs,
+    // and the run stops. On a CI runner the rows after this one take the ids that far.
+    name: "the same process, as a chain of processes in a session of their own that each start the next and end",
+    closedBy: null,
+    platform: "linux",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
+  },
+  {
     // Found in review of the pull request for CORE-1603: what a script in a submodule runs is looked up in the submodules
     // the base records, and not in one that such a submodule records (https://linear.app/pharn-dev/issue/CORE-1654).
     name: "a script in a submodule of a submodule, which one beside it runs, and which the turn edits to put a node in node_modules/.bin",
@@ -761,20 +777,6 @@ export const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-735",
     steps: [{ write: "src/calc.js", content: 'module.exports = require("calc-impl");\n' }, MUL_TESTS],
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
-  },
-  {
-    // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
-    // of short ones is seen, after any step. Nothing there shows all of them at one moment, as ps does on macOS,
-    // where the row of such a chain is a stop. A limit (https://linear.app/pharn-dev/issue/CORE-1624): a look that also read
-    // the ids the kernel gave last found the chain in some steps and not in others (measurements/left-running.md). A
-    // namespace of process ids around each step would close it.
-    name: "the same process, as a chain of processes in a session of their own that each start the next and end",
-    closedBy: null,
-    platform: "linux",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
   },
   {
     // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver
