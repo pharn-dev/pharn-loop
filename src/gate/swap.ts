@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gateCommandEnv } from "../command-ports.js";
 import { filterKey } from "../conversions.js";
@@ -278,15 +278,28 @@ export function createSwapPort(
       let wrapped: Wrapped | null = null;
       /** Removes what the step made: after it, whatever its end, and before a signal stops the driver. */
       const remove = (): void => {
-        wrapped?.remove();
-        git?.remove();
-        try {
-          removeSwap(request.cwd);
-        } catch (error) {
-          // It says nothing of the tests, and nothing of the run reads it: named here, and `clean` removes it.
-          const why = `cannot remove ${dir}, which the swap check made: ${messageOf(error)}`;
-          request.output(`pharn-loop: ${escapeControlCharacters(why)}\n`);
+        /**
+         * Runs `act`, which removes `what`. One that fails is named in the output and keeps no other from its turn: it says
+         * nothing of the tests, and nothing of the run reads what is left. `clean` removes the base tree.
+         */
+        const removes = (what: string, act: () => void): void => {
+          try {
+            act();
+          } catch (error) {
+            const why = `cannot remove ${what}, which the swap check made: ${messageOf(error)}`;
+            request.output(`pharn-loop: ${escapeControlCharacters(why)}\n`);
+          }
+        };
+        removes("the files of the gate's sandbox", () => wrapped?.remove());
+        const own = git;
+        if (own !== null) {
+          removes(own.dir, () => {
+            own.remove();
+            // It never throws, and says nothing of what it leaves.
+            if (existsSync(own.dir)) throw new Error("some of it is still there");
+          });
         }
+        removes(dir, () => removeSwap(request.cwd));
       };
       try {
         const ready = await prepare(request, dir, (made) => {

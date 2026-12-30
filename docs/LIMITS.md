@@ -2292,8 +2292,14 @@
     the tests there and removes the tree too. A driver killed with SIGKILL leaves it, and so can a
     signal in the moments before pharn-guard starts and after it ends: `resume` removes it before it
     checks again, and `clean` removes it with the run. What the tests had running there goes on after a
-    SIGKILL, and `resume` refuses and names it until it has ended. A tree the driver cannot remove is
-    named in the output, and `clean` tries again.
+    SIGKILL, and `resume` refuses and names it until it has ended. A directory there that the run's user
+    owns and that was made read-only is opened first, and what a symbolic link names stays. When another
+    file system is mounted at `<worktree>.swap` or in it, nothing there is removed: before the step the run
+    stops `terminal (check-error)`, and `clean` refuses until you unmount it. A mount of a directory of the
+    same device is seen on Linux only, in `/proc/self/mountinfo`; when Linux cannot read that list, the run
+    stops and `clean` refuses too. What the driver cannot remove after the step, that tree or what the step
+    made in the temporary directory, is named in the output and changes no result, and `clean` tries the
+    tree again.
   - It runs once per run, under the test command's limit measured at entry, plus 10 minutes for the base
     tree. It is not skipped after a red test turn. The tests run again there, so a test with an effect
     outside the work tree has it once more.
@@ -2301,7 +2307,8 @@
     it moves, or a hook, a setting or a ref stops the run, whatever its result.
   - A swap check that cannot be set up, fails, is killed, leaves something running or writes no report that
     validates stops the run `terminal (check-error)`, and the stop says why, in `status` too: a system error
-    by its code alone, such as `the swap check cannot be set up: EACCES`. The output has the whole message.
+    by its code alone, such as `the swap check cannot be set up: EACCES`, and a mount without its path. The
+    output has the whole message.
 - **Each gate command has a time limit measured on the base commit.** On the base each runs under
   `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
   and at least `--gate-floor` minutes (2 by default). `--gate-floor` only lengthens a limit, and a

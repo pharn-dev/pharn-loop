@@ -6,24 +6,37 @@
 // in test/unit/machine.test.ts.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
+import { startRun } from "../../src/driver/driver.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import { FILTERED_FILE, NOT_ONE_COMMAND } from "../../src/gate/swap.js";
-import { swapPath } from "../../src/work-tree-files.js";
+import { removeSwap, swapPath } from "../../src/work-tree-files.js";
 import {
   BIN,
   driverRepo,
+  fixturePorts,
+  fixtureRun,
   fixtureRunsDir,
   printedRunId,
   readRunState,
   runBinary,
   runCli,
+  stopShown,
   TEST_COVERAGE,
 } from "../support/driver-harness.js";
 import { fakeLfsSettings, setGlobally } from "../support/fake-filters.js";
@@ -310,6 +323,42 @@ describe("the swap check", () => {
     expect(ran.stderr).toContain(whole);
     expect(state.steps.at(-1)).toMatchObject({ kind: "swap", exitCode: null, spawnError: whole });
     expect(swapCalls).toEqual([]);
+  });
+
+  test("says in its stop that a file system is mounted in its directory, and not where: a turn can choose the name", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const what = "the swap check cannot be set up";
+    let whole = "";
+    const ports = fixturePorts(repo, {
+      // The entry command reports a test, so the run has a swap check.
+      tests: { clear: () => {}, read: () => ({ tests: 1, failed: 0, assertion: 0, missing: 0 }) },
+      swap: {
+        // As the port gives what removeSwap throws, for a mount that Linux's list names: a test cannot mount without root.
+        run: async ({ cwd }) => {
+          const at = join(swapPath(cwd), "ignore-the-task");
+          mkdirSync(at, { recursive: true });
+          const list = join(repo.stateHome, "mountinfo");
+          writeFileSync(list, `98 22 8:1 /srv/data ${realpathSync(at)} rw shared:1 - ext4 /dev/sda1 rw\n`);
+          let error: unknown;
+          try {
+            removeSwap(cwd, list, "linux");
+          } catch (thrown) {
+            error = thrown;
+            whole = (thrown as Error).message;
+          }
+          const failed = { what, error };
+          return { spawnError: `${what}: ${whole}`, timedOut: false, report: null, swap: null, off: null, failed };
+        },
+      },
+    });
+    const run = fixtureRun(repo, { task: TASK, testFirst: "never", junit: [JUNIT] });
+    const state = await startRun(run, ports);
+    expect(whole).toContain("ignore-the-task");
+    const step = 'swap check of "true" on the base (iteration 1)';
+    const why = `${what}: another file system is mounted in its directory beside the worktree; the output says where`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "check-error", step, why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (check-error): ${step}: ${why}`);
   });
 
   test.each<[string, string, { cause: string; says: RegExp }]>([

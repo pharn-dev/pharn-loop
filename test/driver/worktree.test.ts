@@ -1632,6 +1632,23 @@ describe("clean", () => {
     expectParkedIntact(repo, parked);
   });
 
+  test("removes a read-only directory that a turn or a test left in a .git right in the swap check's directory", async () => {
+    const repo = newRepo();
+    const ran = await runIn(repo, { steps: [] }, ["true"]);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const shut = join(swapPath(state.root), ".git", "shut");
+    mkdirSync(join(shut, "in"), { recursive: true });
+    chmodSync(shut, 0o500);
+    // Registered after the repository's cleanup, so it runs first: what is left can then be removed.
+    onTestFinished(() => {
+      if (existsSync(shut)) chmodSync(shut, 0o700);
+    });
+    const cleaned = await runCli(["clean", state.id], repo);
+    expect(cleaned.code, cleaned.stderr).toBe(EXIT_OK);
+    expect(existsSync(swapPath(state.root))).toBe(false);
+    expect(existsSync(state.root)).toBe(false);
+  });
+
   test("whose worktree was removed by hand still removes the rest", async () => {
     const repo = newRepo();
     const ran = await runIn(repo, { steps: [] }, ["true"]);

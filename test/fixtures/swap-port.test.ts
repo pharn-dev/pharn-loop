@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -31,7 +32,7 @@ import {
 } from "../../src/gate/swap.js";
 import { fileStats } from "../../src/gate/writes.js";
 import { createGit } from "../../src/git.js";
-import { swapPath } from "../../src/work-tree-files.js";
+import { removeSwap, swapPath } from "../../src/work-tree-files.js";
 import { hostSandbox } from "../support/driver-harness.js";
 import { type FakeSwap, fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
@@ -52,6 +53,13 @@ function scratchDir(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-swap-")));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/** Lets the test's clean-up remove `dir` when a read-only directory is left in it: runs before the clean-ups registered so far. */
+function openAfterwards(dir: string): void {
+  onTestFinished(() => {
+    if (existsSync(dir)) execFileSync("chmod", ["-R", "u+w", dir]);
+  });
 }
 
 function newRepo(files?: Readonly<Record<string, string>>): FixtureRepo {
@@ -436,6 +444,102 @@ describe("the swap port", () => {
     60_000,
   );
 
+  test("removes a read-only directory in a .git right in its directory, one a turn left and one a test on the base made", async () => {
+    const repo = newRepo();
+    const root = runTree(repo);
+    const dir = swapPath(root);
+    openAfterwards(dir);
+    const ran = join(scratchDir(), "ran");
+    const plant = 'mkdir -p "$0/.git/shut" && echo x > "$0/.git/shut/f" && chmod 500 "$0/.git/shut"';
+    execFileSync("/bin/sh", ["-c", plant, dir]);
+    const fake = fakePharnGuard({ swap: { tree: true, run: true } });
+    onTestFinished(fake.cleanup);
+    const command = `/bin/sh -c '${plant} && echo x > "$1"' ${dir} ${ran}`;
+    const { result, output } = await check(repo, root, fake.argv, { command });
+    expect(result, output).toMatchObject({ exitCode: 0 });
+    expect(existsSync(ran), output).toBe(true);
+    expect(output).not.toContain("cannot remove");
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  // Root may write any directory, so nothing there stops a removal.
+  test.skipIf(process.getuid?.() === 0).each([
+    [
+      "the files of the gate's sandbox",
+      "sandbox",
+      /^pharn-loop: cannot remove the files of the gate's sandbox, which the swap check made: .*\/pharn-loop-sandbox-/,
+    ],
+    ["its git directory", "git", /^pharn-loop: cannot remove \S*\/pharn-loop-git-[^/\s]+, which the swap check made: /],
+  ])(
+    "a read-only directory that a test on the base makes in %s is named once, and costs neither the result nor the other clean-ups",
+    async (_name, made, named) => {
+      const repo = newRepo();
+      const root = runTree(repo);
+      const base = repo.git("rev-parse", "HEAD").trim();
+      const fake = fakePharnGuard({ swap: { tree: true, run: true, report: report({ base }) } });
+      onTestFinished(fake.cleanup);
+      // A temporary directory of its own: in the shared one the command would do the same to a check of another test file.
+      const temporary = scratchDir();
+      openAfterwards(temporary);
+      vi.stubEnv("TMPDIR", temporary);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const plant = `cd "$0"/pharn-loop-${made}-* && mkdir shut && echo x > shut/f && chmod 500 shut`;
+      const sandbox = { sandbox: hostSandbox(), pinned: fileStats(createGit(repo.env), { root }) };
+      const command = `/bin/sh -c '${plant}' ${temporary}`;
+      const { result, output } = await check(repo, root, fake.argv, { command, sandbox });
+      expect(result, output).toMatchObject({ exitCode: 0, swap: { result: "proof" } });
+      const lines = output.split("\n").filter((line) => line.includes("cannot remove"));
+      expect(lines).toEqual([expect.stringMatching(named)]);
+      expect(existsSync(swapPath(root))).toBe(false);
+      const left = readdirSync(temporary).filter((name) => /^pharn-loop-(git|sandbox)-/.test(name));
+      expect(left).toEqual([expect.stringMatching(new RegExp(`^pharn-loop-${made}-`))]);
+    },
+  );
+
+  test.runIf(process.platform === "darwin").each([
+    ["below the directory", "pharn-guard-swap-old/base/disk"],
+    ["at its .git", ".git"],
+  ])(
+    "a disk mounted %s is neither opened nor emptied, and nothing beside it goes",
+    async (_name, at) => {
+      const repo = newRepo();
+      const root = runTree(repo);
+      const dir = swapPath(root);
+      const disk = join(dir, at);
+      const shut = join(disk, "shut");
+      const image = join(scratchDir(), "disk.dmg");
+      mkdirSync(disk, { recursive: true });
+      writeFileSync(join(dir, "base-run"), "exit 1\n");
+      execFileSync("hdiutil", ["create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "disk", image]);
+      execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", disk, image]);
+      const fake = fakePharnGuard({});
+      onTestFinished(fake.cleanup);
+      try {
+        mkdirSync(shut);
+        writeFileSync(join(shut, "work.txt"), "a person's\n");
+        for (const path of [shut, disk]) chmodSync(path, 0o500);
+        const { result, output } = await check(repo, root, fake.argv);
+        for (const path of [shut, disk]) expect(lstatSync(path).mode & 0o777, path).toBe(0o500);
+        expect(readFileSync(join(shut, "work.txt"), "utf8")).toBe("a person's\n");
+        expect(existsSync(join(dir, "base-run"))).toBe(true);
+        const whole = `another file system is mounted at ${JSON.stringify(disk)}`;
+        expect(result).toMatchObject({ spawnError: `the swap check cannot be set up: ${whole}`, swap: null });
+        const error = result.failed?.error as Error;
+        expect(error.message).toBe(whole);
+        expect(error.cause).toBe(
+          "another file system is mounted in its directory beside the worktree; the output says where",
+        );
+        expect(output).toContain(`pharn-loop: cannot remove ${dir}, which the swap check made: ${whole}\n`);
+        expect(fake.calls()).toEqual([]);
+      } finally {
+        execFileSync("hdiutil", ["detach", "-quiet", "-force", disk]);
+      }
+    },
+    60_000,
+  );
+
   test("stops when an object of the base does not hold what its id names", async () => {
     const repo = newRepo({ "code.txt": "ok\n" });
     const root = runTree(repo);
@@ -453,6 +557,83 @@ describe("the swap port", () => {
     expect(fake.calls()).toEqual([]);
     expect(existsSync(swapPath(root))).toBe(false);
   });
+});
+
+describe("removeSwap", () => {
+  /** What a killed check left beside a run's worktree: a read-only directory below it, and one in a .git right in it. */
+  function leftBehind() {
+    const root = join(scratchDir(), "run");
+    const dir = swapPath(root);
+    openAfterwards(dir);
+    const shut = ["base/shut", ".git/shut"].map((path) => join(dir, path));
+    for (const path of shut) {
+      mkdirSync(join(path, "in"), { recursive: true });
+      chmodSync(path, 0o500);
+    }
+    const asItWas = (): void => {
+      for (const path of shut) {
+        expect(lstatSync(path).mode & 0o777, path).toBe(0o500);
+        expect(existsSync(join(path, "in"))).toBe(true);
+      }
+    };
+    return { root, dir, list: join(root, "..", "mountinfo"), asItWas };
+  }
+
+  /** A line of Linux's list for `at`, as a bind mount of the same device shows, which nothing but this list tells. */
+  const bound = (at: string): string => `98 22 8:1 /srv/data ${at} rw shared:1 - ext4 /dev/sda1 rw\n`;
+
+  function thrownBy(act: () => void): Error {
+    try {
+      act();
+    } catch (error) {
+      return error as Error;
+    }
+    throw new Error("nothing was thrown");
+  }
+
+  test.each([
+    ["at the directory", ""],
+    ["below it", "/base/shut/in"],
+    ["at its .git", "/.git"],
+  ])("a mount %s that Linux's list names stops it before anything is opened or removed", (_name, at) => {
+    const { root, dir, list, asItWas } = leftBehind();
+    writeFileSync(list, bound(`${dir}${at}`));
+    const { message, cause } = thrownBy(() => removeSwap(root, list, "linux"));
+    expect(message).toBe(`another file system is mounted at ${JSON.stringify(`${dir}${at}`)}`);
+    expect(cause).not.toContain(dir);
+    asItWas();
+  });
+
+  test("a mount above the directory or beside it keeps nothing, and its read-only directories go, in a .git too", () => {
+    const { root, dir, list } = leftBehind();
+    writeFileSync(list, bound(dirname(dir)) + bound(`${dir}2`));
+    removeSwap(root, list, "linux");
+    expect(existsSync(dir)).toBe(false);
+    // Nothing is there now.
+    removeSwap(root, list, "linux");
+  });
+
+  test("on Linux, a list of mount points that cannot be read stops it before anything is opened or removed", () => {
+    const { root, list, asItWas } = leftBehind();
+    expect(() => removeSwap(root, list, "linux")).toThrow(`cannot read the mount points in ${list}: `);
+    asItWas();
+  });
+
+  // Root may write any directory, so no directory stops it.
+  test.skipIf(process.getuid?.() === 0)(
+    "a directory the run's user does not own and cannot write stops it, named in the message and not in the cause",
+    () => {
+      const { root, dir, asItWas } = leftBehind();
+      // Another user's id: no directory is that user's own.
+      const { message, cause } = thrownBy(() => removeSwap(root, undefined, undefined, -2));
+      expect(message).toMatch(
+        /^cannot remove what ".*\/shut" holds: the run's user does not own it and cannot write it$/,
+      );
+      expect(cause).toEqual(expect.any(String));
+      expect(cause).not.toContain(dir);
+      asItWas();
+    },
+  );
 });
 
 describe("the test command on the base", () => {

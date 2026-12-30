@@ -319,7 +319,10 @@ export type SwapResult = CommandResult & {
   failed?: SwapFailure;
 };
 
-/** What the swap port could not do, as the stop says it, and the error that kept it from it. */
+/**
+ * What the swap port could not do, as the stop says it, and the error that kept it from it: the stop shows that one's
+ * cause or code, so an error whose message names a path has a cause that does not.
+ */
 export interface SwapFailure {
   what: string;
   error?: unknown;
