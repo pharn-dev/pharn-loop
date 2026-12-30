@@ -82,8 +82,8 @@ export interface LeftSettings {
    */
   changes: (before: Record<string, GitSetting>, whole?: boolean) => Promise<SettingChange[]>;
   /**
-   * All that is there now, each in a line for people, for a person whose run's file cannot be read. Rejects as `changes`
-   * with `whole`.
+   * All that is there now but what starts nothing, each in a line for people, for a person whose run's file cannot be read:
+   * also each file that a setting or a variable names (CORE-1670). Rejects as `changes` with `whole`.
    */
   all: () => Promise<string[]>;
   /** Removes what run `id` kept, whatever is in its place. */
@@ -187,10 +187,9 @@ export function leftSettings(
     refsThere: (refs) => stillThere(commonDir, worktreeEnv(env), refs),
     changes,
     all: async () =>
-      Object.entries(await read({}, true))
-        // A sample hook, or another worktree: none of them starts anything.
-        .filter(([, { passes }]) => passes !== "added or removed")
-        .map(([name, { shows }]) => `${name}: ${shows}`),
+      Object.entries(await gitSettings(commonDir, worktreeEnv(env), { shared: true, record: true, list: true })).map(
+        ([name, { shows }]) => `${name}: ${shows}`,
+      ),
     drop,
   };
 }

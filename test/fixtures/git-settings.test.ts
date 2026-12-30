@@ -542,6 +542,13 @@ describe("what a turn adds or changes is named", () => {
       chmodSync(join(git, "hooks/pre-commit"), 0o755);
       chmodSync(join(git, "hooks"), 0o311);
       await expect(record()).rejects.toThrow(/hooks" is not listed \(EACCES\), so no change of it would show/);
+      chmodSync(join(git, "hooks"), 0o755);
+      // One below a directory that nobody may search: git finds no hook there, and nothing would show one that comes.
+      mkdirSync(join(git, "closed/hooks"), { recursive: true });
+      set("core.hooksPath", join(git, "closed/hooks"));
+      chmodSync(join(git, "closed"), 0o600);
+      await expect(record()).rejects.toThrow(/closed" is not readable \(EACCES\), so no change of it would show/);
+      chmodSync(join(git, "closed"), 0o755);
     }),
   );
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { GitSetting } from "../driver/state.js";
 import { type InTime, pathBytes, placeOnWay, type ReadGit, readAsJudge, withSettings } from "../git.js";
@@ -326,6 +326,12 @@ export interface ReadingOptions {
    * held against what the next one finds (src/left-settings.ts). `cwd` is then the git common directory.
    */
   shared?: boolean;
+  /**
+   * True for a list for a person, held against nothing (CORE-1670): what starts nothing as it is is left out, a hook's
+   * sample, another worktree and a file that is not there, whose name can be a whole command with a secret in it. With
+   * `shared`.
+   */
+  list?: boolean;
 }
 
 /** The work tree of a shared reading: nothing can be there, so a relative path in a setting leads nowhere. */
@@ -378,7 +384,7 @@ async function readSettings(
   inTime: InTime,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  { record = false, of = "repository", keep = [], before = {}, shared: isShared = false }: ReadingOptions,
+  { record = false, of = "repository", keep = [], before = {}, shared: isShared = false, list = false }: ReadingOptions,
 ): Promise<Record<string, GitSetting>> {
   const asked = ["--git-common-dir", "--absolute-git-dir"];
   const answers = (await git(["rev-parse", "--path-format=absolute", ...asked])).toString("latin1").split("\n");
@@ -411,6 +417,33 @@ async function readSettings(
     const place = known.get(path) ?? placeOf(path);
     known.set(path, place);
     return place;
+  };
+  /** The deepest of `path` and the directories above it that is there, a link that leads nowhere too. */
+  const deepest = (path: string): string => {
+    // With `//`, or a slash at its end, one of them would end in a slash, and the system follows a link there.
+    for (let at = path.replace(/\/+(?=\/|$)/g, ""); ; at = dirname(at)) {
+      inTime();
+      try {
+        lstatSync(bytes(at));
+        return at;
+      } catch {
+        if (dirname(at) === at) return at;
+      }
+    }
+  };
+  /** The link that leads nowhere for which nothing is at `path`, itself or one on the way, or null when there is none. */
+  const deadLinkOn = (path: string): string | null => {
+    const at = deepest(path);
+    return contentOf(at).kind === "absent" ? at : null;
+  };
+  /**
+   * Where `path`, of a setting or a variable, leads from. A shared reading has no work tree for a relative one. A list takes
+   * it from the main one where it goes through the git directory: by such a path no run records what a work tree holds.
+   */
+  const placed = (path: string): string => {
+    const inMain = from(main, path);
+    const gitAlone = { checkout: text(common), gitDir: text(common), worktrees: [] };
+    return list && placeOnWay(text(inMain), gitAlone) !== null ? inMain : from(root, path);
   };
   /** True for a path in this work tree that no link leads out of: a file there is the commit's, or goes at a round's start. */
   const inTree = (path: string): boolean => isBelow(root, path) && isBelow(leadsTo(root), placeOf(path));
@@ -464,7 +497,8 @@ async function readSettings(
   };
   /** Keeps from the record what cannot be read, for `why`: nothing would show that it changed. */
   const unread = (kind: string, path: string, why: string): void => {
-    if (record) throw new Error(`git ${kind} ${shown(text(path))} is ${why}, so no change of it would show`);
+    // What is there of it: the path can be a whole command, with a secret in it.
+    if (record) throw new Error(`git ${kind} ${shown(text(deepest(path)))} is ${why}, so no change of it would show`);
   };
   /** `path` as people read it: from the main work tree, or from this one. */
   const named = (path: string): string =>
@@ -566,6 +600,7 @@ async function readSettings(
     inTime();
     const { kind, what, shows } = contentOf(path);
     if (kind === "unreadable") unread("hook", path, shows);
+    if (list && path.endsWith(".sample")) return;
     const place = placeOf(path);
     const through = place === path ? "" : ` at ${shown(text(place))}`;
     const goes = await goesFrom(top, path, true);
@@ -576,6 +611,7 @@ async function readSettings(
   /** Adds the files of the hooks directory `path`, at any depth and through links. `top` is the one git is told. */
   const addDirectory = async (path: string, passes: Passes, top = path): Promise<void> => {
     const { kind, what, shows } = contentOf(path);
+    if (kind === "unreadable") unread("directory", path, shows);
     if (path === top || !inTree(top)) addPlace("directory", path, passes);
     // Of a directory below one in the work tree, git tracks the files alone. A link in its place is a file.
     else if (leadsTo(path) !== `${leadsTo(dirname(path))}/${basename(path)}`) await addHook(top, path);
@@ -604,7 +640,7 @@ async function readSettings(
   const follow = (name: string, value: string, comes: Passes): void => {
     if (NAME_NO_FILE.test(name)) return;
     if (DIRECTORIES.test(name)) {
-      const path = from(root, fromHome(value, home));
+      const path = placed(fromHome(value, home));
       if (value !== "" && inReach(path) && directories.get(path) !== null) directories.set(path, comes);
       return;
     }
@@ -612,7 +648,7 @@ async function readSettings(
       .flatMap((end) => [common, own, main].map((dir) => `${dir}${end}`))
       .filter((path) => contentOf(path).kind !== "absent");
     // One that is not there counts as that: a turn could make it.
-    for (const path of [...wordsOf(value, home).map((word) => from(root, word)), ...ends]) {
+    for (const path of [...wordsOf(value, home).map(placed), ...ends]) {
       if (inTree(path) || !inReach(path) || files.get(path) === null) continue;
       // A directory starts nothing. For a setting on record it says that no file was there.
       if (comes === null && contentOf(path).kind === "directory") continue;
@@ -656,6 +692,8 @@ async function readSettings(
     if (read.has(id)) return;
     read.add(id);
     const { kind, what, shows } = contentOf(path);
+    if (kind === "unreadable") unread("file", path, shows);
+    if (list && kind === "absent" && deadLinkOn(path) === null) return;
     const goes = (await goesFrom(path, path, kind !== "absent")) ? "file" : null;
     addPlace("file", path, comes, goes);
     // One that a setting names and that is not there now can be once a command runs.
@@ -685,9 +723,22 @@ async function readSettings(
     // Attributes say what git converts and compares, and a graft which commit comes before another.
     for (const name of ["attributes", "grafts"]) files.set(`${dir}/info/${name}`, null);
   };
+  /**
+   * `files` for a list: without what is not there. Where a link that leads nowhere is on the way, that link counts by its own
+   * path: a merge can bring what it leads to.
+   */
+  const presentFiles = (): Map<string, Passes> => {
+    const present = new Map<string, Passes>();
+    for (const [path, comes] of files) {
+      // Behind a directory that nobody may search it is unreadable, not gone, and addFiles says so.
+      const at = contentOf(path).kind === "absent" ? deadLinkOn(path) : path;
+      if (at !== null) present.set(at, comes);
+    }
+    return present;
+  };
   /** Adds each of `files`, which are named, with what is there. */
   const addFiles = (): void => {
-    for (const [path, comes] of files) {
+    for (const [path, comes] of list ? presentFiles() : files) {
       inTime();
       const { kind, what, shows } = contentOf(path);
       if (kind === "unreadable") unread("file", path, shows);
@@ -713,7 +764,7 @@ async function readSettings(
     const shows = [`at ${shown(text(shared))}`];
     found.set(GIT_DIRECTORY, { what: [shared], shows, passes: null, goes: null });
     for (const { path } of registered.worktrees.slice(1)) {
-      if (path !== cwd) add("worktree", latin(path), { what: "", shows: "", passes: "added or removed" });
+      if (!list && path !== cwd) add("worktree", latin(path), { what: "", shows: "", passes: "added or removed" });
     }
     await readGitDirectory(common);
     // Not those of a submodule: each round makes its git directory again.
