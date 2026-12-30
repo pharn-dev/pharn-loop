@@ -1056,7 +1056,7 @@ interface GitCall {
 /**
  * Runs git (gitProgram) with `args` in `cwd`, with DRIVER_CONFIG first. Every git call here goes through this but those
  * of a turn's commit that may start a filter, or that read or move refs (runGit): this one holds the driver until git ends, signals included. With an environment that is
- * `supervised` git has a limit, leads a process group of its own, and ends with the driver (SUPERVISOR). A call
+ * `supervised` git has a limit, leads a process group of its own, and ends with the driver (SUPERVISOR), but for one that `writes`. A call
  * that writes runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup
  * command or an agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one
  * git starts in a repository inside the work tree to ask whether it changed, from refreshing that repository's index
@@ -1085,7 +1085,7 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
     maxBuffer: GIT_BUFFER,
     timeout: limit,
     // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
-    // SUPERVISOR ignores SIGTERM, but Node closes its pipe too: it ends the group as when the driver goes, git with SIGTERM.
+    // The shell beside a git that `writes` ignores it, and ends git at the same limit itself, with SIGTERM first.
     killSignal: limit === undefined || beside?.writes ? "SIGTERM" : "SIGKILL",
     // Node takes it for spawnSync as for spawn, and documents it for spawn alone: test/fixtures/supervised-git.test.ts
     // holds it. In the group of the driver, SUPERVISOR would find no group of its own, and signal nothing.
@@ -1120,7 +1120,10 @@ interface Supervised {
   /** For a message: "the read of the work tree". */
   what: string;
   limitMs: number;
-  /** True for a git that writes a ref: past its limit it gets SIGTERM first, so that it leaves no lock file. */
+  /**
+   * True for a git that writes a ref. The shell beside it counts its limit, so it has all of it also when the driver goes.
+   * Past it git gets SIGTERM first, so that it leaves no lock file.
+   */
   writes?: true | undefined;
 }
 
@@ -1130,6 +1133,17 @@ interface Supervised {
  * (CORE-1606).
  */
 export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
+
+/**
+ * The script of SUPERVISOR, which ends the group once the shell command `until` has ended: there, the read of the driver's
+ * pipe. For a git that `writes` it is a `sleep` as long as that git's limit (argvOf).
+ */
+const supervisor = (until: string): string =>
+  'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; trap "" HUP INT PIPE TERM; exec 9<&- 2>/dev/null; ' +
+  `{ ${until}; kill -TERM "-$$"; i=0; ` +
+  'while [ "$i" -lt 50 ] && kill -0 "$git"; do i=$((i + 1)); sleep 0.1; done; kill -KILL "-$$"; } ' +
+  '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; ' +
+  'kill -KILL "$beside"; wait "$beside"; echo "$code" >&4; kill -KILL "-$$"';
 
 /**
  * Runs its arguments, and stands beside that program in the process group it leads. No handler of the driver runs while
@@ -1143,12 +1157,7 @@ export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
  * `-s TERM` for a process id, and fails: so `-TERM`. The shell waits for what stands beside git, which nothing else does where
  * process 1 is a container's own program. What a caller exported for its shells is kept from this one (besideShell).
  */
-export const SUPERVISOR =
-  'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; trap "" HUP INT PIPE TERM; exec 9<&- 2>/dev/null; ' +
-  '{ read -r _ <&4; kill -TERM "-$$"; i=0; ' +
-  'while [ "$i" -lt 50 ] && kill -0 "$git"; do i=$((i + 1)); sleep 0.1; done; kill -KILL "-$$"; } ' +
-  '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; ' +
-  'kill -KILL "$beside"; wait "$beside"; echo "$code" >&4; kill -KILL "-$$"';
+export const SUPERVISOR = supervisor("read -r _ <&4");
 
 /**
  * What bash, which `/bin/sh` is on macOS, takes from its environment, as a Makefile or a login profile can export it. In
@@ -1194,9 +1203,10 @@ const marking = (mark: Mark | undefined): MarkedEnv => (mark === undefined ? {} 
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
   const names = cwd !== undefined && tellsLetterCaseApart(cwd) ? NAMES_APART : [];
   const git: [string, ...string[]] = [gitProgram(env), ...DRIVER_CONFIG, ...names, ...args];
-  return (env as MarkedEnv)[SUPERVISED] === undefined
-    ? git
-    : ["/bin/sh", "-c", SUPERVISOR, "sh", ...besideShell(env).git, ...git];
+  const beside = (env as MarkedEnv)[SUPERVISED];
+  if (beside === undefined) return git;
+  const script = beside.writes ? supervisor(`sleep ${beside.limitMs / 1000}`) : SUPERVISOR;
+  return ["/bin/sh", "-c", script, "sh", ...besideShell(env).git, ...git];
 }
 
 const NO_OPTIONAL_LOCKS = { GIT_OPTIONAL_LOCKS: "0" };
@@ -5694,7 +5704,8 @@ function holderOf(ref: string, records: string[][], path: string): string | unde
 /**
  * What else leads to `ref`, in words, but for HEAD of the worktree at `path`: another name for it, a link to its file, and
  * HEAD of another worktree. With `at`, each ref and each HEAD at that commit too. From what git `listed` of the repository
- * whose git directory is `common`.
+ * whose git directory is `common`. For a message: control characters are escaped, since a turn or a gate command can have
+ * made the path or the name.
  */
 function leadingTo(
   ref: string,
@@ -5716,7 +5727,7 @@ function leadingTo(
     );
     return leads && record !== own ? [`HEAD of the worktree ${pathOfRecord(record)}`] : [];
   });
-  return [...refs, ...linksTo(listed.common, ref), ...heads];
+  return [...refs, ...linksTo(listed.common, ref), ...heads].map(escapeControlCharacters);
 }
 
 /**
@@ -5772,7 +5783,12 @@ function linksTo(common: string, ref: string): string[] {
       return below(path);
     });
   };
-  return below(join(common, "refs"));
+  try {
+    return below(join(common, "refs"));
+  } catch (error) {
+    // The system names the path as it is, which a turn or a gate command can have made: as leadingTo gives a name.
+    throw new Error(escapeControlCharacters((error as Error).message), { cause: error });
+  }
 }
 
 /** Which directory `path` leads to, whatever name finds it, or null when it leads to a file, to nothing or to itself. */

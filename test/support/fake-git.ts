@@ -20,11 +20,13 @@ export function fakeGit(repo: FixtureRepo, version: string, first = ":"): NodeJS
 
 /**
  * `repo.env` with a `git` first on the PATH that is the real one, and that runs the shell command `then` once it has moved
- * a run's branch to its squash: before the driver, which waits for it, looks what else moved.
+ * a run's branch to its squash: before the driver, which waits for it, looks what else moved. It runs `putsBack` before it
+ * moves that branch back.
  */
-export function gitThatSquashes(repo: FixtureRepo, then: string): NodeJS.ProcessEnv {
+export function gitThatSquashes(repo: FixtureRepo, then: string, putsBack = ":"): NodeJS.ProcessEnv {
   return withGit(repo, (real) => [
     `case "$*" in *"squash the iterations"*) ${real} "$@"; code=$?; { ${then}; } >&2; exit "$code";; esac`,
+    `case "$*" in *"pharn-loop: not squashed"*) ${putsBack};; esac`,
     `exec ${real} "$@"`,
   ]);
 }

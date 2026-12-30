@@ -1,6 +1,7 @@
 // The git writes of a run, against a real repository: its worktree and branch, a commit per agent turn, the squash, and
 // what `clean` removes. None of them pushes, runs a hook or signs.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   appendFileSync,
   chmodSync,
@@ -20,6 +21,7 @@ import {
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
@@ -28,6 +30,7 @@ import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, ReadTimeLimitError, worktreeEnv } from "../../src/git.js";
+import { holdsControlCharacter } from "../../src/text.js";
 import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import { gitThatSquashes } from "../support/fake-git.js";
 import { letGoOf, plantFifo } from "../support/fifo.js";
@@ -46,6 +49,7 @@ import { waitFor } from "../support/wait.js";
 const REF = "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/iterations";
 const BRANCH = "pharn-loop/feature-a1b2c3";
 const RUN = "20261211T103500123Z-a1b2c3";
+const BUILT_GIT = new URL("../../dist/git.js", import.meta.url).href;
 
 interface Setup {
   repo: FixtureRepo;
@@ -3878,6 +3882,78 @@ describe("squash", () => {
     repo.git(...puts.split(" ").slice(1));
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
     expect(git.leftAtSquash(root, refs)).toBeNull();
+  });
+
+  test("what takes it back and never ends goes on without the driver up to its limit, and is ended then (CORE-1668)", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    const root = join(repo.dir, ".git");
+    const held = join(repo.stateHome, "held");
+    const candidate = `${dirname(REF)}/candidate`;
+    const request = { branch: BRANCH, worktree: path, base, tip, ref: REF, candidate, message: "pharn-loop: squashed" };
+    const commit = git.squashCommit(root, request);
+    const then = `cd ${shellQuote(root)} && git symbolic-ref refs/heads/main refs/heads/${BRANCH}`;
+    const made = `${held}.new`;
+    const waits = `echo $$ > ${shellQuote(made)}; mv ${shellQuote(made)} ${shellQuote(held)}; exec sleep 60`;
+    // A process of its own squashes, as the driver does: a signal ends it while it waits for git.
+    const squashes =
+      `import { createGit } from ${JSON.stringify(BUILT_GIT)}; ` +
+      "createGit(process.env, { squashLookLimitMs: 5_000 }).squash(...JSON.parse(process.argv[1]));";
+    const args = ["--input-type=module", "-e", squashes, JSON.stringify([root, { ...request, commit }])];
+    const env = gitThatSquashes(repo, then, waits);
+    const driver = spawn(process.execPath, args, { env, stdio: "ignore", detached: true });
+    onTestFinished(() => void driver.kill("SIGKILL"));
+    const exited = once(driver, "exit");
+    await waitFor(() => existsSync(held), "what takes the branch back to start", 30_000);
+    const pid = Number(readFileSync(held, "utf8"));
+    onTestFinished(() => {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    // To the driver's whole group, as Ctrl-C in a terminal.
+    process.kill(-(driver.pid as number), "SIGINT");
+    expect(await exited).toEqual([null, "SIGINT"]);
+    await sleep(1_000);
+    expect(isAlive(pid)).toBe(true);
+    await waitFor(() => !isAlive(pid), "it to be ended at its limit", 20_000);
+  });
+
+  test.each<[string, (repo: FixtureRepo, heads: string) => void, string]>([
+    [
+      "a worktree's path",
+      (repo) => {
+        const theirs = join(repo.stateHome, "x\n\u001b[2Kfake");
+        repo.git("worktree", "add", "--quiet", "-b", "theirs", theirs);
+        repo.git("-C", theirs, "symbolic-ref", "HEAD", `refs/heads/${BRANCH}`);
+      },
+      "x\\u000a\\u001b[2Kfake",
+    ],
+    [
+      "a link's name",
+      (_, heads) => symlinkSync(join(heads, BRANCH), join(heads, "x\n\u001b[2Kfake")),
+      "the link refs/heads/x\\u000a\\u001b[2Kfake",
+    ],
+    [
+      "a branch's name, which git takes with a C1 control character",
+      (repo) => void repo.git("symbolic-ref", "refs/heads/x\u009b2Kfake", `refs/heads/${BRANCH}`),
+      "refs/heads/x\\u009b2Kfake",
+    ],
+    [
+      "the name of a link the system cannot follow",
+      (_, heads) => symlinkSync("x".repeat(300), join(heads, "x\n\u001b[2Kfake")),
+      "refs/heads/x\\u000a\\u001b[2Kfake'",
+    ],
+  ])("says why it is not made with the control characters of %s escaped (CORE-1668)", async (_, makes, named) => {
+    const { repo, git, base, path, tip } = await iterated();
+    makes(repo, join(repo.dir, ".git/refs/heads"));
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    let said = "";
+    try {
+      squash(git, join(repo.dir, ".git"), request);
+    } catch (error) {
+      said = (error as Error).message;
+    }
+    expect(said).toContain(named);
+    expect(holdsControlCharacter(said)).toBe(false);
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
   });
 
   test("says that the branch is at a squash only while the ref that keeps it names it too (CORE-1668)", async () => {
