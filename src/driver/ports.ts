@@ -338,7 +338,9 @@ export interface Ports {
    * error's `cause`, when it is a text, is the one line that says why, which the stop shows. The commit goes to `branch`,
    * the run's, whatever branch HEAD names then, and to no other: rejects when it would show on another one too. A file that
    * the turn renamed on disk in letter case alone is committed by its new name, unless `unlisted`, what the port of that name
-   * gave just before the turn, has it: a setup command or a person renamed it.
+   * gave just before the turn, has it: a setup command or a person renamed it. With HEAD off `branch` and without `before`,
+   * the turn is committed only where nothing of `before` is lost and HEAD holds no other commit that one of `ledTo`, what the
+   * `refIds` port gave just before the turn, holds (CORE-1660).
    */
   commit: (
     root: string,
@@ -348,6 +350,7 @@ export interface Ports {
     before: string,
     programs: ReadonlyMap<string, string>,
     unlisted: ReadonlySet<string>,
+    ledTo: readonly string[],
   ) => Promise<void>;
   /**
    * The program git's configuration cleans files with in the work tree at `root`, by the name of each filter that has one.
@@ -551,6 +554,8 @@ export interface Ports {
   }) => Promise<readonly { name: string; says: string }[]>;
   /** Where each ref of the repository leads, as a git in the work tree at `root` finds it. Rejects when git cannot say. */
   refs: (request: { root: string }) => Promise<Record<string, string>>;
+  /** The id each ref of the repository leads to, every run's own and the stash included. Rejects when git cannot say. */
+  refIds: (request: { root: string }) => Promise<readonly string[]>;
   /**
    * The refs that hide part of the change `base..commit` from a command that compares with them, and did not as `before`,
    * what `refs` gave, holds them (CORE-1619). Rejects when git cannot say.

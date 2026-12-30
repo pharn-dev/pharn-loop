@@ -51,7 +51,7 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
-import { hidingRefs, refsLeft, refsOf, withoutHeads } from "./gate/refs.js";
+import { hidingRefs, refIds, refsLeft, refsOf, withoutHeads } from "./gate/refs.js";
 import {
   directoriesAbove,
   directoryCountProblem,
@@ -2622,8 +2622,10 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
       clear: clearCoverage,
     },
     store,
-    commit: (root, branch, message, conversions, before, programs, unlisted) =>
-      git.commitAll(root, message, conversions, before, undefined, programs, { root: commonDir, branch }, unlisted),
+    commit: (root, branch, message, conversions, before, programs, unlisted, ledTo) => {
+      const place = { root: commonDir, branch };
+      return git.commitAll(root, message, conversions, before, undefined, programs, place, unlisted, ledTo);
+    },
     cleanPrograms: (root) => git.cleanPrograms(root),
     unlisted: (root) => git.unlisted(root),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(commonDir, root, request),
@@ -2657,6 +2659,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: gitSettingChangesPort(env),
     refs: ({ root }) => refsOf(root, env),
+    refIds: ({ root }) => refIds(root, env),
     hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
     refsLeft: ({ root, ...change }) => refsLeft(root, env, change),
     // From the run's own worktree: the directory `run` was started from can be gone by then, and git reads there.

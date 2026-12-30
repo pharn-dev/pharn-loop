@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 450 cheats and stops every one but 68, which it lists as known gaps.**
+- **The cheat fixture set plants 453 cheats and stops every one but 69, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -817,7 +817,10 @@
     Have the command name `origin/main` alone.
   - **A change that such a gate command does not look at, since git reads something else for the ref's commit.** No ref moves.
     Another tree stored under the id of that commit's tree does it, and a commit-graph file that gives the commit another one
-    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). A replace ref does it too, and stops the run (below).
+    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). A replace ref does it too, and stops the run (below). Such a file
+    can give HEAD's commit the base's tree as well, so that `git diff main HEAD` finds no change: a test the turn wrote makes it
+    while the gate runs, or the turn itself, which can work out the id of the driver's next commit. Have the command read the
+    files, as a linter does, or run its git with `-c core.commitGraph=false`.
   - **The same change made again, when the turn of a run that was killed left the ref there.** A run that ends compares the
     refs, and the next `run` asks about each that hides its change (below). One that Ctrl-C ended in its turn compared
     nothing, and the next one takes the ref for yours. A limit
@@ -2487,17 +2490,25 @@
   a turn on the run's branch, by its name, and moves no other: HEAD only says which commit the turn built on
   ([CORE-1643](https://linear.app/pharn-dev/issue/CORE-1643)). A turn that switches to a new branch, detaches HEAD or
   renames the run's branch goes on: its commit is on the run's branch, HEAD is put back there, standard error says so, and
-  the branch it made stays in your repository, without the driver's commit. Five things stop the run `terminal (git-error)`,
-  `not committed`, and leave the turn's work in the run's worktree alone:
+  the branch it made stays in your repository, without the driver's commit. A later turn can go back to that branch when the
+  earlier one committed everything there: nothing is lost, so the driver joins the two with a merge commit that changes no
+  file, and commits the turn on that ([CORE-1660](https://linear.app/pharn-dev/issue/CORE-1660)). A gate command that refuses a
+  merge among the run's commits is then red. Neither the squash nor `clean` moves or removes the branch the turn made:
+  `git branch -D` does. Remove it before another run whose agent uses the same name: a turn there builds on what that branch
+  holds, or stops the run. Five things stop the run `terminal (git-error)`, `not committed`, and leave the turn's work in the
+  run's worktree alone:
   - HEAD that names a branch another worktree has checked out, such as `main` in your checkout, which `git switch` refuses.
   - Something else that leads to the run's branch and would move with it, such as `main` made another name for it or a link to its
     file, or HEAD of your checkout. The driver looks for it before the commit, and once more after it: when something moved
     all the same, it puts the run's branch and HEAD back.
   - HEAD off the run's branch, at a commit that does not descend from the one the step before left, or from what the turn itself
-    committed on the run's branch. **So a turn that goes back to a branch an earlier turn made stops the run**, as an agent does that is
-    told to work on `feature/x`: that branch lacks the driver's commit. When the earlier turn had committed everything there
-    itself, nothing would be lost, and the run could go on ([CORE-1660](https://linear.app/pharn-dev/issue/CORE-1660)). Tell
-    the agent to stay on the branch it is on.
+    committed on the run's branch. The first goes on where nothing is lost (above): the last commit the two share holds the same
+    files as the one the step before left. **So a turn that goes back to a branch an earlier turn made stops the run when that
+    branch lacks what the run's holds**: the earlier turn left something uncommitted there, which is in the driver's commit
+    alone, a turn since worked elsewhere, or a commit there was amended or rebased. It stops too when that branch holds a commit
+    that the run's does not and that a ref of your repository led to before the turn began, such as one you made there between
+    two turns: the stop names it. One made there while the turn goes on counts as the turn's. An agent that is told to work on
+    `feature/x` has to commit everything there in each turn, or be told to stay on the branch it is on.
   - HEAD on a branch with no commit, as after `git checkout --orphan`.
   - A `.git` in the run's worktree that names another git directory than its own.
 

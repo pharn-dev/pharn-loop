@@ -469,6 +469,25 @@ describe("a build turn that moves HEAD back off the red test turn's commit", () 
   });
 });
 
+describe("a test turn and a build turn that both commit on a branch of their own", () => {
+  test("end green, and the build turn is held to the driver's commit of the test turn (CORE-1660)", async () => {
+    const repo = newRepo();
+    const path = scenario({ turns: [WRITES_RED_TEST, BUILDS] });
+    const goes = "{ git switch -q -c feature/x 2> /dev/null || git switch -q feature/x; }";
+    const agent = `${goes} && ${stubAgentCommand(path)} && git add -A && git commit -q -m x`;
+    const gates = [TEST_COMMAND, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
+    const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates, "--junit", JUNIT], repo, repo.env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+    expect(state.squash).not.toBeNull();
+    expect(kinds(state)).toContain("check-tests");
+    const tested = state.steps.find((step) => step.kind === "test")?.commit ?? "";
+    // It fails when it does not.
+    repo.git("merge-base", "--is-ancestor", tested, state.steps.at(-1)?.commit ?? "");
+    expect(repo.git("rev-parse", "feature/x~1^{tree}")).toBe(repo.git("rev-parse", `${tested}^{tree}`));
+  });
+});
+
 describe("what the check against the test turn's commit only warned about", () => {
   test("is in the summary: pharn-guard sees a weakened test the test turn wrote only from there", {
     timeout: 60_000,

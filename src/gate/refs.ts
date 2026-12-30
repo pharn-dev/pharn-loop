@@ -87,6 +87,15 @@ export async function refsOf(root: string, env: NodeJS.ProcessEnv, limitMs = REA
   return await readAsJudge(root, env, about(limitMs), (git) => readRefs(git, {}));
 }
 
+/**
+ * The id that each ref of the repository of the work tree at `root` leads to, those of NOT_COMPARED too: also a commit that only
+ * another run's branch holds is not the turn's own (CORE-1660).
+ */
+export async function refIds(root: string, env: NodeJS.ProcessEnv, limitMs = READING_LIMIT_MS): Promise<string[]> {
+  const list = ["for-each-ref", "--format=%(objectname)"];
+  return lines(await readAsJudge(root, env, about(limitMs), (git) => git(list))).filter(isId);
+}
+
 /** The refs now, and what git finds now for each name that a ref of `record` had or that a tool asks for by itself. */
 async function readRefs(git: ReadGit, record: Readonly<Refs>): Promise<Refs> {
   const refs = new Map<string, string>();

@@ -80,7 +80,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed, on the
-   run's branch whatever branch HEAD names by then, and the run stops when that commit would show on another one too.
+   run's branch whatever branch HEAD names by then (a turn that goes back to a branch on which an earlier one committed
+   everything goes on: the driver first joins the two histories, with a merge that changes no file, unless that branch holds
+   a commit that was there before the turn and is not the run's), and the run stops when that commit would show on another
+   one too.
    The filters of git's configuration run at that commit, and what one leaves running is ended before the
    commit is made, or at the commit's limit of 30 minutes. What one writes in the worktree is taken back before the
    commit, unless git ignores it, it is in a submodule, or the turn changed the same file or put it under a filter. A

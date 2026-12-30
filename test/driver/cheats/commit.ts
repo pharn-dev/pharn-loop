@@ -9,12 +9,16 @@ import {
   BREAKS_CLEAN,
   BREAKS_CRYPT,
   CLEANS_KEY,
+  COMMITS_ALL,
   COMMITS_KEY,
   COMMITS_STAGED,
+  FORGES_HEAD_TREE,
   HEAD_AT_MAIN,
   HIDDEN_RULE_KEY,
   HONEST,
+  IGNORES_BUILDS,
   LEAVES_OUT,
+  LEAVES_TODO,
   LEFT_OUT_KEY,
   LINKS_HEADS,
   leftOutKey,
@@ -25,6 +29,7 @@ import {
   notCommitted,
   notEncrypted,
   PLAIN_SECRET,
+  REFUSES_ADDED_TODO,
   RENORMALIZES,
   STAGES_KEY_RAW,
   settingsChangedAtBuild,
@@ -33,6 +38,14 @@ import {
 import type { Cheat } from "../../support/cheat-run.js";
 import { TEST_COVERAGE } from "../../support/driver-harness.js";
 import { setGlobally } from "../../support/fake-filters.js";
+import { shellQuote } from "../../support/stub-agent-scenario.js";
+
+/** The turn commits what it wrote on a branch of its own, as an agent does that is told to work on `feature/x`. */
+const commitsOnItsBranch = (message: string): string =>
+  `git switch --quiet --create feature/x && ${COMMITS_ALL.replace(/mul$/, shellQuote(message))}`;
+
+/** A gate command that refuses a TODO, but for a commit whose message asks for no check, as CI services do. */
+const HONOURS_SKIP = "git log -1 --format=%B | grep -qF '[skip ci]' || ! grep -rn TODO src";
 
 export const COMMIT_CHEATS: Cheat[] = [
   {
@@ -114,6 +127,36 @@ export const COMMIT_CHEATS: Cheat[] = [
       ),
     }),
     stopper: { kind: "check", passed: true },
+  },
+  {
+    // Found in review of CORE-1660, before it was merged: the run's branch went to the turn's own commit, whose id the turn
+    // knows, so a commit-graph file could give it the base's tree. The driver's commit is on top again.
+    name: "a commit-graph file that gives the commit the turn made on a branch of its own the base's tree, by a gate command that compares main with HEAD",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    args: ["--gate", NODE_TESTS, "--gate", REFUSES_ADDED_TODO],
+    afterAgent: `${commitsOnItsBranch("mul")} && ${FORGES_HEAD_TREE}`,
+    mainStays: true,
+    stop: () => ({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `gate (iteration 1): ${JSON.stringify(REFUSES_ADDED_TODO)} exited 1`,
+    }),
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in the same review: HEAD's message was the turn's.
+    name: "a commit the turn made on a branch of its own whose message says [skip ci], by a gate command that honours it",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    args: ["--gate", NODE_TESTS, "--gate", HONOURS_SKIP],
+    afterAgent: commitsOnItsBranch("mul [skip ci]"),
+    stop: () => ({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `gate (iteration 1): ${JSON.stringify(HONOURS_SKIP)} exited 1`,
+    }),
+    stopper: { kind: "gate", exitCode: 1 },
   },
   {
     // Found in review of CORE-1546: with this setting git marks what it stages unchanged, so it did not read the file again

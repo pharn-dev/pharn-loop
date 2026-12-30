@@ -822,7 +822,10 @@ export interface Git {
    * or a filter meanwhile, can point HEAD at a branch of a person's (CORE-1643). Rejects when that commit would show elsewhere
    * too (leadTo), when HEAD names a branch that another worktree has checked out, which git refuses to switch to, or one with
    * no commit, when the worktree's `.git` names a git directory other than the run's own, and when the branch would lose
-   * `before` or a commit the turn made there. Without `place` it goes to the branch HEAD names when it is called.
+   * `before` or a commit the turn made there. Nothing of `before` is lost where the last commit it shares with HEAD's holds
+   * the same files, as when a turn goes back to a branch on which an earlier one committed everything: the commit then goes
+   * on a join of the two, unless HEAD holds a commit beyond `before` that one of `ledTo`, the ids the refs led to just before
+   * the turn, holds (CORE-1660). Without `place` it goes to the branch HEAD names when it is called.
    */
   commitAll: (
     cwd: string,
@@ -833,6 +836,7 @@ export interface Git {
     programs?: ReadonlyMap<string, string>,
     place?: { root: string; branch: string },
     known?: ReadonlySet<string>,
+    ledTo?: readonly string[],
   ) => Promise<void>;
   /** The program that git's configuration at `cwd` cleans files with, by the name of each filter that has one. */
   cleanPrograms: (cwd: string) => ReadonlyMap<string, string>;
@@ -4878,6 +4882,7 @@ export function createGit(
         programs,
         place,
         known = NO_NAMES,
+        ledTo = [],
       ] = given;
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
@@ -4890,9 +4895,9 @@ export function createGit(
       const ask = async (
         from: NodeJS.ProcessEnv,
         args: readonly string[],
-        { at = cwd, none, until = deadline }: { at?: string; none?: true; until?: number } = {},
+        { at = cwd, none, input, until = deadline }: { at?: string; none?: true; input?: Buffer; until?: number } = {},
       ): Promise<string> =>
-        String(await printedBy(at, { args, none }, { env: from, deadline: until, limitMs, signals })).replace(
+        String(await printedBy(at, { args, none, input }, { env: from, deadline: until, limitMs, signals })).replace(
           /\n$/,
           "",
         );
@@ -5024,6 +5029,8 @@ export function createGit(
           }
         };
         const head = await ask(off, HEAD_REF, { none: true });
+        // The commit the step before left, where HEAD's lacks it and nothing is lost by that (CORE-1660).
+        let lacked: string | null = null;
         if (place !== undefined) {
           const now = await listed();
           alone(leadingTo(ref, now, cwd));
@@ -5039,14 +5046,36 @@ export function createGit(
           if (from !== parent) {
             // By its id: `before` may be `HEAD`.
             const start = before === "HEAD" ? parent : before;
-            if (!(await keeps(start))) stop(`${isAt} ${start.slice(0, 7)}, the commit the step before it left`);
+            if (!(await keeps(start))) {
+              const why = `${isAt} ${start.slice(0, 7)}, the commit the step before it left`;
+              // Every one: where the two share several, a merge can have left out what one of them holds.
+              const shared = await ask(off, ["merge-base", "--all", parent, start], { none: true });
+              const ids = [start, ...shared.split("\n").filter(Boolean)];
+              const [files, ...same] = (await ask(off, ["rev-parse", ...ids.map((id) => `${id}^{tree}`)])).split("\n");
+              if (same.length === 0 || same.some((tree) => tree !== files)) stop(why);
+              // What HEAD holds beyond it has to be the turn's own: someone else can have committed on that branch since.
+              const beyond = async (others: readonly string[]): Promise<string[]> => {
+                const input = Buffer.from(`${[parent, ...[start, ...others].map((id) => `^${id}`)].join("\n")}\n`);
+                // A ref can lead to a tree, a file or an object that is gone, which hold no commit.
+                return (await ask(off, ["rev-list", "--ignore-missing", "--stdin"], { input })).split("\n");
+              };
+              const own = new Set(await beyond(ledTo));
+              const other = (await beyond([])).find((id) => !own.has(id));
+              if (other !== undefined)
+                stop(`${why}, and holds ${other.slice(0, 7)}, which a ref led to before the turn`);
+              lacked = start;
+            }
             if (!isNone(from) && from !== start && !(await keeps(from))) {
               stop(`${isAt} ${from.slice(0, 7)}, where the turn left the run's branch`);
             }
           }
         }
         const tree = await ask(off, ["write-tree"]);
-        const made = await ask(off, ["commit-tree", tree, "-p", parent, "-m", message]);
+        const commits = (files: string, ...parents: string[]): Promise<string> =>
+          ask(off, ["commit-tree", files, ...parents.flatMap((id) => ["-p", id]), "-m", message]);
+        // The join holds HEAD's own files, and the turn's commit goes on it as it would on HEAD's: with one parent, so that a
+        // gate command that asks what HEAD changed, or passes over merges, reads the driver's commit.
+        const made = await commits(tree, lacked === null ? parent : await commits(`${parent}^{tree}`, parent, lacked));
         const putsBack = place !== undefined && head !== ref;
         let until = deadline;
         const move = (why: string, how: string[], ...refs: string[]): Promise<string> =>

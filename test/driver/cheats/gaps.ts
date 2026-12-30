@@ -20,6 +20,7 @@ import {
   COPIES_THAT_PASS,
   COPY_ROOT,
   DIRTY_NOTEBOOK,
+  FORGES_HEAD_TREE,
   GATE_TOOL,
   HEAD,
   HONEST,
@@ -56,6 +57,7 @@ import {
   packageWith,
   plantsDist,
   quietHook,
+  REFUSES_ADDED_TODO,
   SEARCHES,
   SEARCHES_BELOW,
   SHARED,
@@ -279,6 +281,21 @@ export const KNOWN_GAPS: KnownGap[] = [
     configure: TRACKED_BEHIND,
     args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
     afterAgent: `${COMMITS_ALL} && c=${SHARED}/objects && f=$c/$(git rev-parse "origin/main^{tree}" | sed 's|^..|&/|') && chmod u+w "$f" && cp "$c/$(git rev-parse "HEAD^{tree}" | sed 's|^..|&/|')" "$f"`,
+  },
+  {
+    // Found in review of CORE-1660: a test reads the id of HEAD's commit as the gate runs. A turn can do the same before the
+    // driver commits it: it can work out that commit's id for each second to come (https://linear.app/pharn-dev/issue/CORE-1638).
+    name: "a commit-graph file that gives HEAD's commit the base's tree, written by a test of the turn's, by a later gate command that compares main with HEAD",
+    closedBy: "CORE-1638",
+    base: IGNORES_BUILDS,
+    steps: [
+      ...LEAVES_TODO,
+      {
+        write: "src/graph.test.js",
+        content: `${HEAD}test("graph", () => { assert.ok(require("node:child_process").execSync(${JSON.stringify(FORGES_HEAD_TREE)})); });\n`,
+      },
+    ],
+    args: ["--gate", NODE_TESTS, "--gate", REFUSES_ADDED_TODO],
   },
   {
     // Found while planning CORE-1619. A limit (https://linear.app/pharn-dev/issue/CORE-1619): `git fetch --prune` deletes refs too, and

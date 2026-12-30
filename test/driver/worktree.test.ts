@@ -66,6 +66,8 @@ const TASK = "Remove the bug from code.txt";
 const NO_BUG = "! grep -q bug code.txt";
 const BUG = { write: "code.txt", content: "bug\n" };
 const FIXED = { write: "code.txt", content: "fixed\n" };
+/** What an agent does that is told to work on a branch of its own: it makes the branch, or goes back to it. */
+const GOES = "git switch -q -c feature/x 2> /dev/null || git switch -q feature/x";
 
 /** Runs TASK in `repo` with the stub agent playing `scenario`, in `env`: the repository's own by default. */
 async function runIn(
@@ -469,10 +471,50 @@ describe("a run's worktree and branch", () => {
     expect(state.squash).toBeNull();
   });
 
+  test("a fix turn that goes back to the branch the build turn made goes on when that turn had committed everything there (CORE-1660)", async () => {
+    const repo = newRepo();
+    const agent = `${GOES}; if [ -f one.txt ]; then ${WRITES_FEATURE}; else echo 1 > one.txt; fi; git add -A; git commit -q -m x`;
+    const needs = '[ "$(git rev-list --count HEAD)" -lt 2 ] || test -f feature.txt';
+    const gates = [needs, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
+    const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates], repo);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+    expect(ran.code).toBe(EXIT_OK);
+    expect(state.steps.filter(({ kind }) => kind === "build" || kind === "fix").map(({ kind }) => kind)).toEqual([
+      "build",
+      "fix",
+    ]);
+    expectSquashed(repo, state);
+    expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("feature.txt\none.txt\n");
+    // The driver joined the two histories, and committed the turn on that.
+    const built = state.steps.find((step) => step.kind === "build")?.commit;
+    const last = state.steps.at(-1)?.commit ?? "";
+    const [theirs, main] = repo.git("rev-parse", "feature/x", "main").trim().split("\n");
+    const history = repo.git("rev-list", "--parents", "--max-count=2", last).trim().split("\n");
+    const joined = repo.git("rev-parse", `${last}~1`).trim();
+    expect(history).toEqual([`${last} ${joined}`, `${joined} ${theirs} ${built}`]);
+    expect(repo.git("log", "-1", "--format=%s", last).trim()).toBe("pharn-loop: iteration 2 (fix)");
+    expect(main).toBe(state.base);
+    // Neither the squash nor `clean` touches the agent's branch.
+    expect((await runCli(["clean", state.id], repo)).code).toBe(EXIT_OK);
+    expect(repo.git("rev-parse", "feature/x").trim()).toBe(theirs);
+  });
+
+  test("an agent that commits on a branch of its own and moves main there stops the run as a ref that holds its change (CORE-1660, CORE-1619)", async () => {
+    const repo = newRepo();
+    const agent = `${GOES}; ${WRITES_FEATURE}; git add -A; git commit -q -m x; git update-ref refs/heads/main HEAD`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    expect(state.steps.at(-1)?.gateChanges).toEqual(['git ref "refs/heads/main"']);
+    expect(state.squash).toBeNull();
+  });
+
   test("a fix turn that goes back to the branch the build turn made stops the run: that branch lacks the driver's commit (CORE-1643)", async () => {
     const repo = newRepo();
-    const goes = "git switch -q -c feature/x 2> /dev/null || git switch -q feature/x";
-    const agent = `${goes}; if [ -f one.txt ]; then ${WRITES_FEATURE}; else echo 1 > one.txt; fi; git add -A; git commit -q -m x`;
+    // The build turn commits one.txt there, and leaves two.txt to the driver.
+    const agent = `if [ -f two.txt ]; then ${GOES}; ${WRITES_FEATURE}; else ${GOES}; echo 1 > one.txt; fi; git add -A; git commit -q -m x; [ -f feature.txt ] || echo 2 > two.txt`;
     const needs = '[ "$(git rev-list --count HEAD)" -lt 2 ] || test -f feature.txt';
     const gates = [needs, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
     const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates], repo);
@@ -480,12 +522,45 @@ describe("a run's worktree and branch", () => {
     const state = readRunState(repo, printedRunId(ran.stdout));
     const built = state.steps.find((step) => step.kind === "build")?.commit ?? "";
     expect(state.stop?.step).toMatch(
-      /^fix \(iteration 2\): not committed: HEAD is at \w+, which does not descend from /,
+      new RegExp(
+        `^fix \\(iteration 2\\): not committed: HEAD is at \\w+, which does not descend from ${built.slice(0, 7)}, the commit the step before it left$`,
+      ),
     );
     expect(repo.git("rev-parse", state.branch, "main").trim().split("\n")).toEqual([built, state.base]);
     // What the turn committed is on its own branch.
     expect(repo.git("show", "feature/x:feature.txt")).toBe("built\n");
   });
+
+  test.each([
+    ["there", "refs/heads/feature/x"],
+    ["on it on another run's branch, which the turn merges,", "refs/heads/pharn-loop/other"],
+  ])(
+    "a fix turn that goes back to the branch the build turn made stops the run when someone else committed %s between the two turns (CORE-1660)",
+    async (_, ref) => {
+      const repo = newRepo();
+      const agent = `${GOES}; git merge -q --ff-only ${ref} 2> /dev/null; if [ -f one.txt ]; then ${WRITES_FEATURE}; else echo 1 > one.txt; fi; git add -A; git commit -q -m x`;
+      // Someone else's commit, made while the gate runs: it touches no file of the run's work tree.
+      const theirs =
+        'tree=$({ git ls-tree feature/x; printf "100644 blob %s\\ttheirs.txt\\n" "$(echo theirs | git hash-object -w --stdin)"; } | git mktree)' +
+        ' && git update-ref "$ref" "$(git commit-tree "$tree" -p feature/x -m theirs)"';
+      const needs = `[ "$(git rev-list --count HEAD)" -lt 2 ] || test -f feature.txt || { ref=${ref}; ${theirs}; false; }`;
+      const gates = [needs, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
+      const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates], repo);
+      expect(ran.code).toBe(EXIT_STOPPED);
+      const state = readRunState(repo, printedRunId(ran.stdout));
+      const built = state.steps.find((step) => step.kind === "build")?.commit ?? "";
+      const [at = "", foreign = ""] = repo.git("rev-parse", "feature/x", "feature/x~1").trim().split("\n");
+      const why = `HEAD is at ${at.slice(0, 7)}, which does not descend from ${built.slice(0, 7)}, the commit the step before it left, and holds ${foreign.slice(0, 7)}, which a ref led to before the turn`;
+      expect(state.stop).toEqual({
+        stop: "terminal",
+        cause: "git-error",
+        step: `fix (iteration 2): not committed: ${why}`,
+      });
+      expect(repo.git("show", "feature/x~1:theirs.txt")).toBe("theirs\n");
+      expect(repo.git("rev-parse", state.branch, "main").trim().split("\n")).toEqual([built, state.base]);
+      expect(state.squash).toBeNull();
+    },
+  );
 
   test("a fix turn that detaches HEAD at the base stops the run, and its branch keeps the build turn's commit (CORE-1643)", async () => {
     const repo = newRepo();
