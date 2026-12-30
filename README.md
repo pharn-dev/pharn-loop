@@ -46,7 +46,8 @@ npx pharn-loop run "Add a rate limit to the login route"
 - The gate's settings come from the commit the run started from, so the agent cannot change them for
   its own run.
 - The agent writes a failing test first when your tests write a JUnit report and
-  [`junit` names it](./docs/quick-start.md#1-set-it-up).
+  [`junit` names it](./docs/quick-start.md#1-set-it-up). With vitest, jest or pytest, a run whose new
+  tests also pass on the old code stops for you.
 - On your own machine the agent can read your files.
   [Read what each agent can reach](./docs/agents.md#what-each-agent-can-reach) first.
 

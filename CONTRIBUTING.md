@@ -254,7 +254,7 @@ with a measurement. A gap whose fix is only not planned keeps its issue in `clos
 ### Reports
 
 `pnpm test:coverage` writes `coverage/lcov.info`, the coverage pharn-guard reads. Every test run writes
-`reports/junit.xml`, which pharn-guard reads for flaky tests and the loop's swap check will read.
+`reports/junit.xml`, which pharn-guard reads for flaky tests and the loop's swap check reads.
 
 ## Commits and pull requests
 

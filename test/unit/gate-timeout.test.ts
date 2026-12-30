@@ -5,6 +5,7 @@ import {
   GATE_TIMEOUT_FACTOR,
   GATE_TIMEOUT_FLOOR_MS,
   gateTimeoutMs,
+  swapTimeoutsMs,
 } from "../../src/driver/gate-timeout.js";
 import { MAX_AGENT_TIMEOUT_MS } from "../../src/driver/state.js";
 
@@ -51,5 +52,15 @@ describe("gateTimeoutMs", () => {
 
   test("the check has a fixed limit of ten minutes", () => {
     expect(CHECK_TIMEOUT_MS).toBe(600_000);
+  });
+});
+
+describe("swapTimeoutsMs", () => {
+  test("gives the base run the test command's limit, and the step that and the check's own limit", () => {
+    expect(swapTimeoutsMs(240_000)).toEqual({ base: 240_000, step: 240_000 + CHECK_TIMEOUT_MS });
+  });
+
+  test("keeps the step within the longest limit a timer takes", () => {
+    expect(swapTimeoutsMs(MAX_AGENT_TIMEOUT_MS)).toEqual({ base: MAX_AGENT_TIMEOUT_MS, step: MAX_AGENT_TIMEOUT_MS });
   });
 });

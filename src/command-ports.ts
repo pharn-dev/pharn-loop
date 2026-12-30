@@ -51,7 +51,7 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
             say: request.output,
             argv: wrapped.argv,
             cwd: request.cwd,
-            env: withPath(stepEnv(withoutCommandUrls(own), request.cwd), request.cwd, request.path),
+            env: gateCommandEnv(own, request.cwd, request.path),
             stdin: "ignore",
             output: (chunk) => {
               tail.push(chunk);
@@ -108,6 +108,14 @@ export function endGroup(pid: number, start: string | null = null): void {
   } catch {
     // The group ended meanwhile.
   }
+}
+
+/**
+ * The environment of a gate command in the worktree `cwd`, from the run's own, `env`, with the directories `path` first on
+ * its PATH. The swap check gives the test command the same on the base code (src/gate/swap.ts).
+ */
+export function gateCommandEnv(env: NodeJS.ProcessEnv, cwd: string, path: readonly string[]): NodeJS.ProcessEnv {
+  return withPath(stepEnv(withoutCommandUrls(env), cwd), cwd, path);
 }
 
 /** `env` with the directories `dirs`, relative to `cwd`, first on its PATH. */

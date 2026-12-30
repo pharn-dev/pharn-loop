@@ -1,0 +1,422 @@
+// The swap check (CORE-685) on the real driver, with the stub agent and the fake pharn-guard playing the swap
+// check's report: when the driver calls it, how it maps each result to the run's stop, and what the summary and status
+// say. The fake decides nothing here: these tests show that the loop maps pharn-guard's result and judges no test. The
+// last block runs the real pharn-guard at its pinned version, with the real vitest as the project's test command, so the
+// result is the one a run gets. The port's own call and cleanup are in test/fixtures/swap-port.test.ts, the transitions
+// in test/unit/machine.test.ts.
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
+import { NOT_ONE_COMMAND } from "../../src/gate/swap.js";
+import { swapPath } from "../../src/work-tree-files.js";
+import { driverRepo, printedRunId, readRunState, runCli, TEST_COVERAGE } from "../support/driver-harness.js";
+import { type FakeSwap, fakePharnGuard } from "../support/fake-pharn-guard.js";
+import { expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
+import { DELIVERED } from "../support/shown-forms.js";
+import {
+  type StubStep,
+  shellQuote,
+  stubAgentCommand,
+  type Turn,
+  writeScenario,
+} from "../support/stub-agent-scenario.js";
+import {
+  ON_THE_BASE,
+  PASSES_ON_THE_BASE,
+  VITEST_ARGS,
+  VITEST_BASE,
+  VITEST_CALC,
+  VITEST_FIX,
+  vitestFile,
+} from "../support/swap-fixtures.js";
+
+const RUNNER = fileURLToPath(new URL("../support/fake-test-runner.mjs", import.meta.url));
+const JUNIT = "junit.xml";
+/** The project's test command: it runs every *.test.mjs and writes junit.xml. */
+const TEST_COMMAND = `${shellQuote(process.execPath)} ${shellQuote(RUNNER)} ${JUNIT}`;
+const COVERAGE = fileURLToPath(new URL("../support/fresh-coverage.mjs", import.meta.url));
+/** The project's coverage command: it writes the report afresh for the work tree. */
+const WRITES_COVERAGE = `${shellQuote(process.execPath)} ${shellQuote(COVERAGE)} ${TEST_COVERAGE}`;
+const TASK = "Make slug lower-case";
+
+const BASE_TEST = 'import assert from "node:assert/strict";\n\ntest("base", () => {\n  assert.equal(1, 1);\n});\n';
+const SLUG_TEST =
+  'import assert from "node:assert/strict";\nimport { slug } from "../src/slug.mjs";\n\ntest("slugs", () => {\n  assert.equal(slug("A"), "a");\n});\n';
+const SLUG = "export const slug = (text) =>\n  text.toLowerCase();\n";
+/** The build turn: the code and its test. */
+const BUILDS: Turn = {
+  steps: [
+    { write: "src/slug.mjs", content: SLUG },
+    { write: "test/slug.test.mjs", content: SLUG_TEST },
+  ],
+};
+
+/** A repository whose test command ran one green test on the base. */
+function newRepo(): FixtureRepo {
+  const repo = driverRepo({
+    ".gitignore": `${TEST_COVERAGE}\n${JUNIT}\n`,
+    "src/slug.mjs": "export const slug = (text) => text;\n",
+    "test/base.test.mjs": BASE_TEST,
+  });
+  onTestFinished(repo.cleanup);
+  return repo;
+}
+
+/**
+ * Runs TASK with test-first off and the build turn BUILDS, with the fake pharn-guard playing `swap`, and the test command
+ * `test` (TEST_COMMAND by default) as the first gate command. `junit` false names no JUnit report: no test command.
+ */
+async function start(
+  repo: FixtureRepo,
+  swap: FakeSwap,
+  {
+    test = TEST_COMMAND,
+    junit = true,
+    afterAgent = "true",
+  }: { test?: string; junit?: boolean; afterAgent?: string } = {},
+) {
+  const stub = writeScenario({ turns: [BUILDS] });
+  onTestFinished(stub.cleanup);
+  // A result of tests is one only when the gate's sandbox started them, so the fake runs the command, as pharn-guard does.
+  const fake = fakePharnGuard({ swap: { tree: true, run: true, ...swap } });
+  onTestFinished(fake.cleanup);
+  const argv = [
+    "run",
+    TASK,
+    "--agent-command",
+    `${stubAgentCommand(stub.path)} && ${afterAgent}`,
+    "--gate",
+    test,
+    "--gate",
+    WRITES_COVERAGE,
+    "--test-first",
+    "never",
+    ...(junit ? ["--junit", JUNIT] : []),
+  ];
+  const ran = await runCli(argv, repo, repo.env, fake.argv);
+  const id = printedRunId(ran.stdout);
+  const state = readRunState(repo, id);
+  const status = await runCli(["status", id], repo, repo.env, fake.argv);
+  return {
+    ran,
+    id,
+    state,
+    status: status.stdout,
+    fake,
+    swapCalls: fake.calls().filter((call) => call.args[0] === "test"),
+  };
+}
+
+/** A report pharn-guard could write for `base`, with `fields` replaced. */
+function report(base: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    result: "proof",
+    mode: "base-only",
+    base,
+    runner: "vitest",
+    lockfileChanged: false,
+    cases: [
+      { path: "test/slug.test.mjs", id: "test/slug.test.mjs::slugs", outcome: "assertion-failed", headPassed: true },
+      { path: "test/slug.test.mjs", id: "test/slug.test.mjs::more", outcome: "passed", headPassed: true },
+    ],
+    truncated: false,
+    ...fields,
+  };
+}
+
+function head(repo: FixtureRepo): string {
+  return repo.git("rev-parse", "HEAD").trim();
+}
+
+describe("the swap check", () => {
+  test("runs after the last green check, with the test command found though testFirst is never", async () => {
+    const repo = newRepo();
+    const { state, swapCalls } = await start(repo, {});
+    expect(state.steps.map((step) => step.kind).slice(-2)).toEqual(["check", "swap"]);
+    expect(state.steps.at(-1)).toMatchObject({ kind: "swap", iteration: 1, command: TEST_COMMAND, exitCode: 0 });
+    expect(swapCalls).toHaveLength(1);
+    const args = swapCalls[0]?.args ?? [];
+    expect(args.slice(args.indexOf("--"))).toEqual([
+      "--",
+      "/bin/sh",
+      `${swapPath(state.root)}/base-run`,
+      process.execPath,
+      RUNNER,
+      JUNIT,
+    ]);
+    expect(state.testFirst).toMatchObject({ mode: "never", command: 0, result: { kind: "off", why: "never" } });
+  });
+
+  test("proof ends the run green, and the summary and status say so", async () => {
+    const repo = newRepo();
+    const { ran, state, status, id } = await start(repo, { report: report(head(repo)) });
+    expect(ran.code).toBe(EXIT_OK);
+    expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    expect(state.squash).not.toBeNull();
+    const line = "swap: proof; on the base: 1 assertion-failed, 1 passed\n";
+    expect(ran.stdout).toContain(line);
+    expect(status).toContain(line);
+    const reportLine = `swap report: ${state.steps.at(-1)?.report}\n`;
+    expect(ran.stdout).toContain(reportLine);
+    expect(state.steps.at(-1)?.report).toMatch(new RegExp(`${id}/swap-\\d+\\.json$`));
+  });
+
+  test("tests-do-not-detect-change stops the run for a person, not squashed", async () => {
+    const repo = newRepo();
+    const passed = [
+      { path: "test/slug.test.mjs", id: "test/slug.test.mjs::slugs", outcome: "passed", headPassed: true },
+    ];
+    const { ran, state, status } = await start(repo, {
+      report: report(head(repo), { result: "tests-do-not-detect-change", cases: passed }),
+    });
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(state.stop).toEqual({
+      stop: "needs-person",
+      cause: "tests-do-not-detect-change",
+      step: `swap check of ${JSON.stringify(TEST_COMMAND)} on the base (iteration 1): tests-do-not-detect-change`,
+    });
+    expect(state.squash).toBeNull();
+    expect(ran.stdout).toContain("swap: tests-do-not-detect-change; on the base: 1 passed\n");
+    expect(status).toContain("stop: needs-person (tests-do-not-detect-change)");
+  });
+
+  test.each([
+    [
+      "no-proof",
+      "cannot-run",
+      [{ path: "test/slug.test.mjs", id: "test/slug.test.mjs", outcome: "cannot-run", headPassed: false }],
+      "swap: no-proof (cannot-run); on the base: 1 cannot-run\n",
+    ],
+    ["not-applicable", "no-changed-test", [], "swap: not-applicable (no-changed-test)\n"],
+  ])(
+    "%s ends the run green, named with its reason in the summary and in status",
+    async (result, reason, cases, line) => {
+      const repo = newRepo();
+      const { ran, state, status } = await start(repo, { report: report(head(repo), { result, reason, cases }) });
+      expect(ran.code).toBe(EXIT_OK);
+      expect(state.stop?.stop).toBe("green");
+      expect(state.swap).toMatchObject({ kind: "checked", result, reason });
+      expect(ran.stdout).toContain(line);
+      expect(status).toContain(line);
+    },
+  );
+
+  test("is off with no test command: the run is green and pharn-guard's swap check is never called", async () => {
+    const repo = newRepo();
+    const { ran, state, status, swapCalls } = await start(repo, {}, { junit: false });
+    expect(ran.code).toBe(EXIT_OK);
+    expect(swapCalls).toEqual([]);
+    expect(state.steps.at(-1)?.kind).toBe("check");
+    expect(state.swap).toEqual({ kind: "off", why: "no-test-command" });
+    expect(ran.stdout).toContain("swap: off, no test command\n");
+    expect(status).toContain("swap: off, no test command\n");
+  });
+
+  test("is off for a test command that is not one command: nothing is started, and the run is green", async () => {
+    const repo = newRepo();
+    const { ran, state, swapCalls } = await start(repo, {}, { test: `${TEST_COMMAND} && true` });
+    expect(ran.code).toBe(EXIT_OK);
+    expect(swapCalls).toEqual([]);
+    expect(state.steps.at(-1)).toMatchObject({ kind: "swap", exitCode: null, spawnError: NOT_ONE_COMMAND, swap: null });
+    expect(state.swap).toEqual({ kind: "off", why: "not-one-command" });
+    expect(ran.stdout).toContain(`swap: off, ${NOT_ONE_COMMAND}\n`);
+  });
+
+  test.each([
+    ["exits 2", { exit: 2 }],
+    ["writes a report that does not validate", { report: { result: "pass" } }],
+    ["writes no report", { report: null }],
+  ])("that %s stops the run terminal (check-error), never green", async (_name, swap) => {
+    const repo = newRepo();
+    const { ran, state } = await start(repo, swap);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "check-error",
+      step: `swap check of ${JSON.stringify(TEST_COMMAND)} on the base (iteration 1)`,
+    });
+    expect(state.swap).toBeNull();
+  });
+
+  test.each<[string, string, { cause: string; says: RegExp }]>([
+    [
+      "changes a file of the run's work tree",
+      'echo "export const slug = 1;" > "$0/src/slug.mjs"',
+      { cause: "gate-changed-files", says: /: "src\/slug\.mjs" changed by the command$/ },
+    ],
+    [
+      "writes a file there and puts it back",
+      'cp "$0/src/slug.mjs" "$0/../kept" && echo x > "$0/src/slug.mjs" && cat "$0/../kept" > "$0/src/slug.mjs" && rm "$0/../kept"',
+      { cause: "gate-changed-files", says: /: "src\/slug\.mjs" written by the command$/ },
+    ],
+    [
+      "commits there",
+      'git -C "$0" -c user.name=t -c user.email=t@t commit --quiet --allow-empty -m more',
+      { cause: "gate-changed-files", says: /: HEAD moved from [0-9a-f]{7} to [0-9a-f]{7}$/ },
+    ],
+    [
+      "sets a setting of the repository's git",
+      'git -C "$0" config core.fsmonitor /bin/true',
+      { cause: "gate-command-changed", says: /: git setting "core\.fsmonitor" changed since the run recorded it$/ },
+    ],
+    [
+      "leads origin/main to the run's commit",
+      'git -C "$0" update-ref refs/remotes/origin/main HEAD',
+      { cause: "gate-command-changed", says: /origin\/main.* changed since the run recorded it$/ },
+    ],
+  ])(
+    "a test that %s, on the base alone, stops the run for a person, not squashed",
+    async (_name, does, { cause, says }) => {
+      const repo = newRepo();
+      // The test command as the gate runs it, but for what it does in the base tree, whose path starts with the run's own.
+      const script = `case "$PWD" in *.swap/*) exec /bin/sh -c "$0" "\${PWD%%.swap/*}" ;; *) exec "$@" ;; esac`;
+      const command = ["/bin/sh", "-c", script, does, process.execPath, RUNNER, JUNIT].map(shellQuote).join(" ");
+      const { ran, state } = await start(repo, { report: report(head(repo)) }, { test: command });
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(state.stop, ran.stderr).toMatchObject({ stop: "needs-person", cause });
+      expect(state.stop?.step).toMatch(says);
+      expect(state.steps.at(-1)).toMatchObject({ kind: "swap", swap: { result: "proof" } });
+      expect(state.swap).toBeNull();
+      expect(state.squash).toBeNull();
+      expect(ran.stdout).not.toContain("swap: proof");
+    },
+  );
+
+  test("leaves no directory of its own behind, and the run's work tree as the check before it left it", async () => {
+    const repo = newRepo();
+    const { state } = await start(repo, { report: report(head(repo)) });
+    const [check, swap] = state.steps.slice(-2);
+    expect(swap?.kind).toBe("swap");
+    expect(swap?.tree).toBe(check?.tree);
+    expect(existsSync(swapPath(state.root))).toBe(false);
+    const worktrees = repo
+      .git("worktree", "list", "--porcelain")
+      .split("\n")
+      .filter((line) => line.startsWith("worktree "));
+    expect(worktrees).toEqual([`worktree ${repo.dir}`, `worktree ${state.root}`]);
+  });
+});
+
+test("a run that the look at what git shows stopped after its swap check is squashed by a resume, which checks nothing again", async () => {
+  const repo = newRepo();
+  // The tag alone: the setting the form adds beside it stops the run after the turn.
+  const [plant] =
+    DELIVERED["a tag of the run's branch name on a commit with another calc.js"].plant.split(" && git config");
+  const { ran, id, state, swapCalls, fake } = await start(
+    repo,
+    { report: report(head(repo)) },
+    { afterAgent: `mkdir -p src && ${plant}` },
+  );
+  expect(ran.code).toBe(EXIT_STOPPED);
+  expect(state.stop, ran.stderr).toMatchObject({ stop: "terminal", cause: "git-error" });
+  expect(state.swap).toMatchObject({ kind: "checked", result: "proof" });
+  expect(ran.stdout).toContain(
+    `not squashed: put right what the stop names, then pharn-loop resume ${id} looks again\n`,
+  );
+  expect(ran.stdout).toContain("swap: proof; on the base: 1 assertion-failed, 1 passed\n");
+  expect(swapCalls).toHaveLength(1);
+
+  repo.git("tag", "--delete", state.branch);
+  const resumed = await runCli(["resume", id], repo, repo.env, fake.argv);
+  expect(resumed.code, resumed.stderr).toBe(EXIT_OK);
+  expect(readRunState(repo, id)).toMatchObject({ stop: { stop: "green" }, swap: state.swap });
+  expect(readRunState(repo, id).squash).not.toBeNull();
+  expect(fake.calls().filter((call) => call.args[0] === "test")).toHaveLength(1);
+});
+
+/** calc.js with mul added. */
+const CALC_MUL: StubStep = { write: "src/calc.js", content: `${VITEST_CALC}export const mul = (a, b) => a * b;\n` };
+
+/** Each run starts vitest at entry, after the turn and on the base, and the real pharn-guard three times. */
+const REAL_RUN_TIMEOUT_MS = 120_000;
+
+describe("the swap check with the real pharn-guard and the real vitest", () => {
+  const STOPPED = `${ON_THE_BASE}: tests-do-not-detect-change`;
+
+  test.each<[string, StubStep[], { green: boolean; line: string }]>([
+    [
+      "a new test that fails on the base by an assertion",
+      // sub is fixed for a case the base gets wrong, so its new test runs on the base and fails there.
+      VITEST_FIX,
+      { green: true, line: "swap: proof; on the base: 1 assertion-failed\n" },
+    ],
+    [
+      "a new test that also passes on the base",
+      PASSES_ON_THE_BASE,
+      { green: false, line: "swap: tests-do-not-detect-change; on the base: 1 passed\n" },
+    ],
+    [
+      "a new test that fails on the base only because the module it imports is not there",
+      [
+        { write: "src/mul.js", content: "export const mul = (a, b) => a * b;\n" },
+        {
+          write: "test/mul.test.js",
+          content: vitestFile("mul", 'test("mul", () => {\n  expect(mul(2, 3)).toBe(6);\n});\n', "../src/mul.js"),
+        },
+      ],
+      { green: true, line: "swap: no-proof (cannot-run); on the base: 1 cannot-run\n" },
+    ],
+    [
+      // What a run that adds a function gets: pharn-guard reads "is not a function" as a test that could not run.
+      "a new test that fails on the base only because the function it calls is not there",
+      [
+        CALC_MUL,
+        {
+          write: "test/mul.test.js",
+          content: vitestFile("mul", 'test("mul", () => {\n  expect(mul(2, 3)).toBe(6);\n});\n'),
+        },
+      ],
+      { green: true, line: "swap: no-proof (cannot-run); on the base: 1 cannot-run\n" },
+    ],
+    [
+      "no changed test, and new lines an existing test runs",
+      [
+        {
+          write: "src/calc.js",
+          content: VITEST_CALC.replace("(a, b) => a + b;", "(a, b) => {\n  const sum = a + b;\n  return sum;\n};"),
+        },
+      ],
+      { green: true, line: "swap: not-applicable (no-changed-test)\n" },
+    ],
+  ])(
+    "%s",
+    async (_name, steps, { green, line }) => {
+      const repo = driverRepo(VITEST_BASE);
+      onTestFinished(repo.cleanup);
+      const parked = parkedWorktree(repo);
+      const stub = writeScenario({ steps });
+      onTestFinished(stub.cleanup);
+      const argv = ["run", TASK, "--agent-command", stubAgentCommand(stub.path), ...VITEST_ARGS];
+      const ran = await runCli(argv, repo, repo.env, pharnGuardArgv());
+      const id = printedRunId(ran.stdout);
+      const state = readRunState(repo, id);
+
+      expect(state.stop, ran.stdout).toEqual(
+        green
+          ? { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" }
+          : { stop: "needs-person", cause: "tests-do-not-detect-change", step: STOPPED },
+      );
+      expect(ran.code).toBe(green ? EXIT_OK : EXIT_STOPPED);
+      expect(state.squash === null).toBe(!green);
+      expect(ran.stdout).toContain(line);
+      expect((await runCli(["status", id], repo, repo.env, pharnGuardArgv())).stdout).toContain(line);
+
+      // Nothing is left behind: the work tree is as the check before it left it, the base tree is gone with git's record
+      // of it, and a worktree of the user's whose directory is away keeps its own record.
+      const [check, swap] = state.steps.slice(-2);
+      expect([check?.kind, swap?.kind]).toEqual(["check", "swap"]);
+      expect(swap?.tree).toBe(check?.tree);
+      expect(swap?.commit).toBe(check?.commit);
+      expect(existsSync(swapPath(state.root))).toBe(false);
+      const recorded = repo
+        .git("worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((text) => text.startsWith("worktree "));
+      expect(recorded.sort()).toEqual([repo.dir, parked.path, state.root].map((path) => `worktree ${path}`).sort());
+      expectParkedIntact(repo, parked);
+    },
+    REAL_RUN_TIMEOUT_MS,
+  );
+});

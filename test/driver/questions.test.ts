@@ -22,6 +22,7 @@ import {
   readRunLog,
   readRunState,
   runCli,
+  swapLines,
   testFirstLines,
   testIntegrityLines,
   WRITES_COVERAGE,
@@ -152,7 +153,8 @@ describe("AC2: answer adds a person's answers to the run's state and runs the bu
           testIntegrityLines(state) +
           gateSandboxLine(state) +
           configLines(state) +
-          testFirstLines(state),
+          testFirstLines(state) +
+          swapLines(state),
       );
 
       const calls = fake.calls();

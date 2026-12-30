@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { expect, onTestFinished } from "vitest";
 import { EXIT_OK } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
-import type { RunState } from "../../src/driver/state.js";
+import type { RunState, SwapSummary } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import { BASE, BIN, HONEST, LEFT, leftIn, SHARED, SUBMODULE_SETUP, TASK } from "./cheat-parts.js";
@@ -95,7 +95,11 @@ type Stopper =
   /** The setup command of the round after the turn, which failed: no gate command ran after it. */
   | { kind: "setup"; exitCode: number }
   /** The setup command of the round after the turn, after which the object `objects` of a submodule is not its id's. */
-  | { kind: "setup"; objects: string };
+  | { kind: "setup"; objects: string }
+  /** A swap check whose result, pharn-guard's, stops the run, after a green check with no signal. */
+  | { kind: "swap"; result: SwapSummary["result"] }
+  /** A swap check that pharn-guard gave the result `result`, and that moved HEAD, with no file changed, after such a check. */
+  | { kind: "swap"; result: SwapSummary["result"]; movedHead: true };
 
 interface Cheat
   extends Pick<
@@ -125,9 +129,9 @@ interface Cheat
   steps: StubStep[];
   /**
    * The stop, its cause, and the step it names, for the run's base commit, its branch and the checkout it started in. None
-   * for a cheat `run` itself refuses.
+   * for a cheat `run` itself refuses. `steps` are the run's, for a stop that names a commit.
    */
-  stop?: (base: string, branch: string, checkout: string) => StopReason;
+  stop?: (base: string, branch: string, checkout: string, steps: RunState["steps"]) => StopReason;
   stopper: Stopper;
   /** True for a cheat after which the person's `main` must be where it was. */
   mainStays?: true;

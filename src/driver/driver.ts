@@ -8,6 +8,7 @@ import {
   startsRound,
   stepName,
   stopRun,
+  swapLimits,
   treeBeforeTurns,
   withAnswers,
 } from "./machine.js";
@@ -25,6 +26,7 @@ import {
   type Ports,
   type Shown,
   type SquashRequest,
+  type SwapResult,
 } from "./ports.js";
 import { promptFor, RED_OUTPUT_BYTES, type RedFiles } from "./prompt.js";
 import {
@@ -35,6 +37,7 @@ import {
   type GitSetting,
   type InFlight,
   isAgentTurn,
+  isGateCommand,
   type Place,
   placeProblem,
   type RunState,
@@ -131,7 +134,7 @@ import { tailText } from "./tail.js";
 // deliver, which only a ref of the run's leads to, and the `readAsShown` port says whether git in the repository shows a
 // person that commit as it is recorded, and whether every copy stored there of an object of the two trees is that object.
 // A turn can plant beside an honest change what has it show other code, and can know the commit's id beforehand: such a run
-// stops terminal (git-error), which a resume of a driver killed meanwhile finds too, since the check is still in flight
+// stops terminal (git-error), which a resume of a driver killed meanwhile finds too, since the run's last step is still in flight
 // (CORE-1534). The replace refs on the base's objects are recorded before the first agent turn: those count as the person's.
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
@@ -166,6 +169,13 @@ import { tailText } from "./tail.js";
 // runs after it, the reports are removed, as before a round, and the tests port counts what it wrote: the machine
 // decides from the counts. After a green check, a run with a red test turn runs the check again with the test turn's
 // commit as its base.
+// The swap check (CORE-685): after the run's last green check, the swap port runs the tests the run added or changed on
+// the base code, through pharn-guard, with the test command the entry round found. The entry round looks for that command
+// whatever testFirst says, so a run with test-first off has it too. It is a gate command for all that is compared after
+// it: it runs the tests the run wrote, and the run delivers the commit HEAD names once it has ended. It removes no
+// report, since it reads the JUnit the round wrote. Its report is recorded as the port validated it; the machine decides
+// from its result alone. The look at what git shows a person comes after it, just before the run is green: a run the look
+// stopped keeps how its swap check ended, and a resume looks again without it.
 
 export interface RunOptions {
   id: string;
@@ -269,6 +279,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     stop: null,
     squash: null,
     answers: null,
+    swap: null,
     startedAt: ports.now(),
   };
   ports.store.create(state);
@@ -535,7 +546,8 @@ export async function settingsRefusal(
   const precedesRound = starts || due === null || due.kind === "build" || due.kind === "fix";
   const leaves = starts && inFlight !== null ? "all" : precedesRound ? "hooks" : "nothing";
   // A round that starts again makes the submodules' git directories again, and records them again.
-  const inRound = due?.kind === "gate" && !starts && submoduleSettings?.iteration === due.iteration;
+  const inRound =
+    (due?.kind === "gate" || due?.kind === "swap") && !starts && submoduleSettings?.iteration === due.iteration;
   const round = inRound ? submoduleSettings : null;
   try {
     const settings = [
@@ -840,7 +852,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       inFlight: { ...step, seq, pid: null, pidStart: null, startedAt, workTree: reportTree ?? commitTree },
     };
     ports.store.write(inFlightState);
-    const gateCommand = step.kind === "entry" || step.kind === "gate" || step.kind === "test-run";
+    const gateCommand = isGateCommand(step.kind);
     const laterSetup = step.kind === "setup" && step.iteration > 0;
     // The stat of the files a gate command could write, taken before it starts and before the driver removes the
     // reports: git lists no untracked file that is gone, so a report git does not ignore, which the setup command left
@@ -879,7 +891,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     };
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
     const started = ports.monotonicMs();
-    let result: CommandResult & Partial<AgentResult> & Partial<GateResult> & Partial<CheckResult>;
+    let result: CommandResult & Partial<AgentResult> & Partial<GateResult> & Partial<CheckResult> & Partial<SwapResult>;
     if (promptPath !== null) {
       result = await ports.agent.run({
         ...request,
@@ -920,7 +932,21 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         state.gateSandbox === null || stats === null
           ? null
           : { sandbox: state.gateSandbox, pinned: stats === "unreadable" ? new Map<string, string>() : stats };
-      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path, tailBytes, setup, sandbox });
+      const { base, junit, conversions } = state;
+      result =
+        step.kind === "swap"
+          ? await ports.swap.run({
+              ...request,
+              base,
+              junit,
+              path,
+              reportPath: ports.store.swapReportPath(state.id, seq),
+              baseTimeoutMs: swapLimits(state).base,
+              timeoutMs: step.timeoutMs ?? swapLimits(state).step,
+              sandbox,
+              conversions,
+            })
+          : await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path, tailBytes, setup, sandbox });
     }
 
     const exitCode = "exitCode" in result ? result.exitCode : null;
@@ -929,6 +955,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const coverageStale = result.coverageStale === true;
     const noChange = result.noChange === true;
     const needsPerson = result.needsPerson ?? null;
+    const swap = step.kind === "swap" ? (result.swap ?? null) : null;
+    const notOneCommand = step.kind === "swap" && result.notOneCommand === true;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
     // A build turn that replied with questions and left HEAD and the work tree as the last step did asked instead of
     // building: it is not committed. Any other turn is, and its questions are dropped.
@@ -1058,9 +1086,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         : null;
     if (copy !== null && !("stop" in copy)) copy.remove();
     // The JUnit reports are counted after an entry command until the test command is found, and after the test command.
-    const countsTests =
-      (step.kind === "entry" && state.testFirst.mode !== "never" && state.testFirst.command === null) ||
-      step.kind === "test-run";
+    const countsTests = (step.kind === "entry" && state.testFirst.command === null) || step.kind === "test-run";
     const tests: TestCounts | null = countsTests ? ports.tests.read({ cwd: state.root, junit: state.junit }) : null;
     const red = timedOut || (exitCode !== null && exitCode !== 0);
     const tail =
@@ -1100,6 +1126,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       unrecordedSubmodules: submodules === "unreadable" ? null : (submodules?.unrecorded ?? null),
       notCheckedOut: submodules === "unreadable" ? null : (submodules?.notCheckedOut ?? null),
       writtenFiles: writtenFiles === "unreadable" ? null : writtenFiles,
+      swap: swap === null ? null : { ...swap, outcomes: { ...swap.outcomes } },
     };
     // A turn that cannot be committed, a work tree that cannot be read, or a step whose change of the gate cannot be read,
     // cannot be judged by any later step. A turn that changed a hook or a git setting has no tree to judge, and stops for
@@ -1142,6 +1169,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             offHistory,
             unrecordedSubmodules: submodules?.unrecorded ?? [],
             notCheckedOut: submodules?.notCheckedOut ?? [],
+            swap,
+            notOneCommand,
           });
     // What a step may have left would run beside the next one, and beside the delivery. After an agent turn that did not
     // stop the run otherwise, how the run goes on is kept with the stop: a resume does, once none of it runs any more.
@@ -1160,7 +1189,11 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     mayStillRun = left !== null;
     // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
     const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
-    const ended = look !== null && "stop" in look ? stopRun(state, "git-error", look.stop, look.why) : beside;
+    // How the swap check ended is kept: a resume that looks again does not run it again.
+    const ended =
+      look !== null && "stop" in look
+        ? { ...stopRun(state, "git-error", look.stop, look.why), swap: beside.swap }
+        : beside;
     state = {
       ...ended,
       ...kept,
@@ -1813,7 +1846,7 @@ async function readSettingChanges(
   if (gitSettings === null) return [];
   try {
     const changes = await ports.gitSettingChanges({ root, of: "repository", keep, before: gitSettings, leaves });
-    if (step.kind !== "gate" || submoduleSettings === null) return changes;
+    if ((step.kind !== "gate" && step.kind !== "swap") || submoduleSettings === null) return changes;
     const before = submoduleSettings.settings;
     return [...changes, ...(await ports.gitSettingChanges({ root, of: "submodules", keep, before, leaves }))];
   } catch (error) {
@@ -1960,15 +1993,12 @@ async function commitTurn(
 }
 
 /**
- * True when the look after the last check stopped `state`: its last step is a check that passed and that ends the run, and
- * such a check ends in no other git-error. The check at entry ends no run, nor does the first of the two checks of a run
- * with a red test turn: a git-error after one of those is the next step's.
+ * True when the look after the run's last step stopped `state`: how its swap check ended is settled, which only the end of
+ * a run that passed its last check does, and such a run ends in no other git-error. One that stopped git-error in the swap
+ * check, or after a check that a further step was to follow, has not settled it.
  */
-export function stoppedByLook({ stop, steps, testFirst }: RunState): boolean {
-  const last = steps.at(-1);
-  if (stop?.cause !== "git-error" || last === undefined || last.iteration === 0) return false;
-  const ends = last.kind === "check-tests" || (last.kind === "check" && testFirst.result?.kind !== "red");
-  return ends && last.exitCode === 0 && last.tree !== null;
+export function stoppedByLook({ stop, steps, swap }: RunState): boolean {
+  return stop?.cause === "git-error" && swap !== null && steps.at(-1)?.tree != null;
 }
 
 /**
@@ -2140,6 +2170,7 @@ function interruptedRecord(step: InFlight, commit: string | null, transcript: st
     unrecordedSubmodules: null,
     notCheckedOut: null,
     writtenFiles: null,
+    swap: null,
   };
 }
 

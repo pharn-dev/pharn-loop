@@ -29,6 +29,7 @@ import { candidateRef, iterationsRef, runRefs } from "../../src/driver/ports.js"
 import type { RunState } from "../../src/driver/state.js";
 import { lockPath } from "../../src/lock.js";
 import { sealsDir } from "../../src/run-seal.js";
+import { swapPath } from "../../src/work-tree-files.js";
 import { worktreesDir } from "../../src/worktree-path.js";
 import {
   CI_LINES,
@@ -41,6 +42,7 @@ import {
   readRunLog,
   readRunState,
   runCli,
+  swapLines,
   TEST_COVERAGE,
   testFirstLines,
   testIntegrityLines,
@@ -283,7 +285,7 @@ describe("a run's worktree and branch", () => {
     expect(
       ran.stdout.endsWith(
         `branch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}${testIntegrityLines(state)}${gateSandboxLine(state)}` +
-          `${configLines(state)}${testFirstLines(state)}`,
+          `${configLines(state)}${testFirstLines(state)}${swapLines(state)}`,
       ),
     ).toBe(true);
     expect(readFileSync(join(state.root, "code.txt"), "utf8")).toBe("bug\n");
@@ -1616,6 +1618,20 @@ describe("clean", () => {
     },
   );
 
+  test("removes the base tree a killed swap check left beside the run's worktree, and no other worktree's record", async () => {
+    const repo = newRepo();
+    const ran = await runIn(repo, { steps: [] }, ["true"]);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const shut = join(swapPath(state.root), "pharn-guard-swap-left", "base", "shut");
+    mkdirSync(join(shut, "in"), { recursive: true });
+    chmodSync(shut, 0o500);
+    const parked = parkedWorktree(repo);
+    expect((await runCli(["clean", state.id], repo)).code).toBe(EXIT_OK);
+    expect(existsSync(swapPath(state.root))).toBe(false);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(state.root);
+    expectParkedIntact(repo, parked);
+  });
+
   test("whose worktree was removed by hand still removes the rest", async () => {
     const repo = newRepo();
     const ran = await runIn(repo, { steps: [] }, ["true"]);
@@ -1638,7 +1654,7 @@ describe("clean", () => {
       sleeper.kill("SIGKILL");
     });
     const pid = sleeper.pid as number;
-    const running = { phase: "build", iteration: 1, stop: null, squash: null };
+    const running = { phase: "build", iteration: 1, stop: null, squash: null, swap: null };
 
     plant(repo, id, { ...running, driverPid: pid, driverStart: processStart(pid) });
     expect((await runCli(["clean", id], repo)).stderr).toBe(
@@ -1680,6 +1696,7 @@ describe("clean", () => {
       phase: "gate",
       stop: null,
       squash: null,
+      swap: null,
       inFlight: null,
       driverStart: "Thu Jan  1 00:00:00 2026",
     });
@@ -2074,6 +2091,7 @@ async function resumableRun(repo: FixtureRepo, env: NodeJS.ProcessEnv = repo.env
     iteration: 1,
     stop: null,
     squash: null,
+    swap: null,
     inFlight: null,
     driverStart: "Thu Jan  1 00:00:00 2026",
   });
@@ -2087,6 +2105,7 @@ async function unresumableRun(repo: FixtureRepo): Promise<RunState> {
     phase: "gate",
     stop: null,
     squash: null,
+    swap: null,
     inFlight: null,
     driverStart: "Thu Jan  1 00:00:00 2026",
   });

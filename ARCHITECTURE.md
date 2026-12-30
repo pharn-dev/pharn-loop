@@ -7,7 +7,8 @@
 > The **Gate** row is built in part: the project's commands, each with a time limit measured on the
 > base commit, then `pharn-guard check` with the base commit, test integrity in block mode and the
 > strict policy, which also runs on the base before any agent turn and needs the coverage report to
-> be there. The commands come from `--gate`, from the
+> be there, and after the last green check pharn-guard's swap check, which runs the run's changed
+> tests on the base code. The commands come from `--gate`, from the
 > configuration file, or from a Node project's `package.json` at the base, run as the base has them.
 > The configuration file is built: `.pharn/loop.json`, read from the base commit and checked against
 > its schema, with a command-line form for every key but `strictTestIntegrity`. The fix loop is built: a red gate sends the agent only what was red, up
@@ -24,7 +25,7 @@
 ## One run
 
 ```
-entry ──> [test ──> tests red] ──> build ──> gate ──> green
+entry ──> [test ──> tests red] ──> build ──> gate ──> [swap check] ──> green
                                               │  ▲
                                               ▼  │
                                              fix ─┘   other stops: cap, terminal, needs-person, blocked-at-entry
@@ -159,7 +160,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 5. **Stop.** The run ends in one stop from a closed list, with a cause from a second closed list.
    A stop on something the driver could not read or compare also says why, in `status` too: that text is
    shown, and nothing reads it.
-   On `green` the iterations are squashed into one commit, in three steps. Once the last check passed, the
+   On `green` the iterations are squashed into one commit, in three steps. Once the last check passed, and the swap check after it, the
    driver makes the squash commit, with a random trailer so that no turn can know its id, and keeps it under a ref of
    the run's own. Then it looks at what git in the
    person's repository shows of that commit: it hashes every copy stored there of an object of the two trees,
@@ -172,8 +173,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 ## Steps that run only when they are needed
 
 The shortest run goes entry, build, gate, green: one agent session. Four more steps exist for the
-cases that run does not cover. Test-first is on by default where the project can run tests. The
-other three do not run by default.
+cases that run does not cover. Test-first is on by default where the project can run tests, and so is
+the swap check of the gate (**The gate**, below), which starts no agent. The other three do not run by default.
 
 - **Test-first.** Before the build turn, a test turn writes the tests for the task and nothing
   else, from its own template, which asks for tests and lists no step. The driver runs the test
@@ -346,7 +347,7 @@ interface, and a test checks the import boundary.
   gives its steps a mark that no other driver gives, and says which on the command line of a process it keeps, so runs side
   by side tell theirs apart. A driver that cannot mark its steps, or cannot read the machine's
   processes, starts no run. What this does not see is in [LIMITS](./docs/LIMITS.md#the-driver-today).
-- Each entry and gate command, and the test command after the test turn, runs in the gate's sandbox
+- Each entry and gate command, the test command after the test turn, and the test command the swap check runs on the base code, runs in the gate's sandbox
   (`src/gate/sandbox.ts`): `sandbox-exec` on macOS, bubblewrap on Linux. It cannot rename, remove
   or mount anything over a directory that holds a file git does not ignore, the root of the worktree
   or a directory above it, so it cannot move one away and back with fixed code in its place, which a
@@ -356,13 +357,20 @@ interface, and a test checks the import boundary.
   anything and refuses a run where it cannot start; the run's state keeps its program, which `resume`
   and `answer` probe again. Only `"gateSandbox": false` in the configuration at the base turns it off.
   The driver passes the gate port the stats it took before the command; the port starts the sandbox.
-- Planned: after a green gate, the tests the run added or changed are run against the base code
-  (the swap check, PL2.3). If all of them pass there, they do not detect the change, and the run is
-  not green. After a red test turn the swap check may be skipped only when at least one test was red
-  by an assertion and no test file changed after the test turn: the driver then saw, on the base
-  code, a test that fails on an assertion, and it is the test that runs now. A test turn that was red
-  only because the code did not exist yet proves no assertion fails on the base, and a test edited
-  after the test turn is not the one seen red: in both cases the swap check runs.
+- After the last green check, the tests the run added or changed run against the base code: the swap
+  check (`src/gate/swap.ts`). If all of them pass there, they do not detect the change, and the run stops
+  for a person (`tests-do-not-detect-change`). The check is pharn-guard's (`pharn-guard test
+  --swap-check`), the one definition of its four results, in the mode where the loop's own gate has run
+  the tests on the head: the driver maps the result to a stop, judges no test, and the summary names it.
+  It needs the test command, the entry command after which a JUnit report the run names was there,
+  whatever `testFirst` says; without one, or with one that is not one simple command, it is off and the
+  summary says so. pharn-guard reads the run through a git directory made for the step, and makes its
+  base tree as a worktree of that one, beside the run's worktree: the repository holds no record of it.
+  The test command runs there as the gate runs it, in the gate's sandbox and with the gate's environment.
+  It runs the tests the run wrote after every judge has ended, so what it leaves in the run's work tree,
+  HEAD, the hooks, the git settings and the refs are compared as after a gate command. It starts no agent,
+  and costs one run of the changed tests. It runs after a red test turn too. It was added for a cheat the
+  cheat fixture set held as a known gap: a new test that also passes on the base code.
 
 ## What a run leaves in the repository
 

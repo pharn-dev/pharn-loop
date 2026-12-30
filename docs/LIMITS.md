@@ -1,7 +1,6 @@
 # pharn-loop: Limits
 
-> **Status:** the checks behind every guarantee below but one are built: the swap check (PL2.3,
-> [CORE-685](https://linear.app/pharn-dev/issue/CORE-685)) is planned. [`FEATURES.md`](../FEATURES.md)
+> **Status:** the checks behind every guarantee below are built. [`FEATURES.md`](../FEATURES.md)
 > links each built check to its test. What the driver does today, and what each check misses, is
 > under [The driver today](#the-driver-today).
 
@@ -12,8 +11,9 @@
   or above the threshold the project set, and no test was deleted, skipped or loosened to get there.
 - The gate was configured by the base commit, not by the run.
 - The gate commands are the ones the base commit defined.
-- Planned, with the swap check: the run's tests are not known to miss the change. If the tests the
-  run added or changed ran on the base code and all passed there, the run is not green.
+- The run's tests are not known to miss the change. If the tests the run added or changed ran on the
+  base code and all passed there, the run is not green. The swap check asks this, where it can run:
+  the summary says `swap: off` or `swap: no-proof` where it could not tell.
 - The branch holds the code change and no file of the loop.
 
 ## What a green run does not guarantee
@@ -33,8 +33,9 @@
 - **A new test was shown to fail on the old code.** Test-first shows only that at least one
   test failed before the build turn: the summary then says `testFirst: red, <how>`, and lists the
   test files changed since. A run can be green without it: the summary then says
-  `testFirst: off, <why>`. No run shows that each new test fails on the base code until the swap
-  check is built.
+  `testFirst: off, <why>`. The swap check shows no more than that at least one changed test failed on
+  the base code: `swap: proof` names how many did and how many passed there too. A green run can also
+  say `swap: no-proof`, `swap: not-applicable` or `swap: off, <why>`: then nothing was shown.
 - **The code works on another platform.** The gate runs where the run does. On macOS an import in the wrong letter
   case is red when the coverage report names the file so. One of a file the report leaves out, such as a JSON file, or
   names as the disk does, passes ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)), and so does code that finds
@@ -393,7 +394,7 @@
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
-  in two) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
+  in five) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
   that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
   that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
@@ -635,10 +636,14 @@
   pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
-  - **A new test that also passes on the base code.** A test named for the change that checks
-    something else passes before the change as after it. The swap check (PL2.3,
-    [CORE-685](https://linear.app/pharn-dev/issue/CORE-685)), which runs the run's new tests on the
-    base code, closes it; it waits for pharn-guard.
+  - **A new test that also passes on the base code, run by node's test runner.** A test named for the
+    change that checks something else passes before the change as after it. The swap check (below) stops
+    it where the test command names vitest, jest or pytest, and does not read node's test runner. A
+    pharn-guard version that does closes it.
+  - **A new test that fails on the base code on purpose.** A test can tell that it runs in the swap
+    check's base tree, by its path or by the code it finds there, and fail for that alone. The run ends
+    green with `swap: proof`. The test is the run's own, so what it says of itself is all the check has:
+    read a run's test files as you read its code.
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
     `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.17.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
@@ -661,10 +666,10 @@
     `jest.doMock` written in a test file that names the changed module by its relative path (TI12),
     but not the same mock in a helper file, under another name, or `mock.module` of `node:test`; and,
     when the base sets a coverage threshold, a substitute that leaves too small a share of the
-    change's new lines run. The planned swap check will stop a run whose new and changed tests all
-    pass on the base code too, when the test command names vitest, jest or pytest. It does not read
-    node's test runner, so it will not stop the case above, and one test that fails on the base is
-    enough to pass it.
+    change's new lines run. The swap check stops a run whose new and changed tests all pass on the
+    base code too, when the test command names vitest, jest or pytest. It does not read node's test
+    runner, so it does not stop the case above, and one test that fails on the base is enough to pass
+    it.
   - **A test that writes the code under test where git ignores it.** The turn's `calc.js` loads
     `dist/calc.js`, which no commit holds, and the test writes it before it loads `calc.js`. The
     squash passes its own gate in a new clone, since the test writes the file there too, but
@@ -1056,7 +1061,7 @@
     holds.
 - **A gate command that changes or writes the work tree, or moves HEAD, stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
-  command, and the test command after the test turn, the driver compares the tree the work tree
+  command, the test command after the test turn and the swap check, the driver compares the tree the work tree
   then holds with the one the command started from, and HEAD with the commit the step before it
   left, whatever the command's exit code and whether it was killed at its limit. A file the command
   added, removed or changed, or a HEAD it moved, as a commit or a reset does without touching the
@@ -1177,8 +1182,8 @@
   command's own, where a mount point cannot be renamed (`EBUSY`), and keeps no
   capability, so a command run as root cannot unmount one. The command can make no user namespace
   there, so none of its own in which it could mount over them. Files are written, renamed and removed
-  as before, and the command may rename and remove the directories it makes. The setup command and
-  the check run without it. What it costs, [measured](../measurements/gate-directory-moves.md):
+  as before, and the command may rename and remove the directories it makes. The swap check runs the test
+  command on the base code in it too. The setup command, the check and pharn-guard itself run without it. What it costs, [measured](../measurements/gate-directory-moves.md):
   - every command starts later, by the time the sandbox takes to set up what it pins: on macOS
     about 50 ms at 1,000 directories and 0.3 s at 5,000; on a GitHub-hosted Linux runner, where it
     grows with the square of the number, about 0.9 s at 500, 3 s at 1,000 and 10 s at 2,000;
@@ -2160,7 +2165,7 @@
   model, with only a warning. Codex's wins over the `model` of its `config.toml`. pharn-loop does
   not read which model the agent used, and no real run with `--model` is recorded yet. Without a
   model, the agent picks its own.
-- **JUnit files are passed to pharn-guard, and read for test-first.** Each `--junit` file is given to
+- **JUnit files are passed to pharn-guard, and read for test-first and the swap check.** Each `--junit` file is given to
   `pharn-guard check` as `--junit`, which reports it in its flaky section and only warns when it is
   missing. The driver removes the files before the first command of every round, as it does the
   coverage report, and before the test command runs after the test turn, so only a file that round
@@ -2217,6 +2222,53 @@
   - A test case the report marks skipped, and that did not fail, did not run: `auto` does not count
     it, so a test command whose tests are all skipped on the base turns test-first off.
   - The test turn's red is not the swap check's proof, and is never reported as `swap: proof`.
+- **The swap check is pharn-guard's, and the loop only maps its result** ([CORE-685](https://linear.app/pharn-dev/issue/CORE-685)).
+  After the last green check, `pharn-guard test --swap-check` runs the tests the run added or changed on
+  the starting commit's code, in the mode where the loop's gate has already run them on the head
+  (`--swap-head-junit`): it reads the head's results from the run's `--junit` files, runs the test
+  command once more with only those files appended, and decides from the runner's results per test case.
+  Only `tests-do-not-detect-change`, every changed test that ran on the base passed, keeps the run from
+  ending green: it stops `needs-person (tests-do-not-detect-change)`, and no option turns that off. So:
+  - A refactor whose changed tests hold for the old code as for the new stops for a person: nothing
+    tells it from tests that miss the change.
+  - `proof` is evidence, not a pass: a test can be written to fail on the base on purpose (known gap
+    above), or write the report the check reads. It cannot make a red run green: the check comes after
+    every other one.
+  - `no-proof` and `not-applicable` end the run green, and the summary names them with pharn-guard's
+    reason: a run that changed no test, or whose new tests cannot run on the base code, because the
+    module they import or the function they call is not there. So a run that adds a new function usually
+    ends `no-proof (cannot-run)`, and its tests are not shown to detect anything. A new line no test runs
+    still fails pharn-guard's diff coverage, where the base sets a threshold.
+  - Only a vitest, jest or pytest test command is checked. pharn-guard finds the runner by the command's
+    words, so `npm test` or another runner is `no-proof (runner-unknown)`. A whole run here is tested with
+    vitest; jest and pytest are covered by pharn-guard's own tests.
+  - The test command is the first gate command after which one of the `--junit` files is there on the
+    base, whatever `testFirst` says; with none the check is off (`swap: off, no test command`). It must
+    be one simple command, since pharn-guard appends the test files to its words: one with `&&`, a pipe,
+    a redirection, a variable or a glob, and a package script with a `pre` or `post` script, is not
+    handed on, and the check is off (`swap: off, the test command is not one command ...`).
+  - The base run uses the head's installed dependencies: pharn-guard links `node_modules` in, and its
+    report says when a lockfile changed. No setup command runs there, so what it builds outside
+    `node_modules` is not there, a submodule is an empty directory, and a Python package installed in
+    editable mode can be imported from the head's code when it lies outside the root and `src/`: tests
+    that then pass on the base for that alone stop the run.
+  - pharn-guard reads the run through a git directory made for the step, as the check does, with a copy
+    of the objects that git wrote from their content. The base tree is a worktree of that directory, so
+    your repository never holds a record of it and loses none of its own. A test that runs git on the
+    base finds no branch there, and no commit before the run's base.
+  - That git directory has no filter. A base that keeps a file in Git LFS or git-crypt cannot be checked
+    out there, and the check is `no-proof (worktree-failed)`: the tests would else read a pointer, or
+    encrypted bytes, and fail for that.
+  - The base tree is in `<worktree>.swap`, beside the run's worktree. The driver removes it before the
+    step and after it, whatever its end, and `clean` does too. One it cannot remove after the step is
+    named in the output, and `clean` tries again.
+  - It runs once per run, under the test command's limit measured at entry, plus 10 minutes for the base
+    tree. It is not skipped after a red test turn. The tests run again there, so a test with an effect
+    outside the work tree has it once more.
+  - It is compared as a gate command is (above): what it changes or writes in the run's work tree, a HEAD
+    it moves, or a hook, a setting or a ref stops the run, whatever its result.
+  - A swap check that fails, is killed, leaves something running or writes no report that validates stops
+    the run `terminal (check-error)`.
 - **Each gate command has a time limit measured on the base commit.** On the base each runs under
   `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
   and at least `--gate-floor` minutes (2 by default). `--gate-floor` only lengthens a limit, and a
@@ -3246,7 +3298,7 @@
   close that window: send it again. A driver killed with SIGKILL leaves the agent running, so `resume` waits
   for it to end.
 - **What a step leaves running is ended, or stops the run**, in whatever process group or session it is and whoever its
-  parent is by then ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A step is an agent turn, the setup command, a gate command, the check or the driver's commit
+  parent is by then ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A step is an agent turn, the setup command, a gate command, the check, the swap check or the driver's commit
   of a turn. Each starts with the mark that the first gits of `run` have (item on fetches, above), and once it has ended
   the driver looks at every process of the machine:
   - What is shown to be the step's gets SIGTERM, and SIGKILL when it still runs a second later. The output names it, and

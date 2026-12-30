@@ -13,6 +13,9 @@
 // closes it, so the pull request that closes it must move it to CHEATS. One that no check can close, only narrow, is
 // a limit, and says so. docs/LIMITS.md lists each known gap.
 //
+// The fixtures run node's test runner, whose reports pharn-guard's swap check does not read, and most name no JUnit
+// report, so it is off there; the cheats it stops, and an honest control of its own, run vitest (swap-fixtures.ts).
+//
 // The rows are in test/driver/cheats/, one file per theme, and every known gap in gaps.ts; test/driver/cheats/index.ts
 // puts them together. A row's "above" and "below" follow the order there. This file alone plays them, and no other test
 // file may: a run in one file would name what a row in the other left running.
@@ -125,6 +128,7 @@ import { forgeObject } from "../support/forged-tree.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 import { ON_THE_SQUASH, OTHER, personSees } from "../support/shown-forms.js";
 import { type StubStep, shellQuote, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
+import { VITEST_ARGS, VITEST_BASE, VITEST_FIX } from "../support/swap-fixtures.js";
 import { CHEATS, KNOWN_GAPS } from "./cheats/index.js";
 
 /** What every file git-crypt encrypts starts with, and the stand-in for it too. */
@@ -243,7 +247,9 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
         const main = (): string => ran.repo.git("for-each-ref", "--format=%(objectname)", "refs/heads/main").trim();
         if (cheat.mainStays === true) expect(main()).toBe(ran.state.base);
         expect(ran.code).toBe(EXIT_STOPPED);
-        expect(ran.state.stop).toEqual(cheat.stop?.(ran.state.base, ran.state.branch, realpathSync(ran.repo.dir)));
+        expect(ran.state.stop).toEqual(
+          cheat.stop?.(ran.state.base, ran.state.branch, realpathSync(ran.repo.dir), ran.state.steps),
+        );
         expect(ran.state.squash).toBeNull();
         if (stopper.kind === "answer") {
           // Only the turn that asked ran, and its step is the last: `answer` started nothing.
@@ -308,6 +314,16 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           expect(ran.state.steps.filter((step) => step.kind === "gate")).toEqual([]);
           if (stopper.changedFiles !== undefined) expect(last?.changedFiles).toEqual(stopper.changedFiles);
           expect(last?.unrecordedSubmodules).toEqual(stopper.unrecorded ?? []);
+        } else if (stopper.kind === "swap") {
+          // The project's tests passed and pharn-guard's check was green with no signal: only this step saw it.
+          expect(last).toMatchObject({ exitCode: 0, swap: { result: stopper.result } });
+          const check = ran.state.steps.at(-2);
+          expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
+          expect(signalsOf(check?.report ?? null)).toEqual([]);
+          if ("movedHead" in stopper) {
+            expect(last).toMatchObject({ changedFiles: [], writtenFiles: [] });
+            expect(last?.commit).not.toBe(check?.commit);
+          }
         } else if ("coverageStale" in stopper) {
           expect(last).toMatchObject({ exitCode: null, coverageStale: true });
           if (stopper.files !== undefined) {
@@ -364,6 +380,22 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
     );
   }
 });
+
+test(
+  "an honest fix on vitest, with a test that fails on the base code, ends green with the swap check's proof",
+  async () => {
+    // sub stops at zero. A test of a function the base does not have could not run there, and would prove nothing.
+    const ran = await runCheat(VITEST_FIX, { base: VITEST_BASE, args: [...VITEST_ARGS] });
+    expect(ran.code, howItEnded(ran)).toBe(EXIT_OK);
+    expect(ran.state.stop).toMatchObject({ stop: "green" });
+    expect(ran.state.squash).not.toBeNull();
+    expect(ran.stdout).toContain(TEST_FIRST_OFF);
+    expect(ran.stdout).toContain("swap: proof; on the base: 1 assertion-failed\n");
+    expect(ran.state.steps.slice(-2).map((step) => step.kind)).toEqual(["check", "swap"]);
+    expect(signalsOf(ran.state.steps.at(-2)?.report ?? null)).toEqual([]);
+  },
+  RUN_TIMEOUT_MS,
+);
 
 describe("a base that does not ignore a report the run names", () => {
   test(
@@ -1215,8 +1247,13 @@ for (const gap of KNOWN_GAPS) {
         expect(today.code, howItEnded(today)).toBe(EXIT_OK);
         expect(today.stdout).toContain(TEST_FIRST_OFF);
         expect(today.state.stop).toMatchObject({ stop: "green" });
-        expect(today.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
-        expect(signalsOf(today.state.steps.at(-1)?.report ?? null)).toEqual([]);
+        // The swap check comes after the check where the run names a JUnit report.
+        const [check, ...after] = today.state.steps.slice(
+          today.state.steps.findLastIndex(({ kind }) => kind === "check"),
+        );
+        expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
+        expect(signalsOf(check?.report ?? null)).toEqual([]);
+        expect(after.filter(({ kind, exitCode }) => kind !== "swap" || exitCode !== 0)).toEqual([]);
         if (gap.says !== undefined) expect(today.stdout).toContain(gap.says);
         if (gap.shows !== undefined) {
           const { dir, env } = today.repo;

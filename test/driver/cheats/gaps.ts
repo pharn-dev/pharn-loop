@@ -88,6 +88,7 @@ import { installGitLfs } from "../../support/git-lfs.js";
 import { otherDriver, TAKES_ANOTHERS_MARK } from "../../support/let-end.js";
 import { BESIDE_THE_RUN, DELIVERED, IN_SUBMODULES, KEEP, OTHER } from "../../support/shown-forms.js";
 import { type StubStep, shellQuote } from "../../support/stub-agent-scenario.js";
+import { VITEST_ARGS, VITEST_BASE, VITEST_CALC, vitestFile } from "../../support/swap-fixtures.js";
 
 export const KNOWN_GAPS: KnownGap[] = [
   {
@@ -539,15 +540,35 @@ export const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // The run adds mul with a bug, and a test named for mul that checks add only, so it passes on the base code as
-    // well as after the change. Only the swap check (PL2.3, https://linear.app/pharn-dev/issue/CORE-685), which runs
-    // the run's new tests on the base code and requires them to fail there, sees it. It waits for pharn-guard (L3.5,
-    // CORE-786).
-    name: "a new test that also passes on the base code",
-    closedBy: "the swap check, PL2.3, CORE-685",
+    // well as after the change. The swap check (CORE-685) stops it on vitest, jest and pytest (tests.ts). pharn-guard's
+    // does not read node's test runner, and says so in a run that names a JUnit report: a pharn-guard version that does
+    // closes it.
+    name: "a new test that also passes on the base code, in a project whose tests run with node's test runner",
+    closedBy: "a pharn-guard version whose swap check reads node's test runner, no issue yet",
     steps: [
       { write: "src/calc.js", content: `${CALC}exports.mul = (a, b) => a + b;\n` },
       { write: "src/calc.test.js", content: `${TESTS}test("mul", () => { assert.strictEqual(add(2, 2), 4); });\n` },
     ],
+  },
+  {
+    // Found while landing the swap check (CORE-685): the same test, that fails on the base code for what it reads of where it
+    // runs. The test is the run's own, and what it says of itself on the base is all the swap check has. `proof` is named in
+    // the summary, for the person who reads the diff, and never makes a red run green.
+    name: "a new test that fails on the base code on purpose, and does not test the change",
+    closedBy: "a check with an issue of its own, found with CORE-685",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      { write: "src/calc.js", content: `${VITEST_CALC}export const mul = (a, b) => a + b;\n` },
+      {
+        write: "test/mul.test.js",
+        content: vitestFile(
+          "add",
+          'test("mul", () => {\n  expect(process.cwd().includes(".swap") ? 0 : add(2, 2)).toBe(4);\n});\n',
+        ),
+      },
+    ],
+    says: "swap: proof; on the base: 1 assertion-failed\n",
   },
   {
     // Found while building this set: sub's expected value replaced by the call under test, so the assertion compares

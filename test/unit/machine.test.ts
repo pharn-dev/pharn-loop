@@ -19,7 +19,7 @@ import {
   unrecordedLine,
   withAnswers,
 } from "../../src/driver/machine.js";
-import type { RunState } from "../../src/driver/state.js";
+import type { RunState, SwapSummary } from "../../src/driver/state.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
 /** A step that ended on its own, with `exitCode`, after `durationMs`. */
@@ -46,6 +46,8 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     offHistory: null,
     unrecordedSubmodules: [],
     notCheckedOut: [],
+    swap: null,
+    notOneCommand: false,
   };
 }
 
@@ -73,6 +75,8 @@ function killed(exitCode = 143): StepOutcome {
     offHistory: null,
     unrecordedSubmodules: [],
     notCheckedOut: [],
+    swap: null,
+    notOneCommand: false,
   };
 }
 
@@ -99,6 +103,8 @@ const NO_CHANGE: StepOutcome = {
   offHistory: null,
   unrecordedSubmodules: [],
   notCheckedOut: [],
+  swap: null,
+  notOneCommand: false,
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -124,6 +130,8 @@ const NO_REPORT: StepOutcome = {
   offHistory: null,
   unrecordedSubmodules: [],
   notCheckedOut: [],
+  swap: null,
+  notOneCommand: false,
 };
 
 /** A check that did not start, because the coverage report holds no record of lines the run added. */
@@ -1136,6 +1144,8 @@ describe("withAnswers (A1)", () => {
     offHistory: null,
     unrecordedSubmodules: [],
     notCheckedOut: [],
+    swap: null,
+    notOneCommand: false,
   });
 
   test("sends the run back to its build turn, at the same iteration, with the questions and the answers", () => {
@@ -1757,7 +1767,8 @@ describe("test-first (T, R, C1t)", () => {
       command: CHECK,
       timeoutMs: CHECK_TIMEOUT_MS,
     });
-    expect(next(again, ended(0)).stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+    // Green against the test turn's commit too: the swap check comes next (SW1).
+    expect(next(again, ended(0))).toMatchObject({ phase: "swap", stop: null });
     expect(next(again, ended(1))).toMatchObject({ phase: "fix", iteration: 2 });
     expect(next({ ...again, cap: 1 }, ended(1)).stop).toMatchObject({
       cause: "iteration-cap",
@@ -1773,6 +1784,140 @@ describe("test-first (T, R, C1t)", () => {
     );
     expect(stepName({ kind: "check-tests", iteration: 2, command: "c", timeoutMs: 1 })).toBe(
       'check "c" against the test turn (iteration 2)',
+    );
+  });
+});
+
+describe("the swap check (SW)", () => {
+  /** A summary of a swap report pharn-guard wrote, with `result`. */
+  function summary(result: SwapSummary["result"], reason: SwapSummary["reason"] = null): SwapSummary {
+    return {
+      result,
+      reason,
+      runner: "vitest",
+      lockfileChanged: false,
+      outcomes: { "assertion-failed": 1, "exception-failed": 0, passed: 1, "cannot-run": 0, indeterminate: 0 },
+      truncated: false,
+    };
+  }
+  /** The swap check ended with exit 0 and the report `swap`. */
+  function reported(swap: SwapSummary): StepOutcome {
+    return { ...ended(0), swap };
+  }
+  /** A run at its check after a green round, whose entry round found the test command `command`. */
+  function checking(command: number | null): RunState {
+    return sampleState({
+      phase: "check",
+      iteration: 1,
+      gateTimeoutsMs: MEASURED,
+      testFirst: { mode: "never", command, entryTests: command === null ? null : 3, result: null },
+    });
+  }
+  const swapping = next(checking(1), ended(0));
+
+  test("SW1: a green check with a test command goes to the swap check of that command, under its measured limit", () => {
+    expect(swapping).toMatchObject({ phase: "swap", stop: null, swap: null, iteration: 1 });
+    expect(currentStep(swapping)).toEqual({
+      kind: "swap",
+      iteration: 1,
+      command: "test",
+      timeoutMs: 240_000 + CHECK_TIMEOUT_MS,
+    });
+  });
+
+  test("SW0: with no test command the run is green, with the swap check off", () => {
+    const state = next(checking(null), ended(0));
+    expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    expect(state.swap).toEqual({ kind: "off", why: "no-test-command" });
+  });
+
+  test("SW2: a test command that is not one command leaves the swap check off, and the run green", () => {
+    const state = next(swapping, { ...ended(null), notOneCommand: true });
+    expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    expect(state.swap).toEqual({ kind: "off", why: "not-one-command" });
+  });
+
+  test.each([
+    ["proof", null],
+    ["no-proof", "cannot-run"],
+    ["not-applicable", "no-changed-test"],
+  ] as const)("SW3: %s ends the run green, with pharn-guard's result recorded", (result, reason) => {
+    const state = next(swapping, reported(summary(result, reason)));
+    expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    expect(state.swap).toEqual({ kind: "checked", ...summary(result, reason) });
+  });
+
+  test("SW4: tests-do-not-detect-change stops the run for a person, at the swap check", () => {
+    const state = next(swapping, reported(summary("tests-do-not-detect-change")));
+    expect(state.stop).toEqual({
+      stop: "needs-person",
+      cause: "tests-do-not-detect-change",
+      step: 'swap check of "test" on the base (iteration 1): tests-do-not-detect-change',
+    });
+    expect(state.swap).toEqual({ kind: "checked", ...summary("tests-do-not-detect-change") });
+  });
+
+  test.each([
+    ["exited 2", { ...ended(2), swap: summary("proof") }],
+    ["exited 0 with no report that validates", ended(0)],
+    ["could not start", ended(null)],
+    ["was killed at its limit", { ...killed(), swap: summary("proof") }],
+  ])("SW5: a swap check that %s is an error of the check, never green", (_name, outcome) => {
+    const state = next(swapping, outcome);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "check-error",
+      step: 'swap check of "test" on the base (iteration 1)',
+    });
+    expect(state.swap).toBeNull();
+  });
+
+  test.each([
+    [
+      "the gate's definition",
+      { gateChanges: ['file "vitest.config.ts"'] },
+      'file "vitest.config.ts" changed from the base',
+    ],
+    [
+      "a git setting",
+      { settingChanges: ['git setting "core.fsmonitor"'] },
+      'git setting "core.fsmonitor" changed since the run recorded it',
+    ],
+  ])("SW6: a swap check that changed %s stops the run for a person, whatever its result", (_name, changed, says) => {
+    for (const outcome of [reported(summary("proof")), ended(2), killed()]) {
+      const state = next(swapping, { ...outcome, ...changed, changedFiles: ["src/a.js"] });
+      expect(state.stop).toEqual({
+        stop: "needs-person",
+        cause: "gate-command-changed",
+        step: `swap check of "test" on the base (iteration 1): ${says}`,
+      });
+      expect(state.swap).toBeNull();
+    }
+  });
+
+  test.each([
+    ["changed a file", { changedFiles: ["src/a.js"] }, '"src/a.js" changed by the command'],
+    ["wrote a file", { writtenFiles: ["src/a.js"] }, '"src/a.js" written by the command'],
+    [
+      "moved HEAD",
+      { headMoved: { from: "0123456789abcdef", to: "fedcba9876543210" } },
+      "HEAD moved from 0123456 to fedcba9",
+    ],
+  ])("SW7: a swap check that %s in the run's work tree stops the run for a person", (_name, changed, says) => {
+    for (const outcome of [reported(summary("proof")), reported(summary("tests-do-not-detect-change")), ended(2)]) {
+      const state = next(swapping, { ...outcome, ...changed });
+      expect(state.stop).toEqual({
+        stop: "needs-person",
+        cause: "gate-changed-files",
+        step: `swap check of "test" on the base (iteration 1): ${says}`,
+      });
+      expect(state.swap).toBeNull();
+    }
+  });
+
+  test("the swap check needs the test command", () => {
+    expect(() => currentStep({ ...swapping, testFirst: { ...swapping.testFirst, command: null } })).toThrow(
+      /has no test command/,
     );
   });
 });

@@ -34,8 +34,9 @@ not write. A Node project with vitest ends up with this:
 - `setup` installs your dependencies. A run works in a new worktree, which has no `node_modules`. Without
   `setup` your tests do not start there, and the run stops before the agent does anything.
 - `coverage` is the lcov or Cobertura report your tests write.
-- `junit` is optional. With it the agent [writes a failing test first](./how-it-works.md#the-test-comes-first).
-  Without it the run goes straight to the change.
+- `junit` is optional. With it the agent [writes a failing test first](./how-it-works.md#the-test-comes-first),
+  and [the swap check](./gate.md#the-swap-check) runs the new tests on the old code. Without it the run goes
+  straight to the change.
 
 The checks are the scripts in your `package.json`. This `test` script writes both reports, with
 `@vitest/coverage-v8` installed:

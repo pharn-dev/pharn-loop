@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 35;
+export const STATE_VERSION = 36;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -38,6 +38,7 @@ export const PHASES = [
   "gate",
   "check",
   "check-tests",
+  "swap",
   "fix",
   "stopped",
 ] as const;
@@ -46,7 +47,8 @@ export type Phase = (typeof PHASES)[number];
 /**
  * The kinds of step. `test` is the test turn, an agent turn that writes the tests and nothing else; `test-run` is the
  * test command the driver runs after it; `check-tests` is the check run a second time after a green check, against the
- * test turn's commit, so that a build turn that weakens a test the test turn wrote is caught.
+ * test turn's commit, so that a build turn that weakens a test the test turn wrote is caught; `swap` is the swap check
+ * after the last green check, which runs the tests the run added or changed on the base code.
  */
 export const STEP_KINDS = [
   "setup",
@@ -57,6 +59,7 @@ export const STEP_KINDS = [
   "gate",
   "check",
   "check-tests",
+  "swap",
   "fix",
 ] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
@@ -130,6 +133,70 @@ export interface TestFirst {
   /** Null until the run has a test turn that was red, or is known to have none. */
   result: TestFirstResult | null;
 }
+
+// The swap check's values. They are pharn-guard's, copied from the pinned bundle's `core/src/swap/types.ts`
+// (`SWAP_RESULTS`, `SWAP_OUTCOMES`, `SWAP_REASONS`, `SWAP_RUNNERS`), and test/unit/swap.test.ts holds them equal to that
+// bundle's: the swap check has one definition, in pharn-guard, and the loop defines none of its results. The loop maps
+// a result to a stop and shows the rest.
+
+/** The results of the swap check. Only `tests-do-not-detect-change` keeps a run from ending green. */
+export const SWAP_RESULTS = ["proof", "tests-do-not-detect-change", "no-proof", "not-applicable"] as const;
+export type SwapCheckResult = (typeof SWAP_RESULTS)[number];
+
+/** How a changed test ran on the base code, one per test case of the swap report. */
+export const SWAP_OUTCOMES = ["assertion-failed", "exception-failed", "passed", "cannot-run", "indeterminate"] as const;
+export type SwapOutcome = (typeof SWAP_OUTCOMES)[number];
+
+/** Why the result is `no-proof` or `not-applicable`. */
+export const SWAP_REASONS = [
+  "no-changed-test",
+  "no-source-change",
+  "runner-unknown",
+  "no-head-case",
+  "worktree-failed",
+  "base-run-failed-to-start",
+  "base-timeout",
+  "cannot-run",
+  "indeterminate",
+  "no-comparable-case",
+] as const;
+export type SwapReason = (typeof SWAP_REASONS)[number];
+
+/** The test runners the swap check knows. */
+export const SWAP_RUNNERS = ["vitest", "jest", "pytest"] as const;
+export type SwapRunner = (typeof SWAP_RUNNERS)[number];
+
+/** The results that come with a reason: pharn-guard gives one for these two only. */
+export const SWAP_RESULTS_WITH_REASON: ReadonlySet<SwapCheckResult> = new Set(["no-proof", "not-applicable"]);
+
+/**
+ * Why the loop did not call the swap check: its own words, never one of pharn-guard's results. No entry command wrote a
+ * JUnit report the run names, so there is no test command; or the test command is not one command that test files can
+ * be added to.
+ */
+export const SWAP_OFF = ["no-test-command", "not-one-command"] as const;
+export type SwapOff = (typeof SWAP_OFF)[number];
+
+/**
+ * The swap report as the swap port validated it: pharn-guard's result and reason, the runner it found, whether a
+ * lockfile changed, and how many of the report's test cases had each outcome. Data the driver records; it decides from
+ * `result` alone.
+ */
+export interface SwapSummary {
+  result: SwapCheckResult;
+  /** pharn-guard's reason, for `no-proof` and `not-applicable`; null for the other two. */
+  reason: SwapReason | null;
+  runner: SwapRunner | null;
+  /** True when a lockfile changed: the base sources ran with the head's installed dependencies. */
+  lockfileChanged: boolean;
+  /** How many of the report's cases had each outcome. */
+  outcomes: Record<SwapOutcome, number>;
+  /** True when the report left cases out. */
+  truncated: boolean;
+}
+
+/** How the swap check ended for a run: not called, and why; or checked, with its summary. */
+export type SwapSettled = { kind: "off"; why: SwapOff } | ({ kind: "checked" } & SwapSummary);
 
 /** What only a person can do about a red check, when the check asks for it: review the change, or split it. */
 export const PERSON_FIXES = ["review", "split"] as const;
@@ -310,6 +377,11 @@ export interface StepRecord extends Step {
    * for a command that did not start, and when it could not be read. Data: shown in the stop, only counted to decide.
    */
   writtenFiles: string[] | null;
+  /**
+   * For the swap check, its report as the swap port validated it; null for any other step, and when pharn-guard wrote
+   * no report that validates. Recorded; the driver decides from its result alone.
+   */
+  swap: SwapSummary | null;
 }
 
 /** A person's answers to the questions a build turn asked, and those questions. */
@@ -592,6 +664,12 @@ export interface RunState {
    * commit: every later prompt shows them under the task. A run takes one round of questions.
    */
   answers: Answers | null;
+  /**
+   * How the swap check ended for the run: null until the run has passed its last check, then off and why, or checked with
+   * pharn-guard's result. Kept when the look at what git shows stops the run after it: a resume that looks again does not
+   * check again. Shown in the run's summary.
+   */
+  swap: SwapSettled | null;
   startedAt: string;
 }
 
@@ -599,21 +677,29 @@ export interface RunState {
 const GATE_CHANGE_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
   [
     "gate-command-changed",
-    new Set(["test", "test-run", "build", "fix", "setup", "gate"]),
+    new Set(["test", "test-run", "build", "fix", "setup", "gate", "swap"]),
     "an agent turn or a gate command",
   ],
   ["gate-changed-at-entry", new Set(["setup", "entry"]), "the setup command or an entry command"],
 ];
 
-/** The steps that are gate commands: an entry or gate command, and the test command after the test turn. */
-const GATE_COMMANDS: ReadonlySet<string> = new Set(["entry", "gate", "test-run"]);
+/**
+ * The steps that are gate commands: an entry or gate command, the test command after the test turn, and the swap check,
+ * which runs the test command on the base code.
+ */
+const GATE_COMMANDS: ReadonlySet<StepKind> = new Set(["entry", "gate", "test-run", "swap"]);
+
+/** True when `kind` is a gate command: what it changed or wrote in the run's work tree is compared once it has ended. */
+export function isGateCommand(kind: StepKind): boolean {
+  return GATE_COMMANDS.has(kind);
+}
 
 /**
  * The stops on a gate command that changed a file or moved HEAD, each with the kinds of step it follows and how the
  * error names them.
  */
 const CHANGED_FILES_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
-  ["gate-changed-files", new Set(["setup", "gate", "test-run"]), "a gate command"],
+  ["gate-changed-files", new Set(["setup", "gate", "test-run", "swap"]), "a gate command"],
   ["gate-changed-files-at-entry", new Set(["entry"]), "an entry command"],
 ];
 
@@ -632,13 +718,17 @@ const MEASURED_PHASES: ReadonlySet<Phase> = new Set([
   "gate",
   "check",
   "check-tests",
+  "swap",
   "fix",
 ]);
 
-/** The stops of a test turn or of the test command after it, each with the kinds of step it follows. */
-const TEST_FIRST_STOPS: readonly (readonly [string, ReadonlySet<string>])[] = [
+/**
+ * The stops that judge the run's tests, each with the kinds of step it follows: a test turn, the test command after it,
+ * and the swap check, whose `tests-do-not-detect-change` is pharn-guard's result.
+ */
+const TEST_STOPS: readonly (readonly [string, ReadonlySet<string>])[] = [
   ["non-test-change", new Set(["test"])],
-  ["tests-do-not-detect-change", new Set(["test", "test-run"])],
+  ["tests-do-not-detect-change", new Set(["test", "test-run", "swap"])],
   ["tests-not-red", new Set(["test-run"])],
 ];
 
@@ -859,7 +949,7 @@ export function validateState(value: unknown): RunState {
   if (state.phase === "check-tests" && tests.result?.kind !== "red") {
     throw new StateError("phase is check-tests, and the run has no red test turn");
   }
-  for (const [cause, kinds] of TEST_FIRST_STOPS) {
+  for (const [cause, kinds] of TEST_STOPS) {
     if ((state.stop as StopReason | null)?.cause !== cause) continue;
     const last = (state.steps as Record<string, unknown>[]).at(-1);
     if (!kinds.has(last?.kind as string)) throw new StateError(`the run stopped ${cause} after no test turn`);
@@ -867,6 +957,10 @@ export function validateState(value: unknown): RunState {
       throw new StateError("the run stopped non-test-change, and its test turn changed no file that is not a test");
     }
   }
+  if (state.phase === "swap" && tests.command === null) {
+    throw new StateError("phase is swap, and the run found no test command");
+  }
+  checkSwap(state);
   textOrNull(state.squash, "squash");
   if (state.squash !== null && (state.stop as StopReason | null)?.stop !== "green") {
     throw new StateError("squash is set, and the run did not stop green");
@@ -996,7 +1090,7 @@ function stepRecord(value: unknown, name: string): void {
     if (!Array.isArray(step.changedFiles)) throw new StateError(`${name}.changedFiles is not null or a list`);
     for (const [index, path] of step.changedFiles.entries()) text(path, `${name}.changedFiles[${index}]`);
     const laterSetup = step.kind === "setup" && (step.iteration as number) > 0;
-    if (!GATE_COMMANDS.has(step.kind as string) && !laterSetup) {
+    if (!GATE_COMMANDS.has(step.kind as StepKind) && !laterSetup) {
       throw new StateError(`${name}.changedFiles is set, and the step is not a gate command or a later setup command`);
     }
   }
@@ -1027,10 +1121,69 @@ function stepRecord(value: unknown, name: string): void {
   if (step.writtenFiles !== null) {
     if (!Array.isArray(step.writtenFiles)) throw new StateError(`${name}.writtenFiles is not null or a list`);
     for (const [index, path] of step.writtenFiles.entries()) text(path, `${name}.writtenFiles[${index}]`);
-    if (!GATE_COMMANDS.has(step.kind as string)) {
+    if (!GATE_COMMANDS.has(step.kind as StepKind)) {
       throw new StateError(`${name}.writtenFiles is set, and the step is not a gate command`);
     }
   }
+  if (step.swap !== null) {
+    swapSummary(step.swap, `${name}.swap`);
+    if (step.kind !== "swap") throw new StateError(`${name}.swap is set, and the step is not the swap check`);
+  }
+}
+
+/**
+ * Throws unless how the swap check ended goes with the run's stop: a green run has settled it, and so has one the look at
+ * what git shows stopped after it; pharn-guard's `tests-do-not-detect-change` ends the run on its own cause, and that cause
+ * after a swap check is it.
+ */
+function checkSwap(state: Record<string, unknown>): void {
+  if (state.swap !== null) swapSettled(state.swap, "swap");
+  const settled = state.swap as SwapSettled | null;
+  const stopped = state.stop as StopReason | null;
+  const last = (state.steps as Record<string, unknown>[]).at(-1);
+  if (stopped?.stop === "green" && settled === null) {
+    throw new StateError("the run stopped green, and its swap check is not settled");
+  }
+  const blocked = settled?.kind === "checked" && settled.result === "tests-do-not-detect-change";
+  if (blocked !== (stopped?.cause === "tests-do-not-detect-change" && last?.kind === "swap")) {
+    throw new StateError(
+      "the swap check's result tests-do-not-detect-change and a stop on it after the swap check do not go together",
+    );
+  }
+  if (settled !== null && !blocked && stopped?.stop !== "green" && stopped?.cause !== "git-error") {
+    throw new StateError("swap is set, and the run has not passed its last check");
+  }
+}
+
+/** How the swap check ended for the run: off, with a reason of the loop's own, or checked, with its summary. */
+function swapSettled(value: unknown, name: string): void {
+  const settled = record(value, name);
+  if (settled.kind === "off") {
+    if (!oneOf(SWAP_OFF, settled.why)) throw new StateError(`${name}.why is not a known reason`);
+    return;
+  }
+  if (settled.kind !== "checked") throw new StateError(`${name}.kind is not off or checked`);
+  swapSummary(settled, name);
+}
+
+/** A swap summary: pharn-guard's values, each from its closed list, and the cases counted by outcome. */
+function swapSummary(value: unknown, name: string): void {
+  const summary = record(value, name);
+  if (!oneOf(SWAP_RESULTS, summary.result)) throw new StateError(`${name}.result is not a swap check result`);
+  if (SWAP_RESULTS_WITH_REASON.has(summary.result)) {
+    if (!oneOf(SWAP_REASONS, summary.reason)) throw new StateError(`${name}.reason is not a swap check reason`);
+  } else if (summary.reason !== null) {
+    throw new StateError(`${name}.reason is set, and the result ${summary.result} has none`);
+  }
+  if (summary.runner !== null && !oneOf(SWAP_RUNNERS, summary.runner)) {
+    throw new StateError(`${name}.runner is not null or a known runner`);
+  }
+  if (typeof summary.lockfileChanged !== "boolean") throw new StateError(`${name}.lockfileChanged is not a boolean`);
+  if (typeof summary.truncated !== "boolean") throw new StateError(`${name}.truncated is not a boolean`);
+  const outcomes = record(summary.outcomes, `${name}.outcomes`);
+  for (const outcome of SWAP_OUTCOMES) count(outcomes[outcome], `${name}.outcomes.${outcome}`, 0);
+  const extra = Object.keys(outcomes).filter((key) => !oneOf(SWAP_OUTCOMES, key));
+  if (extra.length > 0) throw new StateError(`${name}.outcomes has an unknown outcome ${JSON.stringify(extra[0])}`);
 }
 
 /** Checks `value`, what the `gitSettings` port gave. */

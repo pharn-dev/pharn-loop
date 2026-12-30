@@ -3,7 +3,7 @@
 import { expect, test } from "vitest";
 import { shownOtherwise, stoppedByLook } from "../../src/driver/driver.js";
 import type { Shown } from "../../src/driver/ports.js";
-import type { RunState, StepRecord } from "../../src/driver/state.js";
+import type { RunState, StepRecord, SwapSettled } from "../../src/driver/state.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
 const run = { branch: "pharn-loop/add-mul-1a2b", base: "0".repeat(40) };
@@ -58,6 +58,7 @@ test.each<[string, Partial<Shown>, string | null]>([
 /** The state of a run that stopped terminal (git-error) after the check `last`, with a red test turn or none. */
 function stoppedAfter(
   last: Partial<StepRecord>,
+  swap: SwapSettled | null,
   red = false,
   cause: "git-error" | "check-error" = "git-error",
 ): RunState {
@@ -68,19 +69,33 @@ function stoppedAfter(
     stop: { stop: "terminal", cause, step: "a step" },
     testFirst: { ...testFirst, result },
     steps: [sampleStep({ kind: "check", iteration: 1, ...last })],
+    swap,
   });
 }
 
+/** What only a run that passed its last check and has no further step has settled. */
+const OFF: SwapSettled = { kind: "off", why: "no-test-command" };
+const NOT_ONE: SwapSettled = { kind: "off", why: "not-one-command" };
+
 test.each<[string, RunState, boolean]>([
-  ["the last check of a run passed", stoppedAfter({}), true],
-  ["its second check did, after a red test turn", stoppedAfter({ kind: "check-tests" }, true), true],
-  ["only the first of the two did", stoppedAfter({}, true), false],
+  ["the last check of a run passed", stoppedAfter({}, OFF), true],
+  ["its second check did, after a red test turn", stoppedAfter({ kind: "check-tests" }, OFF, true), true],
+  ["only the first of the two did", stoppedAfter({}, null, true), false],
+  ["the swap check ended", stoppedAfter({ kind: "swap" }, OFF), true],
+  [
+    "the swap check did not start, for a test command that is not one",
+    stoppedAfter({ kind: "swap", exitCode: null }, NOT_ONE),
+    true,
+  ],
+  // What the driver reads after the swap check failed: its result does not count.
+  ["the swap check was not compared", stoppedAfter({ kind: "swap" }, null), false],
+  ["the last check passed, and the swap check did not begin", stoppedAfter({}, null), false],
   // What the driver reads before the first agent turn failed: the run has no change to deliver.
-  ["the check at entry did", stoppedAfter({ iteration: 0 }), false],
-  ["the check was red", stoppedAfter({ exitCode: 1 }), false],
-  ["the work tree could not be read after the check", stoppedAfter({ tree: null }), false],
-  ["the check itself failed", stoppedAfter({}, false, "check-error"), false],
-  ["a gate command was the last step", stoppedAfter({ kind: "gate" }), false],
+  ["the check at entry did", stoppedAfter({ iteration: 0 }, null), false],
+  ["the check was red", stoppedAfter({ exitCode: 1 }, null), false],
+  ["the work tree could not be read after the check", stoppedAfter({ tree: null }, OFF), false],
+  ["the check itself failed", stoppedAfter({}, null, false, "check-error"), false],
+  ["a gate command was the last step", stoppedAfter({ kind: "gate" }, null), false],
 ])("when %s, whether the look stopped it", (_name, state, stopped) => {
   expect(stoppedByLook(state)).toBe(stopped);
 });

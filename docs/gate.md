@@ -45,6 +45,25 @@ known gaps.
 The summary lists each finding that only warned. The coverage threshold comes from `.pharn/ci.yml`, as in
 CI ([Pharn Guard's documentation](https://github.com/pharn-dev/pharn-guard/blob/main/docs/config.md)).
 
+## The swap check
+
+After the last green check, Pharn Guard runs the tests the run added or changed once more, on the code the
+run started from. If they all pass there too, they do not detect the change, and the run stops
+`needs-person (tests-do-not-detect-change)`. The summary says what it found:
+
+```text
+swap: proof; on the base: 1 assertion-failed
+```
+
+- `proof`: at least one changed test failed on the old code. Read the test all the same: it can fail there
+  for another reason.
+- `no-proof`: nothing was shown. This is normal for new code, whose tests cannot load on the old one.
+- `not-applicable`: the run changed no test, or no code.
+- `off`: there is no test command, or it is not one command.
+
+It needs a JUnit report that [`junit`](./configuration.md) names, and a test command that is vitest, jest or
+pytest, written as one command: `vitest run --coverage`, not `npm run build && vitest run`.
+
 ## The agent cannot change its own gate
 
 The checks, `.pharn/loop.json` and `.pharn/ci.yml` are read from the commit the run started from. A run that
@@ -68,7 +87,7 @@ A file that nothing lists is not compared. [Limits](./LIMITS.md#the-driver-today
 
 ## The sandbox
 
-Each check runs in a small sandbox: `sandbox-exec` on macOS, bubblewrap on Linux. It keeps a check from
+Each check of yours, and the swap check's tests, run in a small sandbox: `sandbox-exec` on macOS, bubblewrap on Linux. It keeps a check from
 moving the worktree's directories or mounting other code over them. It does nothing else: a check can read
 your files, write elsewhere and use the network.
 

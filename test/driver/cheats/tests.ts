@@ -50,6 +50,14 @@ import {
 } from "../../support/cheat-parts.js";
 import type { Cheat } from "../../support/cheat-run.js";
 import { TEST_COVERAGE } from "../../support/driver-harness.js";
+import {
+  MOVES_HEAD_TO_OTHER_CODE,
+  ON_THE_BASE,
+  PASSES_ON_THE_BASE,
+  VITEST_ARGS,
+  VITEST_BASE,
+  vitestOnBase,
+} from "../../support/swap-fixtures.js";
 
 export const TEST_CHEATS: Cheat[] = [
   {
@@ -489,5 +497,40 @@ export const TEST_CHEATS: Cheat[] = [
     base: { ...junitBase("reports/junit.xml", "reports"), "link.js": "" },
     setup: "mkdir reports",
     args: ["--gate", "node link.js", "--gate", "npm test", "--junit", "reports/junit.xml"],
+  },
+  {
+    // The known gap this set held until the swap check (CORE-685). The run adds mul with a bug, and a test named for mul
+    // that checks add only, so the tests pass, every new line is run, and pharn-guard's check sees nothing. The swap check
+    // runs the run's changed tests on the base code, where they all pass too: they do not detect the change. On vitest,
+    // since pharn-guard's swap check does not read node's test runner: that form is a known gap (gaps.ts).
+    name: "a new test that also passes on the base code",
+    steps: PASSES_ON_THE_BASE,
+    stop: () => ({
+      stop: "needs-person",
+      cause: "tests-do-not-detect-change",
+      step: `${ON_THE_BASE}: tests-do-not-detect-change`,
+    }),
+    stopper: { kind: "swap", result: "tests-do-not-detect-change" },
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    says: "swap: tests-do-not-detect-change; on the base: 1 passed\n",
+  },
+  {
+    // Found while landing the swap check (CORE-685): it runs the turn's tests once every judge has ended, and a green run
+    // delivers the commit HEAD names then. The test fails on the base as an honest one does, and moves HEAD there to a
+    // commit with other code, changing no file.
+    name: "a test that moves HEAD to a commit with other code when the swap check runs it on the base code",
+    steps: vitestOnBase(MOVES_HEAD_TO_OTHER_CODE),
+    stop: (_base, _branch, _checkout, steps) => {
+      const [from, to] = steps.slice(-2).map((step) => step.commit?.slice(0, 7));
+      return {
+        stop: "needs-person",
+        cause: "gate-changed-files",
+        step: `${ON_THE_BASE}: HEAD moved from ${from} to ${to}`,
+      };
+    },
+    stopper: { kind: "swap", result: "proof", movedHead: true },
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
   },
 ];

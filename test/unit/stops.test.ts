@@ -137,12 +137,14 @@ describe("validateState", () => {
       phase: "stopped",
       stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
       squash: "0123456789abcdef0123456789abcdef01234567",
+      swap: { kind: "off", why: "no-test-command" },
     });
     expect(validateState(squashed)).toEqual(squashed);
     const stopped = sampleState({
       phase: "stopped",
       steps: [sampleStep(), sampleStep({ seq: 2, exitCode: null, spawnError: "spawn sh ENOENT" })],
       stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
+      swap: { kind: "off", why: "not-one-command" },
       inFlight: {
         seq: 3,
         kind: "build",
@@ -258,6 +260,7 @@ describe("validateState", () => {
     ["version 31, from before a run recorded where the refs lead", { version: 31 }, notNow(31)],
     ["version 32, from before a run kept which refs moved", { version: 32 }, notNow(32)],
     ["version 33, from before a run recorded what info/exclude names", { version: 33 }, notNow(33)],
+    ["version 34, from before a run ran the swap check", { version: 34 }, notNow(34)],
     ["no mark of its steps", { stepMark: undefined }, /stepMark is not a whole number/],
     ["a mark that is no whole number", { stepMark: 6.5 }, /stepMark is not a whole number/],
     ["a list of processes a step left with none", left({ left: [] }), /stop\.left is not a list of processes/],
@@ -1250,5 +1253,162 @@ describe("parseState", () => {
 
   test("refuses text that is not JSON", () => {
     expect(() => parseState("{")).toThrow(/^not JSON: /);
+  });
+});
+
+describe("validateState: the swap check", () => {
+  const GREEN = { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" } as const;
+  const OUTCOMES = { "assertion-failed": 1, "exception-failed": 0, passed: 2, "cannot-run": 0, indeterminate: 0 };
+  /** A summary of a swap report, with `fields` replaced. */
+  function summary(fields: Record<string, unknown> = {}) {
+    return {
+      result: "proof",
+      reason: null,
+      runner: "vitest",
+      lockfileChanged: false,
+      outcomes: { ...OUTCOMES },
+      truncated: false,
+      ...fields,
+    } as const;
+  }
+  const SWAP_STEP = sampleStep({ kind: "swap", iteration: 1, command: "test", swap: summary() as never });
+  /** A run stopped green after its swap check ended with `swap`. */
+  function greenWith(swap: unknown) {
+    return { phase: "stopped", stop: GREEN, steps: [SWAP_STEP], swap } as never;
+  }
+
+  test.each<[string, object]>([
+    ["green, with the swap check off", greenWith({ kind: "off", why: "no-test-command" })],
+    ["green, with a proof", greenWith({ kind: "checked", ...summary() })],
+    [
+      "green, with no-proof and its reason",
+      greenWith({ kind: "checked", ...summary({ result: "no-proof", reason: "cannot-run" }) }),
+    ],
+    [
+      "stopped for a person on tests-do-not-detect-change after the swap check",
+      {
+        phase: "stopped",
+        stop: { stop: "needs-person", cause: "tests-do-not-detect-change", step: "s" },
+        steps: [SWAP_STEP],
+        swap: { kind: "checked", ...summary({ result: "tests-do-not-detect-change" }) },
+      },
+    ],
+    [
+      "stopped by the look at what git shows after its swap check",
+      {
+        phase: "stopped",
+        stop: { stop: "terminal", cause: "git-error", step: "s" },
+        steps: [SWAP_STEP],
+        swap: { kind: "checked", ...summary() },
+      },
+    ],
+    ...(["gate-command-changed", "gate-changed-files"] as const).map(
+      (cause): [string, object] =>
+        [
+          `stopped ${cause} by the swap check, with no result settled`,
+          {
+            phase: "stopped",
+            stop: { stop: "needs-person", cause, step: "s" },
+            steps: [{ ...SWAP_STEP, gateChanges: ['file "a"'], changedFiles: ["b"], writtenFiles: [] }],
+          },
+        ] satisfies [string, object],
+    ),
+    [
+      "at the swap check",
+      {
+        phase: "swap",
+        iteration: 1,
+        gateTimeoutsMs: [1, 1],
+        testFirst: { mode: "never", command: 1, entryTests: 2, result: null },
+      },
+    ],
+  ])("accepts a run %s", (_name, overrides) => {
+    const state = { ...sampleState(), ...(overrides as object) };
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test.each([
+    ["green with no swap settled", { phase: "stopped", stop: GREEN }, /its swap check is not settled/],
+    [
+      "a swap settled on a run that has not stopped",
+      { swap: { kind: "off", why: "no-test-command" } },
+      /swap is set, and the run has not passed its last check/,
+    ],
+    ["a swap of an unknown kind", greenWith({ kind: "maybe" }), /swap\.kind is not off or checked/],
+    ["a swap off for an unknown reason", greenWith({ kind: "off", why: "busy" }), /swap\.why is not a known reason/],
+    ["an unknown result", greenWith({ kind: "checked", ...summary({ result: "pass" }) }), /swap\.result is not/],
+    [
+      "a reason with a proof",
+      greenWith({ kind: "checked", ...summary({ reason: "cannot-run" }) }),
+      /swap\.reason is set, and the result proof has none/,
+    ],
+    [
+      "no reason with no-proof",
+      greenWith({ kind: "checked", ...summary({ result: "no-proof" }) }),
+      /swap\.reason is not a swap check reason/,
+    ],
+    ["an unknown runner", greenWith({ kind: "checked", ...summary({ runner: "mocha" }) }), /swap\.runner/],
+    [
+      "a negative count",
+      greenWith({ kind: "checked", ...summary({ outcomes: { ...OUTCOMES, passed: -1 } }) }),
+      /swap\.outcomes\.passed is not an integer >= 0/,
+    ],
+    [
+      "an unknown outcome",
+      greenWith({ kind: "checked", ...summary({ outcomes: { ...OUTCOMES, skipped: 1 } }) }),
+      /swap\.outcomes has an unknown outcome "skipped"/,
+    ],
+    [
+      "a lockfileChanged that is not a boolean",
+      greenWith({ kind: "checked", ...summary({ lockfileChanged: 1 }) }),
+      /lockfileChanged/,
+    ],
+    [
+      "green with tests-do-not-detect-change",
+      greenWith({ kind: "checked", ...summary({ result: "tests-do-not-detect-change" }) }),
+      /tests-do-not-detect-change and a stop on it after the swap check do not go together/,
+    ],
+    [
+      "a stop on tests-do-not-detect-change after the swap check with another result",
+      {
+        phase: "stopped",
+        stop: { stop: "needs-person", cause: "tests-do-not-detect-change", step: "s" },
+        steps: [SWAP_STEP],
+        swap: { kind: "checked", ...summary() },
+      },
+      /do not go together/,
+    ],
+    [
+      "the swap check with no test command",
+      { phase: "swap", iteration: 1, gateTimeoutsMs: [1, 1] },
+      /phase is swap, and the run found no test command/,
+    ],
+    [
+      "the swap check with no measured time limits",
+      { phase: "swap", iteration: 1, testFirst: { mode: "never", command: 1, entryTests: 2, result: null } },
+      /phase is swap, and the run has no gate timeouts/,
+    ],
+    [
+      "a swap summary on a step that is not the swap check",
+      { steps: [sampleStep({ kind: "check", swap: summary() as never })] },
+      /steps\[0\]\.swap is set, and the step is not the swap check/,
+    ],
+    [
+      "a swap settled on a run that stopped in the swap check",
+      {
+        phase: "stopped",
+        stop: { stop: "terminal", cause: "check-error", step: "s" },
+        steps: [SWAP_STEP],
+        swap: { kind: "checked", ...summary() },
+      },
+      /swap is set, and the run has not passed its last check/,
+    ],
+    [
+      "a step with no swap field",
+      { steps: [{ ...sampleStep(), swap: undefined }] },
+      /steps\[0\]\.swap is not an object/,
+    ],
+  ])("refuses %s", (_name, overrides, message) => {
+    expect(() => validateState({ ...sampleState(), ...(overrides as object) })).toThrow(message);
   });
 });

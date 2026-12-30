@@ -40,7 +40,7 @@ fix the cause.
 | `review-requested`           | Pharn Guard says that only a person can accept the change.               | Review the branch.                                                               |
 | `split-requested`            | Pharn Guard says that the change is too large.                           | Split the task.                                                                  |
 | `non-test-change`            | The test turn changed a file that is not a test.                         | Read the change, then run again.                                                 |
-| `tests-do-not-detect-change` | The test turn wrote no test, or all its tests passed already.            | Check that the work is not done yet. Say in the task what should change.         |
+| `tests-do-not-detect-change` | The test turn wrote no test, all its tests passed already, or [the run's changed tests also pass on the old code](./gate.md#the-swap-check). | Check that the work is not done yet. Say in the task what should change. After a swap check, read the tests: if they are right, as in a refactor, take the branch yourself. |
 | `tests-not-red`              | The new tests failed for the wrong reason: they do not load, for example. | Look at the test output, then run again.                                         |
 
 ## `blocked-at-entry`

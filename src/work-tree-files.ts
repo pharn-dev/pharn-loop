@@ -117,6 +117,32 @@ export function removeStamp(root: string): void {
 }
 
 /**
+ * The directory beside the worktree at `root` that holds the swap check's base tree while that check runs
+ * (src/gate/swap.ts). Its last part is not the run's id alone, so nothing takes it for the run's worktree.
+ */
+export function swapPath(root: string): string {
+  return `${root}.swap`;
+}
+
+/**
+ * Removes the swap check's directory beside the worktree at `root`, with whatever a check that did not end left in it:
+ * nothing when there is none. A directory in it that the tests made read-only is opened first, a symbolic link is removed
+ * and never followed. Throws when it cannot be removed, and before it removes anything when another file system is mounted
+ * in it, whose files would go too.
+ */
+export function removeSwap(root: string): void {
+  const dir = swapPath(root);
+  const there = lstatSync(dir, { throwIfNoEntry: false });
+  if (there === undefined) return;
+  if (there.isDirectory()) {
+    openDirectories(dir, []);
+    const mounted = mountPointIn(dir);
+    if (mounted !== null) throw new Error(`another file system is mounted at ${mounted}`);
+  }
+  rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+}
+
+/**
  * True when anything below `root`, its own `.git` left out, was made, changed, renamed or moved there after the mark
  * `markIdle` made beside it, or at the same time: no one can set a change time back, and both times come from the clock
  * of the file system that holds them. True as well when there is no mark, or when `root` is on another file system than

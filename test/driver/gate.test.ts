@@ -1015,6 +1015,7 @@ describe("resume", () => {
       phase: "check",
       stop: null,
       squash: null,
+      swap: null,
       // The driver that wrote it is gone: the process id names a process that started at another time.
       driverPid: process.pid,
       driverStart: "Thu Jan  1 00:00:00 2026",
@@ -1047,6 +1048,7 @@ describe("resume", () => {
       phase: "check",
       stop: null,
       squash: null,
+      swap: null,
       driverPid: process.pid,
       driverStart: "Thu Jan  1 00:00:00 2026",
       checker: { ...ran.state.checker, version: "0.12.0" },
@@ -1078,6 +1080,7 @@ describe("resume", () => {
       phase: "check",
       stop: null,
       squash: null,
+      swap: null,
       driverPid: process.pid,
       driverStart: "Thu Jan  1 00:00:00 2026",
       checker: {
@@ -1125,6 +1128,7 @@ describe("resume", () => {
       phase: "check",
       stop: null,
       squash: null,
+      swap: null,
       driverPid: process.pid,
       driverStart: "Thu Jan  1 00:00:00 2026",
     };
