@@ -38,6 +38,7 @@ import {
   readRunState,
   runCli,
   stepTrace,
+  stopShown,
   TEST_COVERAGE,
   TEST_LCOV,
   WRITES_COVERAGE,
@@ -713,11 +714,16 @@ describe("the reports before a round", () => {
     };
 
     const state = await startRun(run, failing);
+    const why = "cannot read the work tree without its reports before this step: fatal: forced";
     expect(state.stop).toEqual({
       stop: "terminal",
       cause: "git-error",
       step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+      why,
     });
+    expect(await stopShown(repo, state.id)).toBe(
+      `stop: terminal (git-error): gate ${JSON.stringify(gate)} (iteration 1): ${why}`,
+    );
     expect(state.inFlight).toBeNull();
     expect(state.steps.map((step) => step.kind)).toEqual(["setup", "entry", "check", "build", "setup"]);
     // The command ran at entry only, and no check read the report setup left.
@@ -752,11 +758,16 @@ describe("the reports before a round", () => {
     };
 
     const state = await startRun(run, failing);
+    const why = "cannot read the work tree without its reports before this step: EACCES";
     expect(state.stop).toEqual({
       stop: "terminal",
       cause: "git-error",
       step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+      why,
     });
+    expect(await stopShown(repo, state.id)).toBe(
+      `stop: terminal (git-error): gate ${JSON.stringify(gate)} (iteration 1): ${why}`,
+    );
     expect(state.inFlight).toBeNull();
     expect(state.steps.map((step) => step.kind)).toEqual(["setup", "entry", "check", "build", "setup"]);
     // The command ran at entry only, and the report setup left is still there: no check read it.

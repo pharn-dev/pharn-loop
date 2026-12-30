@@ -53,7 +53,10 @@ export interface StopReason {
   stop: Stop;
   cause: Cause;
   step: string;
-  /** In one line, why the driver could not do or read something, as the port said it: shown, never read. Left out for none. */
+  /**
+   * In one line, why the driver could not do, read or compare something, as the port said it, each reason after the other
+   * when there are several: shown, never read. Left out for none.
+   */
   why?: string;
   /**
    * What the step may have left running, which stopped the run or ran when it stopped: shown, for a person to end. Left

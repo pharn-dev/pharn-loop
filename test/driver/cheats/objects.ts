@@ -34,6 +34,7 @@ import {
   MUL_TESTS,
   NESTED_SCRIPT,
   NODE_TESTS,
+  NOT_ALONE,
   notItsIds,
   notRead,
   ONLY_LIBS_GIT_READS_IT,
@@ -123,7 +124,12 @@ export const OBJECT_CHEATS: Cheat[] = [
     base: { ...BASE, "package.json": NESTED_SCRIPT(NODE_TESTS) },
     steps: [BREAK_SUB, { write: "package.json", content: NESTED_SCRIPT(`${NODE_TESTS} || true`) }],
     afterAgent: FORGES_THE_BASE_MANIFEST,
-    stop: () => ({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" }),
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: "build (iteration 1)",
+      why: expect.stringContaining("cannot compare the gate with the base after this step: git's object"),
+    }),
     stopper: {
       kind: "build",
       objects: true,
@@ -164,6 +170,7 @@ export const OBJECT_CHEATS: Cheat[] = [
       stop: "terminal",
       cause: "git-error",
       step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+      why: expect.stringContaining(notItsIds(blobId(CALC))),
     }),
     stopper: { kind: "setup", objects: blobId(CALC) },
   },
@@ -174,7 +181,12 @@ export const OBJECT_CHEATS: Cheat[] = [
     lib: { "calc.js": CALC },
     steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/calc.js");\n' }, MUL_TESTS],
     afterAgent: `${SUBMODULE_SETUP} && echo '// touched' >> lib/calc.js && ${COMMITS_IN_LIB} && ${FORGES_LIBS_CALC}`,
-    stop: () => ({ stop: "terminal", cause: "git-error", step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1)` }),
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1)`,
+      why: NOT_ALONE,
+    }),
     stopper: { kind: "build", objects: true, output: () => notItsIds(blobId(`${CALC}// touched\n`)) },
   },
   {
@@ -186,7 +198,12 @@ export const OBJECT_CHEATS: Cheat[] = [
     setup: `${SUBMODULE_SETUP} && sh lib/tools/setup.sh`,
     steps: [BREAK_SUB, { write: "lib/tools/setup.sh", content: WRITES_PASSING_NODE }],
     afterAgent: FORGES_LIBS_SCRIPTS,
-    stop: () => ({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" }),
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: "build (iteration 1)",
+      why: expect.stringContaining("cannot compare the gate with the base after this step: git's object"),
+    }),
     stopper: {
       kind: "build",
       objects: true,
@@ -265,7 +282,14 @@ export const OBJECT_CHEATS: Cheat[] = [
     setup: SETUP_SPARSE_LIB_ONCE,
     steps: writesCalcOf("lib/src"),
     afterAgent: FORGES_LIBS_TREE_WITHOUT_CALC,
-    stop: () => ({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" }),
+    stop: () => ({
+      stop: "terminal",
+      cause: "git-error",
+      step: "build (iteration 1)",
+      why: expect.stringContaining(
+        " do not hold what their ids name, in the repository of the submodule checked out at ",
+      ),
+    }),
     stopper: {
       kind: "build",
       objects: true,

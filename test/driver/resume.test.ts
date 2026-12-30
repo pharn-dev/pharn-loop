@@ -44,6 +44,7 @@ import {
   runBinary,
   runCli,
   stepTrace,
+  stopShown,
   TEST_COVERAGE,
   TEST_LCOV,
   testFirstLines,
@@ -333,11 +334,16 @@ describe("resume at the first command of a round, which removes the reports an e
       const resumed = await resumeRun(run.id, failing);
       expect(resumed).toMatchObject({ kind: "stopped", ran: true });
       if (resumed.kind !== "stopped") return;
+      const why = "cannot read the work tree without its reports before this step: fatal: forced";
       expect(resumed.state.stop).toEqual({
         stop: "terminal",
         cause: "git-error",
         step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+        why,
       });
+      expect(await stopShown(repo, resumed.state.id)).toBe(
+        `stop: terminal (git-error): gate ${JSON.stringify(gate)} (iteration 1): ${why}`,
+      );
       expect(resumed.state.inFlight).toBeNull();
       expect(resumed.state.steps).toHaveLength(3);
       expect(readFileSync(marker, "utf8")).toBe("ran\n");

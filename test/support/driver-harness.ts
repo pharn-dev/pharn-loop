@@ -172,6 +172,12 @@ export function fixtureRunsDir(repo: FixtureRepo): string {
   return runsDir(join(repo.dir, ".git"));
 }
 
+/** The line with which `status` says how the run `id` stopped. */
+export async function stopShown(repo: FixtureRepo, id: string): Promise<string> {
+  const { stdout } = await runCli(["status", id], repo);
+  return stdout.split("\n").find((line) => line.startsWith("stop: ")) ?? stdout;
+}
+
 export function readRunState(repo: FixtureRepo, id: string): RunState {
   return parseState(readFileSync(join(fixtureRunsDir(repo), id, "state.json"), "utf8"));
 }

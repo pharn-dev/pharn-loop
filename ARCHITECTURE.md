@@ -157,6 +157,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.
 5. **Stop.** The run ends in one stop from a closed list, with a cause from a second closed list.
+   A stop on something the driver could not read or compare also says why, in `status` too: that text is
+   shown, and nothing reads it.
    On `green` the iterations are squashed into one commit, in three steps. Once the last check passed, the
    driver makes the squash commit, with a random trailer so that no turn can know its id, and keeps it under a ref of
    the run's own. Then it looks at what git in the

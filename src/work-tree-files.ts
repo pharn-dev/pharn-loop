@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname } from "node:path";
-import { pathBytes } from "./git.js";
+import { pathBytes, pathText } from "./git.js";
 
 // What a gate round does to the files of a run's worktree before it checks the turn's commit out (CORE-1266). `git.ts`
 // checks first that the directory is the run's own worktree. Every name is read as its bytes, no symbolic link is
@@ -164,7 +164,8 @@ export function openDirectories(
     try {
       accessSync(dir, constants.W_OK | constants.X_OK);
     } catch {
-      throw new Error(`cannot remove what ${dir.toString()} holds: the run's user does not own it and cannot write it`);
+      const what = JSON.stringify(pathText(dir));
+      throw new Error(`cannot remove what ${what} holds: the run's user does not own it and cannot write it`);
     }
   };
   const top = Buffer.from(root);

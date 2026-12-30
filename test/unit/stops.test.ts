@@ -20,6 +20,24 @@ const left = (more: Record<string, unknown>): Record<string, unknown> => ({
 
 const USAGE = { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 0, costUsd: 0.5 };
 
+describe("why a run stopped", () => {
+  const stopped = (more: Record<string, unknown>) =>
+    sampleState({
+      phase: "stopped",
+      stop: { stop: "terminal", cause: "git-error", step: "build (iteration 1)", ...more },
+      steps: [sampleStep({ kind: "build", iteration: 1 })],
+    });
+
+  test("is kept with a git-error, and a state of a run that recorded none is read too (CORE-1659)", () => {
+    expect(validateState(stopped({ why: "bad object" })).stop?.why).toBe("bad object");
+    expect(validateState(stopped({})).stop?.why).toBeUndefined();
+  });
+
+  test("is a text", () => {
+    expect(() => validateState(stopped({ why: 1 }))).toThrow(StateError);
+  });
+});
+
 describe("the closed lists", () => {
   test("the stops are exactly the five of the design", () => {
     expect([...STOPS]).toEqual(["green", "cap", "terminal", "needs-person", "blocked-at-entry"]);

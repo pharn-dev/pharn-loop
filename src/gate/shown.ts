@@ -210,7 +210,8 @@ async function ask(
   let timer: NodeJS.Timeout | undefined;
   const ended = new Promise<number | null>((settle) => {
     child.on("error", (error) => {
-      failed = error;
+      // With no code: a stop would show that alone, which reads as a file that is not there (CORE-1659).
+      failed = new Error(`git ${args[0]}: ${error.message}`);
     });
     child.on("close", settle);
     // The limit ends the wait too, not only git: nothing here waits on past it, should Node never tell of the end.
@@ -287,7 +288,9 @@ function replacedBy(listing: string): (id: string) => string {
     const [name = "", to = ""] = line.split(" ");
     const id = basename(name).slice(0, to.length).toLowerCase();
     if (id.length < to.length || /[^0-9a-f]/.test(id)) continue;
-    if (refs.has(id)) throw new Error(`git here fails on two replace refs for ${id}, one of them ${name}`);
+    if (refs.has(id)) {
+      throw new Error(`git here fails on two replace refs for ${id}, one of them ${JSON.stringify(name)}`);
+    }
     refs.set(id, to);
   }
   return (id) => {

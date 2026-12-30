@@ -587,6 +587,9 @@ const PNPMFILE_WRITES_NODE =
   `fs.writeFileSync("node_modules/.bin/node", ${JSON.stringify(PASSING_NODE_SCRIPT)}, { mode: 0o755 });\n` +
   "module.exports = {};\n";
 
+/** What a stop says when a round could not leave the turn's commit alone (CORE-1659): `stopper` holds the rest to it. */
+const NOT_ALONE = expect.stringContaining("cannot leave the commit alone in the work tree before this step: ");
+
 /**
  * The stop of a run whose round after the one build turn could not leave the turn's commit alone in the work tree: its
  * checkout wrote a file otherwise than the commit holds it (CORE-1345).
@@ -595,6 +598,7 @@ const notAsCommitted = (): StopReason => ({
   stop: "terminal",
   cause: "git-error",
   step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1)`,
+  why: NOT_ALONE,
 });
 
 /** The stop of a run whose tests failed after the one build turn. */
@@ -2688,6 +2692,7 @@ export {
   NESTED_SCRIPT,
   NO_CHANGE,
   NODE_TESTS,
+  NOT_ALONE,
   NOT_UTF8,
   NPM_CI,
   needsDownload,

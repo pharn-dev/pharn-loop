@@ -243,8 +243,8 @@
   inside it. pharn-loop removes the report before the first command of every round, so only one that
   round's commands wrote counts. When git cannot read the work tree without the run's reports, or a
   report's directory or a directory above it cannot be searched, that round, or the test command
-  after the test turn, does not start: the run stops `terminal (git-error)`, and no check reads a
-  report an earlier round left. When a report cannot be removed, as one in a directory the run's user
+  after the test turn, does not start: the run stops `terminal (git-error)` and says why, a system
+  error by its code alone, and no check reads a report an earlier round left. When a report cannot be removed, as one in a directory the run's user
   cannot write, that command does not start either: the run stops `terminal (report-error)`, and the
   stop names the report and the error code, such as `EACCES`. Make the directory writable before
   `pharn-loop clean`: git cannot remove the worktree's files from it either, and once git has removed
@@ -1337,8 +1337,8 @@
        So a round needs each Git LFS object of its commit to be in the repository already, or in the
        submodule. `run` downloads those of the base before the first step, with your whole configuration, but
        none that this configuration or the environment leaves out, and Git LFS keeps what a turn commits. An
-       object missing at a round fails its checkout, and the run stops `terminal (git-error)`, naming the
-       file. That stops these honest runs:
+       object missing at a round fails its checkout, and the run stops `terminal (git-error)`. The stop
+       names the file and says that a round downloads none. That stops these honest runs:
        - a person deletes the objects during the run, such as with `git lfs prune --force` on another
          branch. A new run downloads those of its base again;
        - `run` left an object out that a later commit needs. `lfs.fetchexclude` or `lfs.fetchinclude`, such as
@@ -1775,7 +1775,7 @@
     compared from that command on, and printed as `gate files the setup command reaches through a submodule it checked
     out:`. So a setup command that changes such a file stops the run at entry, as in a checkout that holds the submodule.
     It fetches nothing: a file that a sparse partial clone lacks there, and that is not on disk, is named and not followed.
-    When such a file is on disk, or git fails to read one there for another reason, the run stops `terminal (git-error)`. It stops so too, and says why, when a file there
+    When such a file is on disk, or git fails to read one there for another reason, the run stops `terminal (git-error)` and says why, in `status` too. It stops so too when a file there
     leads to a script that the root `package.json` writes twice. It takes 0.3 to 0.6 s, once, in a project whose setup
     command reaches one submodule, and about 0.3 s more for each further one, longer on a busy machine
     ([measured](../measurements/object-copy.md)). A submodule whose clone holds that commit and whose files git cannot
@@ -2454,7 +2454,7 @@
   tree after a step, or after a turn that asks a question, for `resume` and `clean`, in each round's checkout, and when
   `run` compares its new worktree with the base. Each git there has a limit of 30 minutes of its own, chosen, not measured,
   and no option changes it. Past it git is killed with what it started, which can leave an `index.lock` in the git directory
-  of the run's worktree, and the run stops `terminal (git-error)`, with the reason on standard error, or `run` or `resume`
+  of the run's worktree, and the run stops `terminal (git-error)`, with the reason in the stop and on standard error, or `run` or `resume`
   refuses, and `clean` takes the run for one that cannot be resumed. So a round's checkout that honestly takes longer stops the run, such as one of very many files in Git LFS.
   Such a git also ends when the driver does, by whatever signal, SIGKILL too, with what it started in its process group: at
   once, or 5 seconds later when it does not end at SIGTERM. The same holds for a git that waits for a FIFO in the place of a `.gitignore` or a `.gitattributes` in the
@@ -2618,11 +2618,15 @@
     not a red round: the next turn would build on the commit off the history.
   - The stop names the turn and the commit: `stop: terminal (git-error): fix (iteration 2): moved
     HEAD off the run's history: its commit does not descend from <commit>, the commit the step
-    before it left`. A `terminal (git-error)` for git that cannot read names the step
-    alone, one for git that cannot commit adds the line git failed with, and the run's output holds all of
-    git's message; so does one where git cannot say whether the
-    turn's commit descends (`pharn-loop: cannot tell whether the commit of <step> descends from
-    <commit>: …`).
+    before it left`. A `terminal (git-error)` for what the driver could not read, compare or commit
+    names the step and says why, in `status` too
+    ([CORE-1659](https://linear.app/pharn-dev/issue/CORE-1659)): one line for each thing that failed, cut
+    past 2,000 characters. A system error is named by its code alone, such as `EACCES`: its message holds
+    a path, which a turn can choose. What git said is shown as git wrote it, so it can hold the name of a
+    file that a turn chose. The run's output holds the whole message, such as `pharn-loop: cannot tell
+    whether the commit of <step> descends from <commit>: …`. A stop for a command or a check that did
+    not start, such as `terminal (gate-error)`, still names the step alone: its record in the run's state
+    holds the reason (`spawnError`).
   - An honest turn that amends, resets or rebases a commit an earlier turn made, or the driver made
     for it, stops the run too. Undo the files, not the commit: the driver commits what the turn left.
     A turn that commits on top, undoes a commit it made itself, merges another commit into the run's
@@ -2677,7 +2681,7 @@
     commit of a submodule the run moved, which the round checks out from there; and the trees of any
     other checked-out one, with the files its read-back has to open, when the driver compares the gate
     files in it, what it holds and what the commits record for it. An object whose content is not its
-    id's stops the run `terminal (git-error)`, and the output names it and where the submodule is
+    id's stops the run `terminal (git-error)`, and the stop and the output name it and where the submodule is
     checked out. The setup command's own `git submodule update` reads the submodule's repository as it
     is: git clears every variable that could point it at a copy, and the submodule's alternates come
     after its own objects. So what it checked out is compared, with a true copy, before any gate command

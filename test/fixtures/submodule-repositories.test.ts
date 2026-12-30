@@ -287,7 +287,8 @@ describe("what a turn changed so that git takes the directory for no repository,
   test.runIf(process.platform === "linux")("one whose name is not UTF-8 is refused, and says so", () => {
     const { top, dir, renew } = cloned(source());
     renameSync(dir, Buffer.concat([Buffer.from(join(top, "modules/caf")), Buffer.of(0xe9)]));
-    expect(renew).toThrow("the name of a directory in it is not UTF-8");
+    const modules = JSON.stringify(join(top, "modules"));
+    expect(renew).toThrow(`cannot read ${modules}: the name of a directory in it is not UTF-8`);
   });
 
   test("modules/ itself is none, whatever is in it", () => {

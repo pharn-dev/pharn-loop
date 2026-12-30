@@ -24,11 +24,13 @@ import {
   readRunLog,
   readRunState,
   runCli,
+  stopShown,
   TEST_COVERAGE,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { type FakePharnGuard, fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo, findsAnyLetterCase } from "../support/fixture-repo.js";
+import { forgeObject } from "../support/forged-tree.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 
 const TASK = "Make the feature";
@@ -710,7 +712,9 @@ describe("the driver", () => {
     });
     const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
     const state = await startRun(options, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = "cannot compare the gate with the base after this step: bad object";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(state.steps.at(-1)).toMatchObject({ kind: "build", gateChanges: null });
     expect(ports.collected()).toContain(
       "pharn-loop: cannot compare the gate with the base after build (iteration 1): bad object\n",
@@ -762,10 +766,56 @@ describe("the driver", () => {
       },
     });
     const state = await startRun(fixtureRun(repo, { task: TASK, setup: "true", gates: [WRITES_COVERAGE] }), ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true"' });
+    const why = "cannot tell what the setup command reaches in the submodules: bad object";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true"', why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): setup "true": ${why}`);
     expect(ports.collected()).toContain(
       "pharn-loop: cannot tell what the setup command reaches in the submodules: bad object\n",
     );
+  });
+
+  /**
+   * The state of a run whose setup command checks lib out and runs its setup.sh, which holds `script`, with `package.json`
+   * as `pkg`: the checkout the run starts in does not hold lib. `spoil` gets lib's repository.
+   */
+  async function reachedInLib(script: string, pkg: string, spoil: (lib: FixtureRepo) => void = () => {}) {
+    const lib = createFixtureRepo({ "setup.sh": script });
+    onTestFinished(lib.cleanup);
+    const repo = newRepo({ "package.json": pkg });
+    repo.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib.dir, "lib");
+    repo.git("commit", "--quiet", "--message", "lib");
+    repo.git("submodule", "--quiet", "deinit", "--force", "lib");
+    // Else `run` reads lib's commit in the repository that deinit leaves there.
+    rmSync(join(repo.dir, ".git/modules/lib"), { recursive: true });
+    spoil(lib);
+    const setup = "git -c protocol.file.allow=always submodule --quiet update --init && sh lib/setup.sh";
+    const gate = ["--gate", WRITES_COVERAGE, "--coverage", TEST_COVERAGE];
+    const { state } = await run(repo, "true", ["--setup", setup, ...gate]);
+    expect(state.steps.map(({ kind }) => kind)).toEqual(["setup"]);
+    return { repo, state, step: `setup ${JSON.stringify(setup)}` };
+  }
+
+  test("says in the stop and in status that git cannot read a file the setup command reaches there (CORE-1659)", async () => {
+    const script = ":\n";
+    const { repo, state, step } = await reachedInLib(script, manifest(SCRIPTS), (lib) => {
+      // git checks the file out whole, and cannot give it to the driver.
+      forgeObject(lib, lib.git("rev-parse", "HEAD:setup.sh").trim(), script, "blob", 1000);
+    });
+    const why =
+      "cannot tell what the setup command reaches in the submodules: git cat-file --batch ended inside an object";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step, why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): ${step}: ${why}`);
+  });
+
+  test("says in the stop and in status that a script the setup command reaches there is written twice (CORE-1659)", async () => {
+    const twice = `{"name":"p","scripts":{"test":${JSON.stringify(WRITES_COVERAGE)},"hooks":"true","hooks":"false"}}\n`;
+    const { repo, state, step } = await reachedInLib("false && npm run hooks\n:\n", twice);
+    const said = 'writes twice a script or key the run compares with the base, in package.json script "hooks"';
+    const why = expect.stringMatching(
+      new RegExp(`^cannot tell what the setup command reaches in the submodules: .*${said}`),
+    );
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step, why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): ${step}: ${state.stop?.why}`);
   });
 
   test("a setup command that fails is not asked about (CORE-1603)", async () => {
@@ -926,9 +976,36 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
         gitSettingChanges: async () => [],
       });
       const state = await startRun(fixtureRun(repo, { task: TASK, setup: "true", gates: [WRITES_COVERAGE] }), ports);
-      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step });
+      const why = `cannot read the ${fails === "repository" ? "repository's" : "submodules'"} git settings before this step: bad config`;
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step, why });
+      expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): ${step}: ${why}`);
       expect(state.steps.map(({ kind }) => kind).slice(-last.length)).toEqual(last);
       expect(ports.collected()).toContain(`pharn-loop: cannot read ${what}: bad config\n`);
+    },
+  );
+
+  test.each<[string, Partial<Ports>]>([
+    [
+      "ignored gate files",
+      {
+        ignoredGateFiles: () => {
+          throw new Error("bad entry");
+        },
+      },
+    ],
+    ["replace refs", { replacedObjects: () => Promise.reject(new Error("bad entry")) }],
+  ])(
+    "nor does the first agent turn start when the %s cannot be read, and the stop says why (CORE-1659)",
+    async (what, broken) => {
+      const repo = newRepo();
+      const ports = fixturePorts(repo, broken);
+      const state = await startRun(fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] }), ports);
+      const step = "build (iteration 1)";
+      const why = `cannot read the ${what} before this step: bad entry`;
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step, why });
+      expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): ${step}: ${why}`);
+      expect(state.steps.filter(({ kind }) => kind === "build")).toEqual([]);
+      expect(ports.collected()).toContain(`pharn-loop: cannot read the ${what} before ${step}: bad entry\n`);
     },
   );
 
@@ -936,7 +1013,9 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     const repo = newRepo();
     const ports = fixturePorts(repo, { gitSettingChanges: () => Promise.reject(new Error("bad config")) });
     const state = await startRun(fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] }), ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = "cannot read the repository's git settings after this step: bad config";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(state.steps.at(-1)).toMatchObject({ kind: "build", gateChanges: null, tree: null, commit: state.base });
     expect(state.gitSettingChanges).toBeNull();
     expect(ports.collected()).toContain(
@@ -1519,7 +1598,9 @@ describe("the refs a gate command compares with (CORE-1619)", () => {
     const ports = fixturePorts(repo, broken);
     const options = fixtureRun(repo, { task: TASK, agent: agent(CHANGES), gates: [WRITES_COVERAGE] });
     const state = await startRun(options, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    const why = `cannot read the refs ${when} this step: bad ref`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
     expect(state.steps.filter(({ kind }) => kind === "build")).toHaveLength(last === null ? 0 : 1);
     expect(ports.collected()).toContain(`pharn-loop: cannot read the refs ${when} build (iteration 1): bad ref\n`);
   });

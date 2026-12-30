@@ -29,6 +29,7 @@ import {
   printedRunId,
   readRunState,
   runCli,
+  stopShown,
   WRITES_COVERAGE,
   WRITES_FEATURE,
   writeRunState,
@@ -1555,7 +1556,9 @@ describe("the submodules port, when git cannot read them", () => {
 
       const state = await startRun(run, ports);
 
-      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+      const why = "cannot read the submodules before this step: bad object";
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+      expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0"]);
       expect(agent.sessions()).toBe(0);
       expect(state.submodulesBeforeTurns).toBeNull();
@@ -1591,7 +1594,9 @@ describe("the submodules port, when git cannot read them", () => {
 
       const state = await startRun(run, ports);
 
-      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+      const why = `${said} this step: bad object`;
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+      expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
       expect(trace(state)).toEqual(steps);
       expect(state.squash).toBeNull();
       expect(ports.collected()).toContain(`pharn-loop: ${said} build (iteration 1): bad object\n`);
@@ -1615,7 +1620,9 @@ describe("the submodules port, when git cannot read them", () => {
 
       const state = await startRun(run, ports);
 
-      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+      const why = "cannot compare the submodules with the commit of this step: bad object";
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+      expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): build (iteration 1): ${why}`);
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
       expect(calls).toBe(2);
       expect(state.submodulesBeforeTurns).toEqual({});

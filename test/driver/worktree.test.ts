@@ -373,6 +373,22 @@ describe("a run's worktree and branch", () => {
     expect(repo.git("status", "--porcelain")).toBe("");
   });
 
+  test("a turn's link among the refs that the system cannot follow stops the run with the system's code, not the link's name (CORE-1659)", async () => {
+    const repo = newRepo();
+    // The name of a file ends at 255 bytes.
+    const agent = `${WRITES_FEATURE}; ln -s "$(printf %0300d 0)" "$(git rev-parse --git-common-dir)/refs/heads/the run is green"`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: "build (iteration 1): not committed: ENAMETOOLONG",
+    });
+    expect(ran.stdout).not.toContain("the run is green");
+    expect(ran.stderr).toMatch(/cannot commit build \(iteration 1\): ENAMETOOLONG: .*\/refs\/heads\/the run is green'/);
+  });
+
   test.each<[string, string, string, (repo: FixtureRepo) => void]>([
     [
       "has HEAD of the checkout name the run's branch",

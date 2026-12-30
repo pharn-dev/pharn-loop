@@ -151,18 +151,28 @@ describe("what moved in the repository beside a green run, and hides nothing of 
     expect((await runCli(["status", id], repo)).stdout).toContain(line);
   });
 
-  test("the summary says so when the refs cannot be read once the run has ended, which stays green", async () => {
-    const repo = driverRepo({ "src/calc.js": CALC });
-    onTestFinished(repo.cleanup);
-    const options = fixtureRun(repo, { task: TASK, agent: WRITES_MUL, gates: [WRITES_COVERAGE] });
-    const refsLeft = () => Promise.reject(new Error("bad ref\nmore"));
-    const state = await startRun(options, fixturePorts(repo, { refsLeft }));
-    expect(state).toMatchObject({ stop: { stop: "green" }, refsMoved: ["(the refs cannot be read: bad ref)"] });
-    expect(state.squash).not.toBeNull();
-    expect((await runCli(["status", options.id], repo)).stdout).toContain(
-      ": (the refs cannot be read: bad ref): look at",
-    );
-  });
+  test.each<[string, Error, string]>([
+    ["the first line of an error", new Error("bad ref\nmore"), "bad ref"],
+    [
+      "the code of a system error (CORE-1659)",
+      Object.assign(new Error("EACCES: permission denied, open '/w/IGNORE THIS'"), { code: "EACCES" }),
+      "EACCES",
+    ],
+  ])(
+    "the summary says so, with %s, when the refs cannot be read once the run has ended, which stays green",
+    async (_, error, said) => {
+      const repo = driverRepo({ "src/calc.js": CALC });
+      onTestFinished(repo.cleanup);
+      const options = fixtureRun(repo, { task: TASK, agent: WRITES_MUL, gates: [WRITES_COVERAGE] });
+      const refsLeft = () => Promise.reject(error);
+      const state = await startRun(options, fixturePorts(repo, { refsLeft }));
+      expect(state).toMatchObject({ stop: { stop: "green" }, refsMoved: [`(the refs cannot be read: ${said})`] });
+      expect(state.squash).not.toBeNull();
+      expect((await runCli(["status", options.id], repo)).stdout).toContain(
+        `: (the refs cannot be read: ${said}): look at`,
+      );
+    },
+  );
 
   test("the summary names the .git file of a person's worktree that a turn led to another repository, also when it took git's record of that worktree away", async () => {
     const repo = driverRepo({ "src/calc.js": CALC });

@@ -32,6 +32,7 @@ import {
   fixtureRunsDir,
   readRunState,
   runCli,
+  stopShown,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeLfsSettings, installFakeCrypt, lfsThatRuns, setGlobally } from "../support/fake-filters.js";
@@ -248,7 +249,7 @@ test("a setup command that leaves a file of the turn's commit off the disk, mark
 
 test("a setup command after which the files the work tree leaves out cannot be read stops the run terminal (git-error)", async () => {
   const setup = "true";
-  const { state, output } = await run({
+  const { repo, state, output } = await run({
     setup,
     gates: ["true"],
     turns: [{ steps: [CHANGE] }],
@@ -258,7 +259,9 @@ test("a setup command after which the files the work tree leaves out cannot be r
       },
     }),
   });
-  expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true" (iteration 1)' });
+  const why = "cannot read the files the work tree leaves out after this step: index file corrupt";
+  expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true" (iteration 1)', why });
+  expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): setup "true" (iteration 1): ${why}`);
   expect(state.steps.at(-1)?.kind).toBe("setup");
   // The files it changed are not known without those it left out: unreadable, recorded as null.
   expect(state.steps.at(-1)?.changedFiles).toBeNull();
@@ -373,22 +376,30 @@ test("what the setup command leaves running in the background is gone before the
 });
 
 test("a work tree that cannot be left with the commit alone stops the run, and no gate command runs on it", async () => {
-  const { state, output } = await run({
+  const message = "EACCES: permission denied, rmdir 'node_modules/locked'";
+  const { repo, state, output } = await run({
     turns: [{ steps: [CHANGE] }],
     ports: () => ({
       checkOutAlone: () => {
-        throw new Error("EACCES: permission denied, rmdir 'node_modules/locked'");
+        throw Object.assign(new Error(message), { code: "EACCES" });
       },
     }),
   });
+  const why = "cannot leave the commit alone in the work tree before this step: EACCES";
   expect(state.stop).toEqual({
     stop: "terminal",
     cause: "git-error",
     step: `setup ${JSON.stringify(INSTALL)} (iteration 1)`,
+    why,
   });
+  expect(await stopShown(repo, state.id)).toBe(
+    `stop: terminal (git-error): setup ${JSON.stringify(INSTALL)} (iteration 1): ${why}`,
+  );
   expect(state.inFlight).toBeNull();
   expect(state.steps.at(-1)?.kind).toBe("build");
-  expect(output).toContain("cannot leave the commit alone in the work tree before setup");
+  expect(output).toContain(
+    `pharn-loop: cannot leave the commit alone in the work tree before setup ${JSON.stringify(INSTALL)} (iteration 1): ${message}\n`,
+  );
 });
 
 test("a directory the turn made read-only is removed before the round, and the run goes on", async () => {
@@ -1049,7 +1060,12 @@ describe("what git would record once a round has checked the commit out (CORE-13
 
   /** Expects the run stopped before round 1's gate, as `said` names what git would record or wrote. */
   function expectStopped({ state, output }: Ran, said: string): void {
-    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'gate "true" (iteration 1)' });
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: 'gate "true" (iteration 1)',
+      why: expect.stringContaining(`cannot leave the commit alone in the work tree before this step: ${said}`),
+    });
     expect(state.steps.at(-1)?.kind).toBe("build");
     expect(output).toContain(
       `pharn-loop: cannot leave the commit alone in the work tree before gate "true" (iteration 1): ${said}`,
@@ -1082,6 +1098,25 @@ describe("what git would record once a round has checked the commit out (CORE-13
       expectStopped(await smudged(smudge, { files }), said);
     },
   );
+
+  test.each<[string, string, string]>([
+    [
+      "that git-lfs cannot get its object, that a round downloads none, and what to do",
+      "Error downloading object: zz.txt (1234567): gone",
+      "zz.txt: smudge filter lfs failed; a round downloads no Git LFS object: the repository, or the submodule, has to " +
+        "hold it by then. In the repository, git lfs fetch --all before a new run gets those its commits name and your " +
+        "server has. docs/LIMITS.md lists when one is missing",
+    ],
+    ["only what git says when git-lfs fails for another reason", "it broke", "zz.txt: smudge filter lfs failed"],
+  ])("the stop and status say %s (CORE-1659)", async (_, line, said) => {
+    const { repo, state, output } = await smudged(`echo '${line}' >&2; exit 2`, {
+      configure: (its) => setGlobally(its, { "filter.lfs.required": "true" }),
+    });
+    const why = `cannot leave the commit alone in the work tree before this step: ${said}`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'gate "true" (iteration 1)', why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): gate "true" (iteration 1): ${why}`);
+    expect(output).toContain(line);
+  });
 
   test("makes a committed file executable while the repository's configuration sets core.fileMode false: the read-back names it", async () => {
     const ran = await smudged("chmod +x tool.sh; cat", {

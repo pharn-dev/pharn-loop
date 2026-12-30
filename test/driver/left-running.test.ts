@@ -282,6 +282,29 @@ test("a turn whose commit leaves a process too names both in the stop, each once
   expect(state.stop?.goesOn).toBeUndefined();
 }, 60_000);
 
+test("a stop on what the driver could not compare after a turn says that and what the turn left (CORE-1659)", async () => {
+  const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never" }\n' });
+  onTestFinished(repo.cleanup);
+  const ports = fixturePorts(repo, {
+    gateChanges: ({ ignored }) => {
+      if (ignored !== null) throw new Error("bad object");
+      return [];
+    },
+  });
+  const state = await startRun(fixtureRun(repo), {
+    ...ports,
+    agent: {
+      ...ports.agent,
+      run: async (request) => ({
+        ...(await ports.agent.run(request)),
+        left: { why: "it cannot tell the turn's", processes: [] },
+      }),
+    },
+  });
+  const why = "cannot compare the gate with the base after this step: bad object; it cannot tell the turn's";
+  expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)", why });
+}, 60_000);
+
 test("a resume that finds a turn cut off names what it left, by the mark of the driver that is gone", async () => {
   letEndSoon();
   const repo = driverRepo();
