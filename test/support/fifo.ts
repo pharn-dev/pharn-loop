@@ -7,6 +7,11 @@ import { onTestFinished } from "vitest";
  */
 export function plantFifo(path: string): void {
   execFileSync("mkfifo", [path]);
+  letGoOf(path);
+}
+
+/** Lets go each reader of the FIFO at `path`, as plantFifo does, once 10 seconds have passed: for one that is made meanwhile. */
+export function letGoOf(path: string): void {
   const letsGo = 'sleep 10; while [ -p "$1" ]; do : > "$1"; done';
   const child = spawn("/bin/sh", ["-c", letsGo, "sh", path], { stdio: "ignore", detached: true });
   child.unref();

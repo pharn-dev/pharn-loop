@@ -164,7 +164,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    looks for replace refs on them and for refs with the commit's id for a name, and reads the squash's parents and its change once as a person's git does,
    by the branch's name. A difference from what the commits record, which an agent turn can plant beside an
    honest change, stops the run instead. Only then does the run's branch move to the squash, and back when another name in
-   the repository moved with it: the run is then green and not squashed. The look writes
+   the repository moved with it, or when git does not say so in time: the run is then green and not squashed. The look writes
    nothing to the repository. `resume` and `clean` look the same way before they squash a run.
 
 ## Steps that run only when they are needed

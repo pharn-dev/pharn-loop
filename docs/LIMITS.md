@@ -1841,7 +1841,9 @@
       long. Where a pipe stands for another file that git reads, such as `.git/info/exclude`, `.git/packed-refs`, a `.gitignore`
       or `.gitattributes` in the run's worktree or the configuration of a submodule checked out there, the commit of an agent
       turn's work ends after 30 minutes, and after a gate command the run, or its summary, waits until you end it. So does the
-      squash of a green run when something beside it, such as a turn of another run, has made the configuration a pipe since. A setting
+      squash of a green run when something beside it, such as a turn of another run, has made the configuration a pipe since, as
+      long as the run's branch has not moved: the look after that has a limit (below, on the branch a turn is committed
+      on). A setting
       whose value is a path of many thousand parts stops the run `terminal (git-error)`, and the next `run` refuses without a
       word of which setting it is.
     - **When.** They are recorded once, just before the run's first agent turn, after the entry's setup and gate commands.
@@ -2446,7 +2448,8 @@
   branch, start no filter either, and are under the limit, since a turn can put a FIFO where git opens a ref or a reflog. They
   wait a second at most for a lock. The gits that look at the run after such a stop have no limit: a FIFO in the place of the
   run's branch itself holds them until you remove it. Nor have the gits of the squash, which a FIFO in the place of a reflog
-  holds too. A process a filter leaves in a session of its own that
+  holds too, but for the look once the branch has moved, and what puts the branch back (below): the last of them, which
+  removes the `candidate` ref after that look, has none. A process a filter leaves in a session of its own that
   holds git's error output open holds each git for 2 seconds, and is ended after the last. The driver runs Git LFS and git-crypt, as recorded, outside the commit too: when it reads the work
   tree after a step, or after a turn that asks a question, for `resume` and `clean`, in each round's checkout, and when
   `run` compares its new worktree with the base. Each git there has a limit of 30 minutes of its own, chosen, not measured,
@@ -2462,7 +2465,7 @@
   `git status` of your own checkout before it, which can start a filter or wait for a FIFO too, and has no limit
   ([CORE-1653](https://linear.app/pharn-dev/issue/CORE-1653)); and a FIFO that a git which reads no file of the work tree waits for,
   such as one in the place of `packed-refs`, or that the driver itself reads, in the place of an index: that has no limit
-  ([CORE-1668](https://linear.app/pharn-dev/issue/CORE-1668), [CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)).
+  ([CORE-1669](https://linear.app/pharn-dev/issue/CORE-1669)).
   Nor the gits of the check, which read the `.gitattributes` of the work tree too, and which a FIFO that a gate command left
   there holds when git had no file to read again before. The `git pack-objects` that copies what the check reads, and
   pharn-guard's, have the check's limit of 10 minutes, past which the run stops, and that `git pack-objects` goes on when the
@@ -2531,8 +2534,14 @@
   moved. A driver that a signal ends between the move and the look, here or at a turn's commit, puts nothing back, whether it is
   SIGINT (Ctrl-C), SIGTERM, SIGHUP or SIGKILL: such a `main` stays at the run's commit. A `resume` does not look again nor name it:
   after a turn's commit it stops the run `terminal (interrupted-agent-turn)`, and a squash it finds made is delivered, with exit 0.
-  A gate command can hold the squash just there with a FIFO (above): remove the FIFO, and do not stop
-  the driver. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
+  A gate command can hold the squash just there with a FIFO in the place of a file git reads for the look, such as
+  `packed-refs`. Each git of that look has a limit of 2 minutes, chosen, not measured, and no option changes it. Past it the
+  driver puts the run's branch back, and the run ends green and not squashed, with exit 1: standard error names the git that
+  was held. Remove the FIFO, then `pharn-loop resume <id>` squashes the run. Before that a `resume` can wait for the same
+  FIFO with no limit. What puts the branch back has a limit of 30 seconds, and the FIFO can hold it too, such as one in the
+  place of the configuration: standard error then says that the branch may still be at the squash, and gives the
+  `git update-ref` command that puts it back. Run it before a `resume`, which does not look again at a squash it finds
+  made. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
   puts its HEAD back, and `rm` removes such a file or link under `.git/refs`. When git then finds no `main`,
   `git update-ref refs/heads/main <commit>` makes it again: `.git/logs/refs/heads/main` says where it was. A branch that the turn or a
   gate command moves itself is not put back (below). It stops the run `needs-person (gate-command-changed)` when it then holds part

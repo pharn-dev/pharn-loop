@@ -43,9 +43,16 @@ import {
 } from "../support/driver-harness.js";
 import { expectedBuild, expectedHead } from "../support/expected-prompt.js";
 import { installFakeCrypt } from "../support/fake-filters.js";
-import { plantFifo } from "../support/fifo.js";
+import { gitThatSquashes } from "../support/fake-git.js";
+import { letGoOf, plantFifo } from "../support/fifo.js";
 import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
-import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
+import {
+  type Scenario,
+  shellQuote,
+  stubAgentCommand,
+  turnsPlayed,
+  writeScenario,
+} from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
 const TASK = "Remove the bug from code.txt";
@@ -1210,6 +1217,32 @@ describe("a check that passes, when git in the repository does not show a person
     expect(ports.store.read(run.id).steps).toEqual(stopped.steps);
     expect(await resumeRun(run.id, ports)).toMatchObject({ ran: false, state: { squash } });
     expect(reads).toBe(3);
+  });
+
+  test("a run whose look after the squash a FIFO holds ends green and not squashed, and a resume squashes it (CORE-1668)", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const root = join(repo.dir, ".git");
+    const fifo = join(root, "packed-refs");
+    const held = createGit(gitThatSquashes(repo, `mkfifo ${shellQuote(fifo)}`), { squashLookLimitMs: 3_000 });
+    const ports = fixturePorts(repo, {
+      squash: (request) => {
+        letGoOf(fifo);
+        held.squash(root, request);
+      },
+    });
+    const state = await startRun(run, ports);
+    rmSync(fifo);
+    expect(state).toMatchObject({ squash: null, stop: { stop: "green", cause: "gate-passed" } });
+    expect(ports.collected()).toMatch(
+      /cannot squash the iterations of run .*: the look at what moved with the run's branch was killed at its limit of 3s, .*; the branch is back at the run's last commit\n/,
+    );
+    expect(repo.git("rev-parse", run.branch).trim()).toBe(state.steps.at(-1)?.commit);
+    const again = await resumeRun(run.id, fixturePorts(repo));
+    const squash = again.kind === "stopped" ? again.state.squash : null;
+    expect(squash).not.toBeNull();
+    expect(repo.git("rev-parse", run.branch).trim()).toBe(squash);
   });
 
   test("leaves the run green when it does", async () => {

@@ -29,6 +29,8 @@ import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, ReadTimeLimitError, worktreeEnv } from "../../src/git.js";
 import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
+import { gitThatSquashes } from "../support/fake-git.js";
+import { letGoOf } from "../support/fifo.js";
 import {
   createFixtureRepo,
   expectParkedIntact,
@@ -3820,6 +3822,57 @@ describe("squash", () => {
       /^ENAMETOOLONG: .*; the branch is back at the run's last commit$/,
     );
     expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+  });
+
+  /** What the squash of two iterations throws, with FIFOs made in the place of `files` of the git directory once the branch moved. */
+  async function heldLook(files: (branch: string) => string[]) {
+    const setup = await iterated();
+    const { repo, base, path, tip } = setup;
+    const root = join(repo.dir, ".git");
+    const fifos = files(BRANCH).map((file) => join(root, file));
+    const plants = fifos.map((fifo) => `rm -f ${shellQuote(fifo)}; mkfifo ${shellQuote(fifo)}`).join("; ");
+    for (const fifo of fifos) letGoOf(fifo);
+    const git = createGit(gitThatSquashes(repo, plants), { squashLookLimitMs: 3_000 });
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    let said = "";
+    try {
+      squash(git, root, request);
+    } catch (error) {
+      said = (error as Error).message;
+    }
+    for (const fifo of fifos) rmSync(fifo);
+    return { ...setup, root, request, said };
+  }
+
+  test("is taken back when a FIFO holds the look at what moved with the run's branch past its limit (CORE-1668)", async () => {
+    const { repo, git, base, tip, root, request, said } = await heldLook(() => ["packed-refs"]);
+    expect(said).toMatch(
+      /^the look at what moved with the run's branch was killed at its limit of 3s, in git for-each-ref .*; the branch is back at the run's last commit$/,
+    );
+    expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+    // Once the FIFO is gone, the squash is made.
+    const squashed = squash(git, root, request);
+    expect(repo.git("rev-parse", BRANCH, `${BRANCH}^`).trim().split("\n")).toEqual([squashed, base]);
+  });
+
+  test("is taken back when a FIFO holds the list of the worktrees there past the limit (CORE-1668)", async () => {
+    const { repo, base, tip, said } = await heldLook(() => [`worktrees/${RUN}/HEAD`]);
+    expect(said).toMatch(/was killed at its limit of 3s, in git worktree list .*; the branch is back at/);
+    expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+  });
+
+  test("names the commit the branch may still be at, and leaves no lock, when a FIFO holds what puts it back too (CORE-1668)", async () => {
+    const { repo, tip, root, said } = await heldLook((branch) => ["packed-refs", `logs/refs/heads/${branch}`]);
+    const squashed = repo.git("rev-parse", BRANCH).trim();
+    expect(squashed).not.toBe(tip);
+    const puts = `git update-ref --no-deref refs/heads/${BRANCH} ${tip} ${squashed}`;
+    expect(said).toMatch(/^the look at what moved with the run's branch was killed at its limit of 3s, /);
+    expect(said).toContain(`; and the run's branch ${BRANCH} may still be at the squash ${squashed}: `);
+    expect(said).toContain("what puts the run's branch back was killed at its limit of 3s, in git update-ref ");
+    expect(said).toContain(`; \`${puts}\` puts it back`);
+    expect(existsSync(join(root, "refs/heads", `${BRANCH}.lock`))).toBe(false);
+    repo.git(...puts.split(" ").slice(1));
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
   });
 
   test("has another id each time it is made, by a random trailer after those it is given", async () => {

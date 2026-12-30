@@ -2007,7 +2007,8 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       // Before its first turn it has no record of its own to hold them against, as `run` has none (CORE-1608).
       const changed = beforeTurns(store, id) ? await changedByRuns({ root, commonDir }, io, context, id) : null;
       if (changed !== null) return refuse(io, `cannot resume run ${id}: ${changed}`);
-      // The gits that squash a run have no limit of their own, and run where this one is asked.
+      // The gits that squash a run have no limit of their own, but for the look once the branch moved. They run where this
+      // one is asked.
       const silent = awaitsSquash(store, id) ? noAnswer(createGit(worktreeEnv(context.env)), commonDir) : null;
       if (silent !== null) return refuse(io, `cannot resume run ${id}: ${lookAt(silent)}`);
       const result = await resumeRun(id, ports(store, io, context, commonDir));
