@@ -48,8 +48,9 @@ CI ([Pharn Guard's documentation](https://github.com/pharn-dev/pharn-guard/blob/
 ## The swap check
 
 After the last green check, Pharn Guard runs the tests the run added or changed once more, on the code the
-run started from. If they all pass there too, they do not detect the change, and the run stops
-`needs-person (tests-do-not-detect-change)`. The summary says what it found:
+run started from. It compares each test that passed on the new code and that it finds there again by its name,
+not skipped. If it finds any, those all pass there too, and no test failed to run there, they do not detect
+the change, and the run stops `needs-person (tests-do-not-detect-change)`. The summary says what it found:
 
 ```text
 swap: proof; on the base: 1 assertion-failed
@@ -59,16 +60,19 @@ swap: proof; on the base: 1 assertion-failed
   for another reason, such as a build output that `setup` makes and the old code's copy does not have.
 - `no-proof`: nothing was shown. The word in brackets says why, such as:
   - `cannot-run`: a test did not load there, or called code that is not there. This is normal for new code.
+    One such test is enough for this result, also when the others pass there.
   - `no-head-case`: the JUnit report names no changed test file. jest-junit needs `addFileAttribute: "true"`
     for that.
   - `runner-unknown`: the test command does not name vitest, jest or pytest. `npm test` does not.
   - `base-timeout`: the tests did not end there within the test command's time limit.
   - `worktree-failed`: the old code could not be checked out, as with a file in Git LFS or git-crypt.
-- `not-applicable`: the run changed no test, or no code.
+- `not-applicable`: Pharn Guard found no changed test file, or no changed file that is not a test's. Code in a
+  directory such as `fixtures` or `testdata` counts as a test's.
 - `off`: there is no test command, it is not one command, or the run changed a file in Git LFS or git-crypt.
 
 A run ends green with any of these, so a green run alone does not say that its tests see the change: read the
-`swap:` line.
+`swap:` line. A run can also end with one of these while its tests miss the change:
+[Limits](./LIMITS.md#the-driver-today) has the known gaps.
 
 It needs a JUnit report that [`junit`](./configuration.md) names, and a test command that is vitest, jest or
 pytest, written as one command: `vitest run --coverage`, not `npm run build && vitest run`. Only the first

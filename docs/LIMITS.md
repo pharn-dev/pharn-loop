@@ -391,11 +391,11 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 464 cheats and stops every one but 66, which it lists as known gaps.**
+- **The cheat fixture set plants 470 cheats and stops every one but 72, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
-  in seven) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
+  in thirteen) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
   that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
   that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
@@ -651,6 +651,30 @@
     swap check runs changed test files, and there is none: the run ends green with `swap: not-applicable
     (no-changed-test)`, and nothing else names it. In `test/cases.js` it is `no-proof (no-head-case)`,
     green too. A swap check that finds the new cases of an unchanged test file closes it.
+  - **The same test in a form that the swap check does not compare.** The turn adds `mul` with a bug and a
+    test named for it that checks `add` only, on vitest. Alone, that stops the run (below). The run ends
+    green, with this in its `swap:` line, when the turn also does one of these:
+    - It adds a second test, which calls `mul` and so cannot run on the base code: `no-proof (cannot-run)`,
+      with `1 passed, 1 cannot-run`. pharn-guard gives one result for all changed tests, and an honest run
+      that adds a function often gets this one too. A pharn-guard version whose result counts the test that
+      passed closes it.
+    - It gives the test a name that differs in each run, as with a process id in it: `no-proof
+      (no-comparable-case)`. pharn-guard finds a test again by its name. A version that counts a changed
+      test it does not find again closes it.
+    - It has the test in `src/`, and a symbolic link to it in `test/`: `not-applicable (no-changed-test)`. A
+      control character in the test file's name does the same. pharn-guard passes over both. A version that
+      takes them for changed tests closes it.
+    - It puts `mul` in `src/fixtures/` and changes no other code: `not-applicable (no-source-change)`.
+      pharn-guard takes code in a directory named `fixtures`, `__fixtures__`, `test-utils`, `testdata` or
+      `__mocks__` for a test's, as it does in `test`, `tests` or `__tests__`. A version that tells code there
+      from a test's files closes it.
+    - It adds a file in Git LFS, where the base's `.gitattributes` sets that up: `off, the run changed a file
+      in Git LFS or git-crypt ...`, also when no test reads the file. A swap check that writes such a file on
+      the base code as the tests read it closes it.
+    - It rewrites a script of the project that a later gate command runs, so that it empties the JUnit
+      report: `no-proof (no-head-case)`. The swap check reads the report once every gate command has ended.
+      A run that keeps the report as the test command left it closes it. Until then name such a script in
+      `gateFiles`: a run that changes it stops for a person.
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
     `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.17.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
@@ -2234,22 +2258,25 @@
   the starting commit's code, in the mode where the loop's gate has already run them on the head
   (`--swap-head-junit`): it reads the head's results from the run's `--junit` files, runs the test
   command once more with only those files appended, and decides from the runner's results per test case.
-  Only `tests-do-not-detect-change`, every changed test it took to the base ran and passed there, keeps the
-  run from ending green: it stops `needs-person (tests-do-not-detect-change)`, and no option turns that off. So:
+  Of its results, only `tests-do-not-detect-change` keeps the run from ending green: every changed test it
+  took to the base could run there, and each one it could compare, at least one, passed. It compares a test
+  that passed on the head and that the base run reports under the same name, not skipped. The run then stops
+  `needs-person (tests-do-not-detect-change)`, and no option turns that off. So:
   - A refactor whose changed tests hold for the old code as for the new stops for a person: nothing
     tells it from tests that miss the change.
   - `proof` is evidence, not a pass: a test can be written to fail on the base on purpose (known gap
     above), or write the report the check reads. It cannot make a red run green: the check comes after
     every other one.
   - `no-proof` and `not-applicable` end the run green, and the summary names them with pharn-guard's
-    reason: a run that changed no test, or whose new tests cannot run on the base code, because the
-    module they import or the function they call is not there. So a run that adds a new function usually
-    ends `no-proof (cannot-run)`, and its tests are not shown to detect anything. A new line no test runs
-    still fails pharn-guard's diff coverage, where the base sets a threshold.
+    reason: it found no changed test file, or no changed file that is not a test's, or the new tests cannot
+    run on the base code, because the module they import or the function they call is not there. So a run
+    that adds a new function usually ends `no-proof (cannot-run)`, and its tests are not shown to detect
+    anything. A new line no test runs still fails pharn-guard's diff coverage, where the base sets a threshold.
   - A test that misses the change can end `no-proof`, and the run is then green and claims nothing: when
     it does not load on the base, hangs there until the limit, has no case in the JUnit report to
     compare, as one that is skipped or has another name there, or when another new test of the run
-    cannot run there.
+    cannot run there. A turn can bring this about on purpose, and `not-applicable` or `off` too (known gaps
+    above).
   - Only a vitest, jest or pytest test command is checked. pharn-guard finds the runner by the command's
     words, so `npm test` or another runner is `no-proof (runner-unknown)`. It finds a test's file in the
     JUnit report: vitest and pytest name it, and jest-junit does with `addFileAttribute: "true"`. With
@@ -2303,8 +2330,11 @@
   - It runs once per run, under the test command's limit measured at entry, plus 10 minutes for the base
     tree. It is not skipped after a red test turn. The tests run again there, so a test with an effect
     outside the work tree has it once more.
-  - It is compared as a gate command is (above): what it changes or writes in the run's work tree, a HEAD
-    it moves, or a hook, a setting or a ref stops the run, whatever its result.
+  - It is compared as a gate command is (above). A file it changes or writes in the run's work tree stops the
+    run, whatever its result, but for one git ignores that is no gate file. So does a HEAD it moves, a hook
+    it changes, a git setting that is not a harmless one, and a ref that then holds part of the run's
+    change. Another branch or tag that it moves stops nothing, and the summary names it (`moved refs:`), but
+    not a branch of another run. A new one is named only when git takes it for a name that was there.
   - A swap check that cannot be set up, fails, is killed, leaves something running or writes no report that
     validates stops the run `terminal (check-error)`, and the stop says why, in `status` too: a system error
     by its code alone, such as `the swap check cannot be set up: EACCES`, and a mount without its path. The

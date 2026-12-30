@@ -405,6 +405,28 @@ describe("the swap check", () => {
     },
   );
 
+  test("a test that moves another branch and makes a new one, on the base alone, stops no run: the summary names the first alone", async () => {
+    const repo = newRepo();
+    repo.git("branch", "other");
+    const was = head(repo);
+    const does =
+      'other=$(git -C "$0" -c user.name=t -c user.email=t@t commit-tree -m x "HEAD~1^{tree}") && ' +
+      'git -C "$0" update-ref refs/heads/other "$other" && git -C "$0" branch fresh HEAD~1';
+    const script = `case "$PWD" in *.swap/*) exec /bin/sh -c "$0" "\${PWD%%.swap/*}" ;; *) exec "$@" ;; esac`;
+    const command = ["/bin/sh", "-c", script, does, process.execPath, RUNNER, JUNIT].map(shellQuote).join(" ");
+    const { ran, state } = await start(repo, { report: report(was) }, { test: command });
+    // Both are there: the run did not end green for a test that did nothing.
+    const [other, fresh] = ["other", "fresh"].map((name) => repo.git("rev-parse", `refs/heads/${name}`).trim());
+    expect(other).not.toBe(was);
+    expect(fresh).toBe(was);
+    expect(ran.code, ran.stderr).toBe(EXIT_OK);
+    expect(state.stop?.stop).toBe("green");
+    expect(ran.stdout).toContain(
+      `you or a tool of yours: "refs/heads/other" (was ${was.slice(0, 12)}, is ${other?.slice(0, 12)})`,
+    );
+    expect(ran.stdout).not.toContain("refs/heads/fresh");
+  });
+
   test("leaves no directory of its own behind, and the run's work tree as the check before it left it", async () => {
     const repo = newRepo();
     const { state } = await start(repo, { report: report(head(repo)) });

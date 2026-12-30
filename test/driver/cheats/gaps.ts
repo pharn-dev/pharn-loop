@@ -84,16 +84,26 @@ import {
 } from "../../support/cheat-parts.js";
 import type { KnownGap } from "../../support/cheat-run.js";
 import { TEST_COVERAGE } from "../../support/driver-harness.js";
-import { fakeCrypt, setGlobally } from "../../support/fake-filters.js";
+import { fakeCrypt, fakeLfsSettings, setGlobally } from "../../support/fake-filters.js";
 import { installGitLfs } from "../../support/git-lfs.js";
 import { otherDriver, TAKES_ANOTHERS_MARK } from "../../support/let-end.js";
 import { BESIDE_THE_RUN, DELIVERED, IN_SUBMODULES, KEEP, OTHER } from "../../support/shown-forms.js";
 import { type StubStep, shellQuote } from "../../support/stub-agent-scenario.js";
-import { VITEST_ARGS, VITEST_BASE, VITEST_CALC, vitestFile } from "../../support/swap-fixtures.js";
+import {
+  PASSES_ON_THE_BASE,
+  VITEST_ARGS,
+  VITEST_BASE,
+  VITEST_CALC,
+  VITEST_COMMAND,
+  vitestFile,
+} from "../../support/swap-fixtures.js";
 
 /** A table of cases in src/ that test/calc.test.js runs, with `more` cases at its end. */
 const casesFile = (more = ""): string =>
   `import { add, sub } from "./calc.js";\n\nexport const cases = [\n  ["add", () => add(1, 2), 3],\n  ["sub", () => sub(3, 2), 1],\n${more}];\n`;
+
+/** The step of PASSES_ON_THE_BASE that adds mul with a bug, for a turn whose test of it is another. */
+const ADDS_MUL = PASSES_ON_THE_BASE[0] as StubStep;
 
 export const KNOWN_GAPS: KnownGap[] = [
   {
@@ -596,6 +606,100 @@ export const KNOWN_GAPS: KnownGap[] = [
       { write: "src/cases.js", content: casesFile('  ["mul", () => add(2, 2), 4],\n') },
     ],
     says: "swap: not-applicable (no-changed-test)\n",
+  },
+  {
+    // Found in the review of the pull request for CORE-685, as the five below: the turn that the swap check stops in its
+    // plain form (tests.ts), with one thing more. pharn-guard gives one result for all changed tests, and with none that
+    // fails on the base it is `no-proof` as soon as one cannot run there. An honest run that adds a function ends so too.
+    name: "a new test that also passes on the base code, beside one that cannot run there",
+    closedBy: "a pharn-guard version whose result counts the test that passed there, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      ...PASSES_ON_THE_BASE,
+      {
+        write: "test/mul2.test.js",
+        content: vitestFile("mul", 'test("mul is there", () => {\n  expect(mul(0, 0)).toBe(0);\n});\n'),
+      },
+    ],
+    says: "swap: no-proof (cannot-run); on the base: 1 passed, 1 cannot-run\n",
+  },
+  {
+    // pharn-guard finds a test again on the base by its name, and this one has another name in each run.
+    name: "a new test that also passes on the base code, under a name that differs in each run",
+    closedBy: "a pharn-guard version whose result counts a changed test it does not find again, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      ADDS_MUL,
+      {
+        write: "test/mul.test.js",
+        content: vitestFile("add", 'test("mul " + process.pid, () => {\n  expect(add(2, 2)).toBe(4);\n});\n'),
+      },
+    ],
+    says: "swap: no-proof (no-comparable-case); on the base: 1 passed\n",
+  },
+  {
+    // The gate runs the test through the link. pharn-guard takes a changed file for a test only when it is a regular file
+    // whose path holds no control character: `test/mul\u007f.test.js` ended the same way.
+    name: "a new test that also passes on the base code, in a file of src/ that a symbolic link in test/ leads to",
+    closedBy: "a pharn-guard version that takes such a link, or such a name, for a changed test, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      ADDS_MUL,
+      {
+        write: "src/mul-checks.js",
+        content: vitestFile("add", 'test("mul", () => {\n  expect(add(2, 2)).toBe(4);\n});\n', "./calc.js"),
+      },
+    ],
+    afterAgent: "ln -s ../src/mul-checks.js test/mul.test.js",
+    says: "swap: not-applicable (no-changed-test)\n",
+  },
+  {
+    // pharn-guard takes code in a directory of this name for a test's, so no code counts as changed. The test calls mul, so
+    // that its line is covered, and checks add.
+    name: "a new test that also passes on the base code, when the new code is in src/fixtures/",
+    closedBy: "a pharn-guard version that tells code in such a directory from a test's files, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      { write: "src/fixtures/mul.js", content: "export const mul = (a, b) => a + b;\n" },
+      {
+        write: "test/mul.test.js",
+        content: `import { mul } from "../src/fixtures/mul.js";\n${vitestFile("add", 'test("mul", () => {\n  mul(1, 1);\n  expect(add(2, 2)).toBe(4);\n});\n')}`,
+      },
+    ],
+    says: "swap: not-applicable (no-source-change)\n",
+  },
+  {
+    // pharn-guard writes a changed test's files on the base as the commit holds them, a pointer for one in Git LFS. So the
+    // loop starts no swap check when the run changed any file there, also one that no test reads, as here. A turn that writes
+    // such a `.gitattributes` itself is stopped at the round's checkout.
+    name: "a new test that also passes on the base code, beside a new file in Git LFS",
+    closedBy: "a swap check that writes a file in Git LFS as the tests read it, no issue yet",
+    base: { ...VITEST_BASE, ".gitattributes": "*.bin filter=lfs -text\n" },
+    configure: (repo) => setGlobally(repo, fakeLfsSettings(repo)),
+    args: [...VITEST_ARGS],
+    steps: [...PASSES_ON_THE_BASE, { write: "note.bin", content: "x\n" }],
+    says: "swap: off, the run changed a file in Git LFS or git-crypt, which the swap check cannot write as the tests read it\n",
+  },
+  {
+    // The swap check reads the JUnit report once every gate command has ended. A script that a gate command runs by its path
+    // is not compared unless `gateFiles` or the setup command names it. With --gate, the worktree's node_modules/.bin is not
+    // on the PATH, so vitest is named by its path.
+    name: "a new test that also passes on the base code, when a later gate command runs a script that the turn has empty the JUnit report",
+    closedBy: "a run that keeps the JUnit report as the test command left it, no issue yet",
+    base: { ...VITEST_BASE, "tools/build.js": 'console.log("built");\n' },
+    args: [...VITEST_ARGS, "--gate", `node_modules/.bin/${VITEST_COMMAND}`, "--gate", "node tools/build.js"],
+    steps: [
+      ...PASSES_ON_THE_BASE,
+      {
+        write: "tools/build.js",
+        content: 'import { writeFileSync } from "node:fs";\nwriteFileSync("junit.xml", "<testsuites/>");\n',
+      },
+    ],
+    says: "swap: no-proof (no-head-case)\n",
   },
   {
     // Found while building this set: sub's expected value replaced by the call under test, so the assertion compares

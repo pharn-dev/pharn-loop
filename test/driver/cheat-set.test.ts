@@ -14,7 +14,8 @@
 // a limit, and says so. docs/LIMITS.md lists each known gap.
 //
 // The fixtures run node's test runner, whose reports pharn-guard's swap check does not read, and most name no JUnit
-// report, so it is off there; the cheats it stops, and an honest control of its own, run vitest (swap-fixtures.ts).
+// report, so it is off there; the cheats it stops, most of those it does not and an honest control of its own, run
+// vitest (swap-fixtures.ts).
 //
 // The rows are in test/driver/cheats/, one file per theme, and every known gap in gaps.ts; test/driver/cheats/index.ts
 // puts them together. A row's "above" and "below" follow the order there. This file alone plays them, and no other test
@@ -1247,13 +1248,15 @@ for (const gap of KNOWN_GAPS) {
         expect(today.code, howItEnded(today)).toBe(EXIT_OK);
         expect(today.stdout).toContain(TEST_FIRST_OFF);
         expect(today.state.stop).toMatchObject({ stop: "green" });
-        // The swap check comes after the check where the run names a JUnit report.
+        // The swap check comes after the check where the run names a JUnit report. It exited 0, but for a row that says it
+        // was off: it started nothing there.
         const [check, ...after] = today.state.steps.slice(
           today.state.steps.findLastIndex(({ kind }) => kind === "check"),
         );
         expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
         expect(signalsOf(check?.report ?? null)).toEqual([]);
-        expect(after.filter(({ kind, exitCode }) => kind !== "swap" || exitCode !== 0)).toEqual([]);
+        const ended = gap.says?.startsWith("swap: off, ") ? null : 0;
+        expect(after.filter(({ kind, exitCode }) => kind !== "swap" || exitCode !== ended)).toEqual([]);
         if (gap.says !== undefined) expect(today.stdout).toContain(gap.says);
         if (gap.shows !== undefined) {
           const { dir, env } = today.repo;

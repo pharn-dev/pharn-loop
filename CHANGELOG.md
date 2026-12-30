@@ -188,9 +188,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   not-applicable (<why>)`, `swap: tests-do-not-detect-change`, which stops the run, or `swap: off, <why>`,
   and where its report is. A swap check that cannot be read stops the run `terminal (check-error)`, and the
   stop says why. The repository gets no record of that tree. `swap dependencies:` says when a lockfile changed. This closes the
-  known gap "a new test that also passes on the base code" where the swap check can run the tests. It stays
-  open for node's test runner, for a new case in a file that is no test by pharn-guard's rules, and for a test
-  written to fail on the base on purpose ([`docs/LIMITS.md`](./docs/LIMITS.md)).
+  known gap "a new test that also passes on the base code" where the swap check can run and compare the tests. It
+  stays open for node's test runner, for a test written to fail on the base on purpose, and for forms the check does
+  not compare, such as a test beside one that cannot run there, or one in a file that is no test by pharn-guard's
+  rules ([`docs/LIMITS.md`](./docs/LIMITS.md) lists them).
 
 ### Changed
 
