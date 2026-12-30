@@ -107,7 +107,14 @@ describe("an index whose listings are longer than 1 MiB", () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);
     expect(() => createGit(repo.env).gitlinks(repo.dir, "no-such-tree")).toThrow(/fatal:/);
-    expect(() => createGit({ ...repo.env, PATH: "/nonexistent" }).isClean(repo.dir)).toThrow(/ENOENT/);
+    // The code is for what tells one error of the system from another, the cause for a stop (CORE-1659).
+    expect(() => createGit({ ...repo.env, PATH: "/nonexistent" }).isClean(repo.dir)).toThrow(
+      expect.objectContaining({
+        message: "spawnSync git ENOENT",
+        code: "ENOENT",
+        cause: "spawnSync git ENOENT",
+      }),
+    );
   });
 });
 

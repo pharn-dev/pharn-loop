@@ -376,16 +376,16 @@ test("what the setup command leaves running in the background is gone before the
 });
 
 test("a work tree that cannot be left with the commit alone stops the run, and no gate command runs on it", async () => {
+  const message = "EACCES: permission denied, rmdir 'node_modules/locked'";
   const { repo, state, output } = await run({
     turns: [{ steps: [CHANGE] }],
     ports: () => ({
       checkOutAlone: () => {
-        throw new Error("EACCES: permission denied, rmdir 'node_modules/locked'");
+        throw Object.assign(new Error(message), { code: "EACCES" });
       },
     }),
   });
-  const why =
-    "cannot leave the commit alone in the work tree before this step: EACCES: permission denied, rmdir 'node_modules/locked'";
+  const why = "cannot leave the commit alone in the work tree before this step: EACCES";
   expect(state.stop).toEqual({
     stop: "terminal",
     cause: "git-error",
@@ -397,7 +397,9 @@ test("a work tree that cannot be left with the commit alone stops the run, and n
   );
   expect(state.inFlight).toBeNull();
   expect(state.steps.at(-1)?.kind).toBe("build");
-  expect(output).toContain("cannot leave the commit alone in the work tree before setup");
+  expect(output).toContain(
+    `pharn-loop: cannot leave the commit alone in the work tree before setup ${JSON.stringify(INSTALL)} (iteration 1): ${message}\n`,
+  );
 });
 
 test("a directory the turn made read-only is removed before the round, and the run goes on", async () => {
@@ -1096,6 +1098,25 @@ describe("what git would record once a round has checked the commit out (CORE-13
       expectStopped(await smudged(smudge, { files }), said);
     },
   );
+
+  test.each<[string, string, string]>([
+    [
+      "that git-lfs cannot get its object, that a round downloads none, and what to do",
+      "Error downloading object: zz.txt (1234567): gone",
+      "zz.txt: smudge filter lfs failed; a round downloads no Git LFS object: the repository, or the submodule, has to " +
+        "hold it by then. In the repository, git lfs fetch --all before a new run gets those its commits name and your " +
+        "server has. docs/LIMITS.md lists when one is missing",
+    ],
+    ["only what git says when git-lfs fails for another reason", "it broke", "zz.txt: smudge filter lfs failed"],
+  ])("the stop and status say %s (CORE-1659)", async (_, line, said) => {
+    const { repo, state, output } = await smudged(`echo '${line}' >&2; exit 2`, {
+      configure: (its) => setGlobally(its, { "filter.lfs.required": "true" }),
+    });
+    const why = `cannot leave the commit alone in the work tree before this step: ${said}`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'gate "true" (iteration 1)', why });
+    expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): gate "true" (iteration 1): ${why}`);
+    expect(output).toContain(line);
+  });
 
   test("makes a committed file executable while the repository's configuration sets core.fileMode false: the read-back names it", async () => {
     const ran = await smudged("chmod +x tool.sh; cat", {

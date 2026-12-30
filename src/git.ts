@@ -1107,7 +1107,9 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
   // A git that fails before it has read all of its input closes the pipe: its status and what it said tell why (CORE-1546).
   const { error, ...failed } = result;
   if ((error as NodeJS.ErrnoException).code === "EPIPE" && (result.status ?? 0) !== 0) return failed;
-  return { ...result, status: null };
+  // Node's message names the program and the code alone, no path of the work tree. A stop shows it whole: the bare code
+  // of a git that did not start would read as a file that is not there (CORE-1659).
+  return { ...result, status: null, error: Object.assign(error, { cause: error.message }) };
 }
 
 /** Under this key an environment tells spawnGit the mark of its gits. It is no variable's name: no process gets it. */
@@ -2335,7 +2337,7 @@ export function lfsExtensionMessage(names: readonly string[]): string {
 /** What git-lfs says of an object it cannot get, in English whatever the language git speaks: with no server, that is all. */
 const LFS_OBJECT_MISSING = "Error downloading object: ";
 
-/** What the error of a round's checkout says too then. */
+/** What the error of a round's checkout says too then, in its `cause` also, which a stop shows. */
 const NOT_DOWNLOADED =
   "a round downloads no Git LFS object: the repository, or the submodule, has to hold it by then. In the repository, " +
   "git lfs fetch --all before a new run gets those its commits name and your server has. docs/LIMITS.md lists when one " +
@@ -2347,7 +2349,7 @@ function checkOut(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): void 
     outputOf(args, spawnGit(cwd, args, { env }));
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes(LFS_OBJECT_MISSING)) throw error;
-    throw new Error(`${error.message}\n${NOT_DOWNLOADED}`, { cause: error.cause });
+    throw new Error(`${error.message}\n${NOT_DOWNLOADED}`, { cause: `${error.cause}; ${NOT_DOWNLOADED}` });
   }
 }
 
@@ -2825,7 +2827,7 @@ export function createGit(
     { roots = [], blobs = false, ids = [] }: { roots?: readonly string[]; blobs?: boolean; ids?: readonly string[] },
     project?: string,
   ): void => {
-    const whose = project === undefined ? `the submodule checked out at ${dir}` : "the base";
+    const whose = project === undefined ? `the submodule checked out at ${JSON.stringify(dir)}` : "the base";
     if (objects === undefined) return;
     const known = copied.get(objects) ?? new Map<string, boolean>();
     copied.set(objects, known);
@@ -3345,7 +3347,7 @@ export function createGit(
     if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
     // A round writes and removes files there: a link could lead to another directory (CORE-1375).
     if (lstatIfPresent(own)?.isDirectory() !== true) {
-      throw new Error(`${path} is not the worktree git records there: ${own} is a symbolic link`);
+      throw new Error(`${path} is not the worktree git records there: ${JSON.stringify(own)} is a symbolic link`);
     }
     // The setup command's git reads the configuration `commondir` leads to, and a turn can write it (CORE-1375).
     // As git finds it, each link of the path followed before a `..` in it: `resolve` takes the `..` first.
@@ -5163,12 +5165,17 @@ export function createGit(
               await move("not committed", updates, ref, from, made);
             }
           } catch (again) {
-            const [why, still] = [error, again].map((one) => {
-              const { cause, message } = one as Error;
-              return typeof cause === "string" ? cause : message;
-            });
-            const both = `${why}; and the run's branch ${ref} may still be at the commit ${made}: ${still}`;
-            throw new Error(both, { cause: both });
+            const both = (say: (one: NodeJS.ErrnoException) => string): string => {
+              const [why, still] = [error, again].map((one) => {
+                const { cause } = one as Error;
+                return typeof cause === "string" ? cause : say(one as Error);
+              });
+              return `${why}; and the run's branch ${ref} may still be at the commit ${made}: ${still}`;
+            };
+            // A stop shows the cause: a system error by its code there, since its message holds a path (CORE-1659).
+            const cause = both(({ code, message }) => code ?? message);
+            const whole = both(({ message }) => message);
+            throw new Error(whole, { cause });
           }
           signals.cleanups.add(putBack);
           throw error;
@@ -5192,13 +5199,16 @@ export function createGit(
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);
       const mounted = mountPointIn(path);
-      if (mounted !== null) throw new Error(`another file system is mounted in the worktree, at ${mounted}`);
+      if (mounted !== null) {
+        throw new Error(`another file system is mounted in the worktree, at ${JSON.stringify(mounted)}`);
+      }
       // The git directories of the run's submodules, which it makes again below (CORE-1375).
       const modules = directoryIn(gitDir, "modules");
       // Read from the directory above: one mounted at `modules` itself counts too.
       const mountedThere = modules === null ? null : mountPointIn(gitDir);
       if (mountedThere !== null) {
-        throw new Error(`another file system is mounted in a submodule's git directory, at ${mountedThere}`);
+        const at = JSON.stringify(mountedThere);
+        throw new Error(`another file system is mounted in a submodule's git directory, at ${at}`);
       }
       // With no GIT_DIR or GIT_WORK_TREE of the environment, and both named on the command line: neither a variable nor a
       // `core.worktree` the run wrote can make the reset act on another work tree.
@@ -5623,13 +5633,17 @@ function isAbsent(error: unknown): boolean {
   return isMissing(error) || (error instanceof Error && "code" in error && error.code === "ENOTDIR");
 }
 
-/** The text of the file at `path`, or null when there is none. Throws when it is there and cannot be read. */
+/**
+ * The text of the file at `path`, or null when there is none. Throws when it is there and cannot be read, with the code
+ * of the system's error, by which a stop names it.
+ */
 function readIfThere(path: string): string | null {
   try {
     return readFileSync(path, "utf8");
   } catch (error) {
     if (isAbsent(error)) return null;
-    throw new Error(`cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    const { code, message } = error as NodeJS.ErrnoException;
+    throw Object.assign(new Error(`cannot read ${path}: ${message}`), { code });
   }
 }
 
@@ -5787,8 +5801,10 @@ function linksTo(common: string, ref: string): string[] {
   try {
     return below(join(common, "refs"));
   } catch (error) {
-    // The system names the path as it is, which a turn or a gate command can have made: as leadingTo gives a name.
-    throw new Error(escapeControlCharacters((error as Error).message), { cause: error });
+    // The system names the path as it is, which a turn or a gate command can have made: as leadingTo gives a name. With the
+    // system's code, by which a stop names it (CORE-1659).
+    const { code, message } = error as NodeJS.ErrnoException;
+    throw Object.assign(new Error(escapeControlCharacters(message), { cause: error }), { code });
   }
 }
 

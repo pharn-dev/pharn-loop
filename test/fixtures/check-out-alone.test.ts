@@ -420,7 +420,9 @@ describe("nothing outside the run's worktree is removed", () => {
     execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", at, image]);
     try {
       write(at, "work.txt", "a person's\n");
-      expect(() => alone()).toThrow(`another file system is mounted in the worktree, at ${realpathSync(at)}`);
+      expect(() => alone()).toThrow(
+        `another file system is mounted in the worktree, at ${JSON.stringify(realpathSync(at))}`,
+      );
       expect(readFileSync(join(at, "work.txt"), "utf8")).toBe("a person's\n");
       expect(existsSync(join(root, "b.local"))).toBe(true);
     } finally {
@@ -503,7 +505,7 @@ describe("nothing outside the run's worktree is removed", () => {
       onTestFinished(() => chmodSync(join(root, "ignored/locked"), 0o755));
       // Another user's id: no directory of the worktree is that user's own.
       expect(() => openDirectories(root, [], -2)).toThrow(
-        `cannot remove what ${join(root, "ignored/locked")} holds: the run's user does not own it and cannot write it`,
+        `cannot remove what ${JSON.stringify(join(root, "ignored/locked"))} holds: the run's user does not own it and cannot write it`,
       );
       expect(lstatSync(join(root, "ignored/locked")).mode & 0o777).toBe(0o555);
       expect(existsSync(join(root, "ignored/locked/x"))).toBe(true);
@@ -815,7 +817,7 @@ describe("a submodule", () => {
   });
 
   /** The git directory of the worktree itself, and that of the submodule checked out at `path` in it. */
-  const gitDirOf = ({ repo, root }: Worktree, path = "."): string =>
+  const gitDirOf = ({ repo, root }: Pick<Worktree, "repo" | "root">, path = "."): string =>
     repo.git("-C", join(root, path), "rev-parse", "--absolute-git-dir").trim();
 
   /** Writes a post-checkout hook, attributes and a filter in the git directory `gitDir`, as a turn can. */
@@ -959,7 +961,7 @@ describe("a submodule", () => {
         // The files first: they are what a round removed.
         expect(existsSync(join(modules, "persons.txt"))).toBe(true);
         expect(existsSync(join(worktree.root, "b.local"))).toBe(true);
-        expect(refused).toContain("another file system is mounted in");
+        expect(refused).toMatch(/^another file system is mounted in a submodule's git directory, at ".*\/modules"$/);
       } finally {
         execFileSync("hdiutil", ["detach", "-quiet", modules]);
       }
@@ -1093,7 +1095,7 @@ describe("a submodule", () => {
       ],
       [
         "a symbolic link in the place of the worktree's git directory",
-        /is a symbolic link/,
+        /git records there: "[^"]*\/worktrees\/[^"/]+" is a symbolic link$/,
         (worktree) => {
           const gitDir = gitDirOf(worktree);
           const away = join(dirname(worktree.repo.dir), "moved");
@@ -1112,6 +1114,30 @@ describe("a submodule", () => {
       expect(listing(dirname(worktree.repo.dir))).toEqual(held);
     });
   });
+
+  // Root may read any file.
+  test.skipIf(process.getuid?.() === 0)(
+    "a commondir of the worktree's git directory that the driver cannot read is refused with the system's code (CORE-1659)",
+    () => {
+      const { repo, root, common } = withLib();
+      const file = join(gitDirOf({ repo, root }), "commondir");
+      // git reads it too, in its list of the worktrees, and fails on it: so it is closed once git has given that list.
+      const bin = join(dirname(repo.dir), "bin-first");
+      mkdirSync(bin);
+      const closes = `case "$*" in *"worktree list"*) chmod 000 '${file}';; esac`;
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nPATH="\${PATH#*:}"\ngit "$@"\ncode=$?\n${closes}\nexit $code\n`, {
+        mode: 0o755,
+      });
+      onTestFinished(() => chmodSync(file, 0o644));
+      const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
+      expect(() => git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false })).toThrow(
+        expect.objectContaining({
+          message: expect.stringMatching(/^cannot read .*commondir: EACCES: /),
+          code: "EACCES",
+        }),
+      );
+    },
+  );
 
   test("the tree id follows the files in the directory of one that is not checked out", () => {
     const lib = createFixtureRepo({ "lib.js": "1\n" });

@@ -1337,8 +1337,8 @@
        So a round needs each Git LFS object of its commit to be in the repository already, or in the
        submodule. `run` downloads those of the base before the first step, with your whole configuration, but
        none that this configuration or the environment leaves out, and Git LFS keeps what a turn commits. An
-       object missing at a round fails its checkout, and the run stops `terminal (git-error)`, naming the
-       file. That stops these honest runs:
+       object missing at a round fails its checkout, and the run stops `terminal (git-error)`. The stop
+       names the file and says that a round downloads none. That stops these honest runs:
        - a person deletes the objects during the run, such as with `git lfs prune --force` on another
          branch. A new run downloads those of its base again;
        - `run` left an object out that a later commit needs. `lfs.fetchexclude` or `lfs.fetchinclude`, such as
@@ -2621,7 +2621,9 @@
     before it left`. A `terminal (git-error)` for what the driver could not read, compare or commit
     names the step and says why, in `status` too
     ([CORE-1659](https://linear.app/pharn-dev/issue/CORE-1659)): one line for each thing that failed, cut
-    past 2,000 characters. The run's output holds the whole message, such as `pharn-loop: cannot tell
+    past 2,000 characters. A system error is named by its code alone, such as `EACCES`: its message holds
+    a path, which a turn can choose. What git said is shown as git wrote it, so it can hold the name of a
+    file that a turn chose. The run's output holds the whole message, such as `pharn-loop: cannot tell
     whether the commit of <step> descends from <commit>: …`. A stop for a command or a check that did
     not start, such as `terminal (gate-error)`, still names the step alone: its record in the run's state
     holds the reason (`spawnError`).

@@ -244,7 +244,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1659](https://linear.app/pharn-dev/issue/CORE-1659)), such as `terminal (git-error): build (iteration 1): cannot
   compare the gate with the base after this step: …`. The stop named the step alone: the reason was on standard error, which
   `status` does not show. It is one line for each thing that failed, cut past 2,000 characters, with a control character
-  shown as its escape.
+  shown as its escape. A system error is named by its code alone, such as `EACCES`, since an agent turn can choose the
+  path in its message: standard error has the whole message. When a round needs a Git LFS object that the repository
+  lacks, the stop also says that a round downloads none, and what to do.
 - Git LFS or git-crypt that did not end while the driver read the work tree, or checked a round's commit out, held the run
   for good, and went on running after SIGTERM to the driver ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). So did a
   git that waited for a FIFO which a gate command left in the place of a `.gitignore` or a `.gitattributes`. Each such git

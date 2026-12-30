@@ -189,7 +189,17 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
     expect(() => run.round()).toThrow(/data\.bin/);
     expect(ran()).toBe(false);
-    expect(() => run.round()).toThrow(/a round downloads no Git LFS object/);
+    let failed: unknown;
+    try {
+      run.round();
+    } catch (error) {
+      failed = error;
+    }
+    expect(failed).toBeInstanceOf(Error);
+    const { message, cause } = failed as Error;
+    expect(message).toMatch(/a round downloads no Git LFS object/);
+    // What the stop says of it (CORE-1659).
+    expect(cause).toMatch(/^data\.bin: smudge filter lfs failed; a round downloads no Git LFS object: [^\n]+$/);
   });
 
   test.each<[string, (path: string) => Record<string, string>]>([

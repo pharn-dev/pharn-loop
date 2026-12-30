@@ -303,7 +303,7 @@ export function renewRepositories(
         if (!entry.isDirectory()) return [];
         // U+FFFD: Node read a byte of the name that is not UTF-8, so the path names another directory, if any.
         if (entry.name.includes("\ufffd"))
-          throw new Error(`cannot read ${dir}: the name of a directory in it is not UTF-8`);
+          throw new Error(`cannot read ${JSON.stringify(dir)}: the name of a directory in it is not UTF-8`);
         return [join(dir, entry.name)];
       });
     const holdsRepository = (dir: string): boolean =>

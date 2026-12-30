@@ -929,7 +929,17 @@ test("replace refs that git fails on are found: two on one object, and one that 
   run.repo.git("update-ref", "-d", `refs/replace/${blobs[0]}`);
   run.repo.git("update-ref", `refs/replace/again/${id}`, blobs[1] ?? "");
   expect(() => run.repo.git("status")).toThrow("duplicate replace ref");
-  await expect(shownIn(run)).rejects.toThrow(`git here fails on two replace refs for ${id}`);
+  await expect(shownIn(run)).rejects.toThrow(
+    new RegExp(`^git here fails on two replace refs for ${id}, one of them "refs/replace/(again/)?${id}"$`),
+  );
+});
+
+test("a git that does not start is named with what it was to do, and with no code that a stop would show alone (CORE-1659)", async () => {
+  const { repo, base } = await turned();
+  const read = replacedObjects({ ...repo.env, PATH: "/nonexistent" }, join(repo.dir, ".git"), base);
+  const failed: unknown = await read.catch((error: unknown) => error);
+  expect(failed).toEqual(new Error("git rev-parse: spawn git ENOENT"));
+  expect(failed).not.toHaveProperty("code");
 });
 
 test("a file commondir that leads git to another directory is found, in the repository and in a linked worktree", async () => {

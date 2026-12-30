@@ -65,7 +65,8 @@ import { tailText } from "./tail.js";
 // later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
 // (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
 // Each stop on something the driver could not read or compare says why in one line (`cannot`), for a person and `status`,
-// and the output holds the whole error: nothing reads either (CORE-1659).
+// a system error by its code alone, since its message holds a path that a turn can choose. The output holds the whole
+// error: nothing reads either (CORE-1659).
 // Once the entry's setup command has exited 0, the `watchAfterSetup` port adds to what is compared what that command
 // reaches in the submodules it checked out, which the checkout `run` was started in may not hold (CORE-1603).
 // The same holds for the repository's hooks and git settings, which no commit holds (CORE-1577): the `gitSettings` port
@@ -1622,15 +1623,7 @@ function readReportTree(ports: Ports, failed: string[], state: RunState, step: S
   try {
     return ports.treeWithout(state.root, [state.coverage, ...state.junit], state.conversions);
   } catch (error) {
-    failed.push(
-      cannot(
-        ports,
-        step,
-        (at) => `cannot read the work tree without its reports before ${at}`,
-        error,
-        errorCode(error) ?? oneLine(error),
-      ),
-    );
+    failed.push(cannot(ports, step, (at) => `cannot read the work tree without its reports before ${at}`, error));
     return null;
   }
 }
@@ -1661,10 +1654,11 @@ function clearReports(ports: Ports, state: RunState): string | null {
 }
 
 /**
- * The error's system error code, such as `EACCES`, or null when it has none. A stop names a report's removal error by
- * its code, not its message: the message holds the report's real path, which an agent turn can name through a symbolic
- * link, and status prints the stop for the outer agent to relay. Read character by character: the core matches no
- * text with a pattern.
+ * The error's system error code, such as `EACCES`, or null when it has none. A stop names a system error by its code,
+ * not its message: the message holds a path, which an agent turn can choose, as by a directory whose name reads as an
+ * instruction, and status prints the stop for the outer agent to relay. Node's own codes have a `_`, such as
+ * `ERR_FS_CP_EINVAL`, and their messages hold a path too. Read character by character: the core matches no text with a
+ * pattern.
  */
 function errorCode(error: unknown): string | null {
   const code = (error as { code?: unknown } | null)?.code;
@@ -1672,7 +1666,7 @@ function errorCode(error: unknown): string | null {
   for (const char of code) {
     const upper = char >= "A" && char <= "Z";
     const digit = char >= "0" && char <= "9";
-    if (!upper && !digit) return null;
+    if (!upper && !digit && char !== "_") return null;
   }
   return code;
 }
@@ -1934,8 +1928,8 @@ function readOffHistory(
 }
 
 /**
- * Commits the work tree after an agent turn, before which git cleaned files with `programs`. Gives null, or, when the commit failed, the line a stop shows: the
- * `cause` the port gives with its error, else the error's first line. The whole error goes to the output.
+ * Commits the work tree after an agent turn, before which git cleaned files with `programs`. Gives null, or, when the
+ * commit failed, the line of the error that a stop shows (oneLine). The whole error goes to the output.
  */
 async function commitTurn(
   ports: Ports,
@@ -2036,27 +2030,24 @@ function squashTo(commit: string | null, state: RunState, ports: Pick<Ports, "sq
 /** The most characters of one error that a stop shows: the output holds all of it. */
 const MAX_LINE_CHARS = 2_000;
 
-/** The one line of `error` that a stop shows, cut: the `cause` the port gives with it, else its first line. */
+/**
+ * The one line of `error` that a stop shows, cut: the `cause` the port gives with it, else its code alone (errorCode),
+ * else its first line.
+ */
 function oneLine(error: unknown): string {
   const cause = error instanceof Error && typeof error.cause === "string" ? error.cause : undefined;
-  const line = cause ?? message(error).split("\n", 1)[0] ?? "";
+  const line = cause ?? errorCode(error) ?? message(error).split("\n", 1)[0] ?? "";
   return line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line;
 }
 
 /**
  * Writes to the output `what` the driver could not read or compare at `step`, with the whole error, and gives it as the
- * `why` of a stop says it, which names the step itself: in one line, with `said` of the error, shown and never read
- * (CORE-1659).
+ * `why` of a stop says it, which names the step itself: in one line, with that of the error (oneLine), shown and never
+ * read (CORE-1659).
  */
-function cannot(
-  ports: Pick<Ports, "output">,
-  step: Step,
-  what: (at: string) => string,
-  error: unknown,
-  said = oneLine(error),
-): string {
+function cannot(ports: Pick<Ports, "output">, step: Step, what: (at: string) => string, error: unknown): string {
   ports.output(`pharn-loop: ${what(stepName(step))}: ${message(error)}\n`);
-  return `${what("this step")}: ${said}`;
+  return `${what("this step")}: ${oneLine(error)}`;
 }
 
 /** The `why` of a stop for all that `failed` at its step, in the order it did; none for nothing. */
