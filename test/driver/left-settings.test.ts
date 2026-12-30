@@ -117,6 +117,22 @@ async function killed(repo: FixtureRepo, does: () => void = () => {}): Promise<R
   return options;
 }
 
+/** The same, whose driver ends in the gate after its turn: a `resume` goes on with that one. */
+async function killedInGate(repo: FixtureRepo): Promise<RunOptions> {
+  const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
+  const ports = fixturePorts(repo);
+  let gates = 0;
+  const gate: Ports["gate"] = {
+    run: async (request) => {
+      if (++gates === 2) throw new Error("the driver dies here");
+      return ports.gate.run(request);
+    },
+  };
+  const gone = { selfPid: NOBODY, processStart: () => null };
+  await expect(startRun(options, { ...ports, ...gone, gate })).rejects.toThrow("dies here");
+  return options;
+}
+
 describe("a turn that left a git setting", () => {
   test("keeps the next run from starting, also once its run is cleaned, until the setting is undone", async () => {
     const repo = newRepo();
@@ -627,17 +643,7 @@ describe("a ref that a turn of an earlier run can have moved (CORE-1661)", () =>
 
   test("is found by a run that is resumed after another took over what it kept", async () => {
     const repo = newRepo();
-    const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
-    const ports = fixturePorts(repo);
-    let gates = 0;
-    const gate: Ports["gate"] = {
-      run: async (request) => {
-        if (++gates === 2) throw new Error("the driver dies here");
-        return ports.gate.run(request);
-      },
-    };
-    const gone = { selfPid: NOBODY, processStart: () => null };
-    await expect(startRun(options, { ...ports, ...gone, gate })).rejects.toThrow("dies here");
+    const options = await killedInGate(repo);
     expect(refsKept(repo)).toEqual([options.id]);
     const other = printedRunId((await run(repo)).stdout);
     expect(refsKept(repo)).toEqual([other]);
@@ -710,17 +716,7 @@ describe("a run that ended before it compared", () => {
 
   test("leaves nothing once a resume takes it to its end", async () => {
     const repo = newRepo();
-    const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
-    const ports = fixturePorts(repo);
-    let gates = 0;
-    const gate: Ports["gate"] = {
-      run: async (request) => {
-        if (++gates === 2) throw new Error("the driver dies here");
-        return ports.gate.run(request);
-      },
-    };
-    const gone = { selfPid: NOBODY, processStart: () => null };
-    await expect(startRun(options, { ...ports, ...gone, gate })).rejects.toThrow("dies here");
+    const options = await killedInGate(repo);
     expect(kept(repo)).toEqual([options.id]);
     const resumed = await resumeRun(options.id, fixturePorts(repo));
     expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
@@ -1012,7 +1008,8 @@ describe("a run that goes on beside this one", () => {
 
   test("keeps what it found of the settings and the refs while its lock is taken, though its state names no driver yet", async () => {
     const repo = newRepo();
-    const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
+    const { id } = await killedInGate(repo);
+    repo.git("config", "alias.x", "status");
     const refs = fixtureLeftRefs(repo).found(id);
     expect(refs?.after).toBeNull();
     const lock = taken(repo, id);
@@ -1027,7 +1024,8 @@ describe("a run that goes on beside this one", () => {
 
   test("does not go on while accept reads and writes what it keeps", async () => {
     const repo = newRepo();
-    const { id } = await killed(repo, () => repo.git("config", "alias.x", "status"));
+    const { id } = await killedInGate(repo);
+    repo.git("config", "alias.x", "status");
     const says = join(repo.stateHome, "says");
     // In the checkout, as a person does: that git runs elsewhere.
     const resumes = `(cd '${repo.dir}' && '${process.execPath}' '${BIN}' resume ${id})`;
@@ -1042,7 +1040,7 @@ describe("a run that goes on beside this one", () => {
 
   test("keeps where it found the refs when the next run takes that over while its lock is taken", async () => {
     const repo = newRepo();
-    const { id } = await killed(repo);
+    const { id } = await killedInGate(repo);
     const lock = taken(repo, id);
     const next = printedRunId((await run(repo)).stdout);
     expect(fixtureLeftRefs(repo).runs()).toEqual([id, next].sort());

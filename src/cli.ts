@@ -2837,11 +2837,17 @@ function takeLock(commonDir: string, id: string) {
 }
 
 /**
- * The same, for what another process does with what run `id` keeps for the next one: `resume` and `answer` take it first, so the
- * run does not go on meanwhile. One with no state goes on no more, and has none.
+ * Keeps run `id` from going on while another process acts on what it keeps for the next one: `resume` and `answer` take its lock
+ * first. One that goes on no more has none taken: a turn can write a lock there that names any process, or a file in its place.
  */
-const holdRun = (id: string, commonDir: string, store: Store): LockResult =>
-  store.hasState(id) ? takeLock(commonDir, id) : { kind: "held", release: () => {} };
+function holdRun(id: string, commonDir: string, store: Store): LockResult {
+  try {
+    if (mayStillJudge(store.read(id))) return takeLock(commonDir, id);
+  } catch {
+    // No state, one that nobody can read, or no way to make its lock: no `resume` goes on with it then either.
+  }
+  return { kind: "held", release: () => {} };
+}
 
 function report(io: Io, state: RunState, git: Git, root: string): number {
   io.stdout(stopLine(state));
