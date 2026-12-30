@@ -1228,7 +1228,7 @@ describe("a check that passes, when git in the repository does not show a person
     const held = createGit(gitThatSquashes(repo, `mkfifo ${shellQuote(fifo)}`), { squashLookLimitMs: 3_000 });
     const ports = fixturePorts(repo, {
       squash: (request) => {
-        letGoOf(fifo);
+        letGoOf(fifo, 30);
         held.squash(root, request);
       },
     });
@@ -1243,7 +1243,8 @@ describe("a check that passes, when git in the repository does not show a person
     const squash = again.kind === "stopped" ? again.state.squash : null;
     expect(squash).not.toBeNull();
     expect(repo.git("rev-parse", run.branch).trim()).toBe(squash);
-  });
+    // Held until the FIFO is let go, it would take longer than the 60 seconds of other tests on a slow machine.
+  }, 120_000);
 
   test("leaves the run green when it does", async () => {
     const { state } = await endWith(async () => ({}));

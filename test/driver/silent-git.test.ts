@@ -1,7 +1,8 @@
 // What the commands say of a run while git gives no answer (CORE-1625): a file git opens can be a pipe, which an agent turn
-// can make, or git can be slow once. `run`, `status`, `resume` and `clean` ask which commit HEAD names first, the one git of
-// theirs with a short limit, and `clean` removes no run that a resume could go on with. The limits are 30 seconds and 2
-// minutes, which no run can change: the tests give `head` and `readAsJudge` a shorter one, as those take it from a caller.
+// can make, or git can be slow once. `run`, `status`, `resume` and `clean` ask which commit HEAD names first, with a short
+// limit, and `clean` asks again after a squash that it could not make. `clean` removes no run that a resume could go on with.
+// The limits are 30 seconds and 2 minutes, which no run can change: the tests give `head`, `readAsJudge` and the look after
+// the squash a shorter one, as those take it from a caller.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,6 +25,8 @@ import {
   WRITES_FEATURE,
   writeRunState,
 } from "../support/driver-harness.js";
+import { gitThatSquashes } from "../support/fake-git.js";
+import { letGoOf } from "../support/fifo.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 
@@ -31,14 +34,17 @@ import { shellQuote } from "../support/stub-agent-scenario.js";
 vi.setConfig({ testTimeout: 120_000 });
 
 /** The limit of each, when a test sets one. */
-const limits = vi.hoisted((): { head?: number; reading?: number } => ({}));
+const limits = vi.hoisted((): { head?: number; reading?: number; look?: number } => ({}));
 
 vi.mock("../../src/git.js", async (original) => {
   const real = await original<typeof import("../../src/git.js")>();
   return {
     ...real,
-    createGit: (...args: Parameters<typeof real.createGit>) => {
-      const git = real.createGit(...args);
+    createGit: (...[env, options]: Parameters<typeof real.createGit>) => {
+      const git = real.createGit(env, {
+        ...options,
+        ...(limits.look !== undefined && { squashLookLimitMs: limits.look }),
+      });
       return { ...git, head: (cwd: string) => git.head(cwd, limits.head) };
     },
     readAsJudge: ((cwd, env, about, read) =>
@@ -52,11 +58,12 @@ vi.mock("../../src/git.js", async (original) => {
 });
 
 /** Gives the gits their short limits for the rest of the test. */
-function shorten(to: { head?: number; reading?: number }): void {
+function shorten(to: { head?: number; reading?: number; look?: number }): void {
   Object.assign(limits, to);
   onTestFinished(() => {
     delete limits.head;
     delete limits.reading;
+    delete limits.look;
   });
 }
 
@@ -296,6 +303,45 @@ describe("clean <id> of a run that a resume can go on with", () => {
     slow(0);
     expect((await runCli(["clean", id], repo, env)).stderr).toContain(`pharn-loop resume ${id} goes on with it\n`);
   });
+});
+
+test("clean keeps a green run when what held the look at its squash would hold the gits that remove it (CORE-1668)", async () => {
+  const repo = newRepo();
+  const fifo = join(repo.dir, ".git/packed-refs");
+  const plants = join(repo.stateHome, "plants");
+  const env = gitThatSquashes(repo, `if [ -e ${shellQuote(plants)} ]; then mkfifo ${shellQuote(fifo)}; fi`);
+  const id = printedRunId((await runCli(RUN, repo, env)).stdout);
+  // As a driver killed before the squash leaves it.
+  const state = { ...readRunState(repo, id), squash: null };
+  const tip = state.steps.at(-1)?.commit as string;
+  repo.git("update-ref", `refs/heads/${state.branch}`, tip);
+  writeRunState(repo, state);
+  expect(existsSync(fifo)).toBe(false);
+
+  writeFileSync(plants, "");
+  shorten({ head: 2_000, look: 2_000 });
+  letGoOf(fifo, 30);
+  const kept = await runCli(["clean", id], repo, env);
+  rmSync(fifo);
+  rmSync(plants);
+  expect(kept).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+  const [look, why, ...rest] = kept.stderr.split("\n");
+  expect(look).toMatch(
+    /^pharn-loop: cannot squash the iterations of run .* was killed at its limit of 2s, .* is back at /,
+  );
+  expect(why).toBe(
+    `pharn-loop: cannot clean run ${id}: ${SILENT.replace("in 1s", "in 2s")}. Look at that file, then try again`,
+  );
+  expect(rest).toEqual([""]);
+  expectKept(repo, state);
+  expect(readRunState(repo, id)).toMatchObject({ stop: { stop: "green" }, squash: null });
+  expect(repo.git("rev-parse", state.branch).trim()).toBe(tip);
+
+  const cleaned = await runCli(["clean", id], repo, env);
+  expect(cleaned).toMatchObject({ code: EXIT_OK, stderr: "" });
+  expect(cleaned.stdout).toContain(`squashed the iterations of run ${id}: ${repo.git("rev-parse", state.branch)}`);
+  expect(existsSync(state.root)).toBe(false);
+  expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(false);
 });
 
 test("a reading of the git settings ends at its limit between two values that name a long path, with no git to start", async () => {

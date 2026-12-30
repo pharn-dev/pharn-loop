@@ -922,11 +922,21 @@ export interface Git {
    * Moves the branch from `tip` to `commit`, what `squashCommit` gave, and points `ref` at `tip`: throws, and moves nothing,
    * when something else leads to `ref`. When something else moved with the branch, or it cannot tell, it moves the branch
    * back and throws. So it does when a git of that look does not end in time (SQUASH_LOOK_TIMEOUT_MS), and says so when the
-   * branch may not be back. Done again after it was done, it changes nothing; on a branch that is at neither, it points `ref` at
-   * `tip` all the same and throws. `repo` is any directory of the repository, its git directory included: it writes refs
-   * only, so it needs no worktree.
+   * branch may not be back, with the command that puts it back. Done again after it was done, it changes nothing; on a branch
+   * that is at neither, it points `ref` at `tip` all the same and throws. `repo` is any directory of the repository, its git
+   * directory included: it writes refs only, so it needs no worktree.
    */
   squash: (repo: string, request: SquashRequest & { commit: string | null }) => void;
+  /**
+   * The commit the run's branch is at when `candidate` names it too and it is not `tip`, else null: a squash whose look is not
+   * known to have passed, since `squash` deletes that ref once it did. Reads only. Throws a ReadTimeLimitError when git has not
+   * said after `limitMs`, HEAD_TIMEOUT_MS by default: a FIFO can stand in the place of either ref.
+   */
+  leftAtSquash: (
+    repo: string,
+    refs: Pick<SquashRequest, "branch" | "candidate" | "tip">,
+    limitMs?: number,
+  ) => string | null;
   /**
    * True when `ancestor` is `commit` or in its history, false when it is not, read from the repository at `repo`, any
    * directory of it, its git directory included. Each commit's parents are read as it records them: no replace ref,
@@ -2448,6 +2458,18 @@ interface ReadBack extends Otherwise {
   edited: string[];
   /** With `record`, each file of the commit that a filter of its own `.gitattributes` converts. */
   files: Record<string, ConvertedFile>;
+}
+
+/**
+ * The command that puts a run's branch back from its squash `commit` to the run's last commit `tip`, and only from there: for a
+ * person to run in the repository when the driver could not. It needs no quoting: the name is branchName's, the others are ids.
+ */
+export function putBackCommand({
+  branch,
+  tip,
+  commit,
+}: Pick<SquashRequest, "branch" | "tip"> & { commit: string }): string {
+  return `git update-ref --no-deref refs/heads/${branch} ${tip} ${commit}`;
 }
 
 interface CreateGit {
@@ -5392,13 +5414,29 @@ export function createGit(
           } catch (again) {
             const still =
               `${why}; and the run's branch ${branch} may still be at the squash ${commit}: ${messageOf(again)}; ` +
-              `\`git update-ref --no-deref ${head} ${tip} ${commit}\` puts it back`;
+              `\`${putBackCommand({ branch, tip, commit })}\` puts it back: run it before pharn-loop resume or ` +
+              "pharn-loop clean, which do not look again";
             throw new Error(still, { cause: still });
           }
           throw new Error(`${why}; the branch is back at the run's last commit`, { cause: why });
         }
       }
       write(root, quiet, "update-ref", "--no-deref", "-d", candidate);
+    },
+    leftAtSquash: (root, { branch, candidate, tip }, limitMs = HEAD_TIMEOUT_MS) => {
+      // By their whole names, as in writeOwnRef: `rev-parse` would look up five more names for each, in the packed refs.
+      const args = ["show-ref", "--verify", "--hash", `refs/heads/${branch}`, candidate];
+      const result = spawnGit(root, args, { env, timeout: limitMs });
+      if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+        throw new ReadTimeLimitError(
+          `git did not say in ${limitMs / 1000}s which commit the branch ${branch} is at: the file of that branch or of ` +
+            `${candidate}, or packed-refs, may be a pipe`,
+        );
+      }
+      // It exits with 128 when one of them is not there.
+      if (result.status !== 0) return null;
+      const [at = "", kept] = result.stdout.split("\n");
+      return at === kept && at !== tip ? at : null;
     },
     isAncestor: (repo, ancestor, commit) => {
       const args = ["merge-base", "--is-ancestor", ancestor, commit];
@@ -6026,7 +6064,10 @@ export function gitVersionOf(printed: string): string | null {
   return null;
 }
 
-/** How long the read of the commit HEAD names may take: it reads the configuration and a ref, which a turn can make a pipe. */
+/**
+ * How long the read of the commit HEAD names may take: it reads the configuration and a ref, which a turn can make a pipe. So
+ * long may the read take too that says whether a run's branch was left at its squash (Git.leftAtSquash).
+ */
 const HEAD_TIMEOUT_MS = 30_000;
 
 /** How long `git --version` may take before it is killed. */

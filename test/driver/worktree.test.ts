@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
-import { iterationsRef, runRefs } from "../../src/driver/ports.js";
+import { candidateRef, iterationsRef, runRefs } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import { lockPath } from "../../src/lock.js";
 import { sealsDir } from "../../src/run-seal.js";
@@ -50,7 +50,7 @@ import {
   writeRunState,
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { fakeGit } from "../support/fake-git.js";
+import { fakeGit, gitThatSquashes } from "../support/fake-git.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { logHooks } from "../support/hook-log.js";
 import {
@@ -1741,6 +1741,69 @@ describe("clean", () => {
     expect(repo.git("rev-parse", iterationsRef(id)).trim()).toBe(tip);
     expect(existsSync(state.root)).toBe(false);
     expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(false);
+  });
+
+  test("keeps a run whose branch it cannot take back from the squash, with the command that does, as run and status name it (CORE-1668)", async () => {
+    const repo = newRepo();
+    const [common, plants] = [join(repo.dir, ".git"), join(markerDir(), "plants")];
+    writeFileSync(plants, "");
+    // Once the branch moved, main leads to it, so the look does not pass, and git waits 1 second for a lock that stays.
+    const then =
+      `if [ -e ${shellQuote(plants)} ]; then cd ${shellQuote(common)} && ` +
+      "b=$(git for-each-ref --format='%(refname)' refs/heads/pharn-loop) && " +
+      'git symbolic-ref refs/heads/main "$b" && : > "$b.lock"; fi';
+    const ran = await runIn(repo, { steps: [FIXED] }, ["true"], [], gitThatSquashes(repo, then));
+    const { id, branch, base, steps, root } = readRunState(repo, printedRunId(ran.stdout));
+    const [own, tip] = [`refs/heads/${branch}`, steps.at(-1)?.commit as string];
+    const at = (): string => repo.git("rev-parse", own).trim();
+    const puts = (): string[] => ["update-ref", "--no-deref", own, tip, at()];
+    const left = (): string =>
+      `the run's branch is at the squash ${at()}, and something else may have moved with it: ` +
+      `put it back with \`git ${puts().join(" ")}\``;
+    const putBack = (): void => {
+      rmSync(join(common, `${own}.lock`));
+      repo.git(...puts());
+      repo.git("update-ref", "--no-deref", "refs/heads/main", base);
+      expect(at()).toBe(tip);
+    };
+    const status = async (): Promise<string> => (await runCli(["status", id], repo)).stdout;
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(at()).not.toBe(tip);
+    expect(ran.stderr).toContain(
+      `\`git ${puts().join(" ")}\` puts it back: run it before pharn-loop resume or pharn-loop clean, which do not look again\n`,
+    );
+    const line = `\nnot squashed: ${left()}, then pharn-loop resume ${id}\n`;
+    expect(ran.stdout).toContain(line);
+    expect(await status()).toContain(line);
+    putBack();
+    expect(await status()).toContain(`\nnot squashed: pharn-loop resume ${id}\n`);
+
+    const all = await runCli(["clean"], repo);
+    expect(at()).not.toBe(tip);
+    expect(all).toMatchObject({
+      code: EXIT_OK,
+      stdout: `kept run ${id}: ${left()}, then clean removes the run\nremoved 0 runs; kept 1\n`,
+    });
+    putBack();
+
+    const one = await runCli(["clean", id], repo);
+    expect(at()).not.toBe(tip);
+    expect(one).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(
+      one.stderr.endsWith(`\npharn-loop: cannot clean run ${id}: ${left()}, then clean removes the run\n`),
+      one.stderr,
+    ).toBe(true);
+    expect(existsSync(root)).toBe(true);
+    expect(readRunState(repo, id)).toMatchObject({ squash: null, stop: { stop: "green" } });
+    expect(repo.git("rev-parse", candidateRef(id), iterationsRef(id)).trim().split("\n")).toEqual([at(), tip]);
+
+    rmSync(plants);
+    putBack();
+    const cleaned = await runCli(["clean", id], repo);
+    expect(cleaned).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(cleaned.stdout).toContain(`squashed the iterations of run ${id}: ${at()}\n`);
+    expect(existsSync(root)).toBe(false);
   });
 
   test("refuses while another process holds the run's lock, a state it cannot read, and from inside the worktree", async () => {

@@ -2539,10 +2539,18 @@
   driver puts the run's branch back, and the run ends green and not squashed, with exit 1: standard error names the git that
   was held. Remove the FIFO, then `pharn-loop resume <id>` squashes the run. Before that a `resume` can wait for the same
   FIFO with no limit. What puts the branch back has a limit of 30 seconds, and the FIFO can hold it too, such as one in the
-  place of the configuration: standard error then says that the branch may still be at the squash, and gives the
-  `git update-ref` command that puts it back. Run it before a `resume`, which does not look again at a squash it finds
-  made. In your checkout, `git symbolic-ref HEAD refs/heads/<the branch you had>`
-  puts its HEAD back, and `rm` removes such a file or link under `.git/refs`. When git then finds no `main`,
+  place of the configuration. A lock that something left on the branch has it fail after 1 second. Standard error then says
+  that the branch may still be at the squash, and gives the `git update-ref` command that puts it back. The summary and
+  `status` give it too, as long as the branch is at the squash that the run's `candidate` ref names, so also after a driver
+  that a signal ended there; when git does not say in 30 seconds where the branch is, they say that instead, and
+  while a process still works on the run, `status` names that process instead. Run the command
+  before `pharn-loop resume <id>` or `pharn-loop clean <id>`: neither looks again at a squash it finds made. A `clean` that
+  squashes the run itself and cannot put the branch back keeps the run, and gives the command. A `clean` whose squash a FIFO
+  held keeps the run too when the FIFO also keeps git from saying which commit HEAD names, as one in the place of
+  `packed-refs` does unless `core.warnAmbiguousRefs` is off; past any other, such as one in the place of a worktree's `HEAD`,
+  the gits that remove the run wait for it with no limit. In your checkout,
+  `git symbolic-ref HEAD refs/heads/<the branch you had>` puts its HEAD back,
+  and `rm` removes such a file or link under `.git/refs`. When git then finds no `main`,
   `git update-ref refs/heads/main <commit>` makes it again: `.git/logs/refs/heads/main` says where it was. A branch that the turn or a
   gate command moves itself is not put back (below). It stops the run `needs-person (gate-command-changed)` when it then holds part
   of the run's change (above), as `main` does once a gate command makes it another name for the run's branch. Not seen: a branch of
@@ -3089,8 +3097,8 @@
   iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that cannot be
   made stops the run `terminal (git-error)`. One that is made and whose branch cannot be moved leaves the run green
   and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>` or `pharn-loop clean <id>` squashes it,
-  even once its worktree is gone, when the look (above) finds nothing. Both squash with the git the
-  run started with; when that git can no longer judge the run, `resume` refuses, and `clean` keeps
+  even once its worktree is gone, when the look (above) finds nothing. When the branch could not be put back, put it back
+  first (above). Both squash with the git the run started with; when that git can no longer judge the run, `resume` refuses, and `clean` keeps
   its iterations under the ref and on the branch, not squashed. A squash that cannot be done,
   because the branch moved off the run's last commit, still keeps that commit under the ref, and
   `clean` then keeps the ref. Any other stop keeps the branch and the worktree as they are, and
@@ -3429,9 +3437,10 @@
   home it cannot write. Give the user an entry with a home it can write. `clean <id>`
   removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state, its seal
   and its lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
-  run whose lock another process holds, a run whose driver or step is alive and a run that `resume`
-  can go on with. A run that has not stopped and that no resume can go on with, because its
-  worktree changed since its last step or is gone, or because `resume` refuses it before its first agent turn for what
+  run whose lock another process holds, a run whose driver or step is alive, a run that `resume`
+  can go on with, and one it does not squash whose branch is at a squash that was not taken back
+  (above). A run that has not stopped and that no resume can go on with, because its worktree
+  changed since its last step or is gone, or because `resume` refuses it before its first agent turn for what
   another run changed (above), is removed, and `clean` says why. A locked
   worktree is refused until `git worktree unlock`, and the run's state stays. Only
   `git worktree remove --force` removes a worktree, once git has checked that the directory is still

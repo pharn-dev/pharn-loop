@@ -237,8 +237,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   just after a green run's branch had moved to the squash, held the run for good
   ([CORE-1668](https://linear.app/pharn-dev/issue/CORE-1668)). Each git of the look that follows now has a limit of 2
   minutes. Past it the branch goes back to the run's last commit, and the run is green, not squashed, and exits 1. When git
-  cannot put the branch back within 30 seconds, standard error says so and gives the command that does
-  ([limits](./docs/LIMITS.md#the-driver-today)).
+  cannot put the branch back, or not within 30 seconds, standard error, the summary and `status` say that the branch is at
+  the squash and give the command that puts it back, to run before `resume` or `clean`. A `clean` that meets this keeps the
+  run ([limits](./docs/LIMITS.md#the-driver-today)).
 - Git LFS or git-crypt that did not end while the driver read the work tree, or checked a round's commit out, held the run
   for good, and went on running after SIGTERM to the driver ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). So did a
   git that waited for a FIFO which a gate command left in the place of a `.gitignore` or a `.gitattributes`. Each such git

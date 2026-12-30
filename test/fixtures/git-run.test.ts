@@ -30,7 +30,7 @@ import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, type Git, gitProgram, LOCATION_VARIABLES, ReadTimeLimitError, worktreeEnv } from "../../src/git.js";
 import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
 import { gitThatSquashes } from "../support/fake-git.js";
-import { letGoOf } from "../support/fifo.js";
+import { letGoOf, plantFifo } from "../support/fifo.js";
 import {
   createFixtureRepo,
   expectParkedIntact,
@@ -3831,7 +3831,7 @@ describe("squash", () => {
     const root = join(repo.dir, ".git");
     const fifos = files(BRANCH).map((file) => join(root, file));
     const plants = fifos.map((fifo) => `rm -f ${shellQuote(fifo)}; mkfifo ${shellQuote(fifo)}`).join("; ");
-    for (const fifo of fifos) letGoOf(fifo);
+    for (const fifo of fifos) letGoOf(fifo, 30);
     const git = createGit(gitThatSquashes(repo, plants), { squashLookLimitMs: 3_000 });
     const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
     let said = "";
@@ -3862,7 +3862,7 @@ describe("squash", () => {
   });
 
   test("names the commit the branch may still be at, and leaves no lock, when a FIFO holds what puts it back too (CORE-1668)", async () => {
-    const { repo, tip, root, said } = await heldLook((branch) => ["packed-refs", `logs/refs/heads/${branch}`]);
+    const { repo, git, tip, root, said } = await heldLook((branch) => ["packed-refs", `logs/refs/heads/${branch}`]);
     const squashed = repo.git("rev-parse", BRANCH).trim();
     expect(squashed).not.toBe(tip);
     const puts = `git update-ref --no-deref refs/heads/${BRANCH} ${tip} ${squashed}`;
@@ -3870,9 +3870,53 @@ describe("squash", () => {
     expect(said).toContain(`; and the run's branch ${BRANCH} may still be at the squash ${squashed}: `);
     expect(said).toContain("what puts the run's branch back was killed at its limit of 3s, in git update-ref ");
     expect(said).toContain(`; \`${puts}\` puts it back`);
+    const order = "run it before pharn-loop resume or pharn-loop clean, which do not look again";
+    expect(said.endsWith(`\`${puts}\` puts it back: ${order}`)).toBe(true);
     expect(existsSync(join(root, "refs/heads", `${BRANCH}.lock`))).toBe(false);
+    const refs = { branch: BRANCH, candidate: `${dirname(REF)}/candidate`, tip };
+    expect(git.leftAtSquash(root, refs)).toBe(squashed);
     repo.git(...puts.split(" ").slice(1));
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+  });
+
+  test("says that the branch is at a squash only while the ref that keeps it names it too (CORE-1668)", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    const root = join(repo.dir, ".git");
+    const candidate = `${dirname(REF)}/candidate`;
+    const refs = { branch: BRANCH, candidate, tip };
+    const request = { ...refs, base, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+    const commit = git.squashCommit(root, request) as string;
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+    git.squash(root, { ...request, commit });
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(commit);
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+
+    repo.git("update-ref", candidate, commit);
+    expect(git.leftAtSquash(root, refs)).toBe(commit);
+    repo.git("pack-refs", "--all");
+    expect(git.leftAtSquash(root, refs)).toBe(commit);
+
+    // As a turn could plant them: the branch is at no squash.
+    for (const ref of [`refs/heads/${BRANCH}`, candidate]) repo.git("update-ref", ref, tip);
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+
+    const file = join(root, "refs/heads", BRANCH);
+    rmSync(file);
+    plantFifo(file);
+    let thrown: unknown;
+    try {
+      git.leftAtSquash(root, refs, 300);
+    } catch (error) {
+      thrown = error;
+    }
+    rmSync(file);
+    expect(thrown).toBeInstanceOf(ReadTimeLimitError);
+    expect((thrown as Error).message).toBe(
+      `git did not say in 0.3s which commit the branch ${BRANCH} is at: the file of that branch or of ${candidate}, or ` +
+        "packed-refs, may be a pipe",
+    );
   });
 
   test("has another id each time it is made, by a random trailer after those it is given", async () => {
