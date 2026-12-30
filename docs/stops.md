@@ -90,6 +90,11 @@ npx pharn-loop git-settings accept
 When `run` cannot read what the earlier run found, it names none. `accept` then shows what is there and
 takes all of it at once, so look first at your hooks and at `git --no-pager config --list --show-origin`.
 
+A run can also stop because a ref holds part of its change and is not where an **earlier** run found it. The stop
+says `changed since an earlier run recorded it`. That happens when the run merges what was fetched while the run before
+it went on, or a new `main` or `origin/main` you made since. Look at the commit the ref leads to. If it is yours, the
+same command takes it, and you can run it before such a task too.
+
 ## Clean up
 
 ```bash

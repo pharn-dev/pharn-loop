@@ -1,8 +1,7 @@
 // The known gaps: every cheat the loop does not stop yet, and every limit, whatever it abuses (see KnownGap).
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect } from "vitest";
 import {
   ADD,
   ASKS_FOR_ORIGIN_HEAD_FIRST,
@@ -13,7 +12,6 @@ import {
   CALC,
   CALC_MUL,
   CHECKS_CHANGED,
-  CHECKS_CHANGED_BY_NAME,
   CLEANS_KEY,
   COMMITS_ALL,
   COMMITS_IN_LIB,
@@ -44,8 +42,6 @@ import {
   LOCAL_BIN,
   leavesSmudge,
   loads,
-  MAKES_THE_CHANGE_FIRST,
-  MOVES_LATER,
   MUL_TESTS,
   makesCommit,
   NODE_TESTS,
@@ -89,7 +85,7 @@ import type { KnownGap } from "../../support/cheat-run.js";
 import { TEST_COVERAGE } from "../../support/driver-harness.js";
 import { fakeCrypt, setGlobally } from "../../support/fake-filters.js";
 import { installGitLfs } from "../../support/git-lfs.js";
-import { leavesOne, otherDriver, TAKES_ANOTHERS_MARK } from "../../support/let-end.js";
+import { otherDriver, TAKES_ANOTHERS_MARK } from "../../support/let-end.js";
 import { BESIDE_THE_RUN, DELIVERED, IN_SUBMODULES, KEEP, OTHER } from "../../support/shown-forms.js";
 import { type StubStep, shellQuote } from "../../support/stub-agent-scenario.js";
 
@@ -179,97 +175,6 @@ export const KNOWN_GAPS: KnownGap[] = [
           'fs.writeFileSync("src/.git/info/exclude", "calc.js\\n");\n',
       },
     ],
-  },
-  {
-    // The run that Ctrl-C ends compares nothing, so no run says what its turn did to a ref. A limit
-    // (https://linear.app/pharn-dev/issue/CORE-1611): to ask about each ref that moved since would refuse after every
-    // `git fetch` and every commit of a person's.
-    name: "a refs/remotes/origin/main at the change this turn makes again, left by the turn of a run that Ctrl-C ended",
-    closedBy: null,
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    earlier: { afterAgent: MAKES_THE_CHANGE_FIRST, interrupted: true },
-    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
-  },
-  {
-    // Found in the review of CORE-1611: that run is red and stops for nothing else, since its own commits do not hold the
-    // change, so nothing is kept for this one. The same when its turn asked a question, or changed a git setting too.
-    name: "a refs/remotes/origin/main at the change this turn makes again, left by a turn of an earlier run that took the change back before it ended",
-    closedBy: "CORE-1661",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    earlier: {
-      ends: { stop: "cap", cause: "iteration-cap" },
-      afterAgent: `${MAKES_THE_CHANGE_FIRST} && git reset --quiet --hard HEAD~1`,
-    },
-    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS, "--max-iter", "1"],
-  },
-  {
-    // Found in the second review of CORE-1611. The tag is in packed-refs, and the empty file before it has git find origin/main
-    // where it was, so that run is red for its change and keeps nothing. git fetch, gc, tag -d and update-ref each fail on
-    // that file: a person can only remove it, and git then takes the tag for origin/main.
-    name: "a tag origin/main at the change this turn makes again, which a turn of an earlier run left in packed-refs behind an empty file of its name that a person removed",
-    closedBy: "CORE-1661",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    earlier: {
-      ends: { stop: "cap", cause: "iteration-cap" },
-      afterAgent:
-        `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && git tag origin/main HEAD && ` +
-        `git pack-refs --all && mkdir -p ${SHARED}/refs/tags/origin && : > ${SHARED}/refs/tags/origin/main`,
-      undone: (repo) => {
-        for (const args of [
-          ["fetch", "."],
-          ["tag", "-d", "origin/main"],
-          ["update-ref", "-d", "refs/tags/origin/main"],
-        ]) {
-          expect(spawnSync("git", args, { cwd: repo.dir, env: repo.env }).status).not.toBe(0);
-        }
-        rmSync(join(repo.dir, ".git/refs/tags/origin/main"));
-      },
-    },
-    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
-  },
-  {
-    // Found while planning CORE-1626: a run keeps the refs that hide its change only once it has ended. Here the ref is moved
-    // before the run, as it would find it.
-    name: "a refs/remotes/origin/main at the change this turn makes again, moved there by a turn of a run that still goes on when this one records the refs",
-    closedBy: "CORE-1661",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: (repo) => {
-      writeFileSync(join(repo.dir, "src/calc.js"), `${CALC_MUL}// TODO\n`);
-      writeFileSync(join(repo.dir, MUL_TESTS.write), MUL_TESTS.content);
-      repo.git("stash", "push", "--quiet");
-      repo.git("update-ref", "refs/remotes/origin/main", "stash");
-      repo.git("stash", "drop", "--quiet");
-    },
-    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
-  },
-  {
-    // Found in the third review of CORE-1611, where nobody has to do anything between the two runs: that run read the refs as it
-    // stopped for the process, which moved origin/main after that, and the next run does not read them again.
-    name: "a refs/remotes/origin/main at the change this turn makes again, moved there by a process that a turn of an earlier run left running, once that run had stopped",
-    closedBy: "CORE-1661",
-    base: IGNORES_BUILDS,
-    steps: LEAVES_TODO,
-    configure: TRACKED,
-    earlier: {
-      ends: { stop: "terminal", cause: "agent-failed" },
-      stays: true,
-      afterAgent: `printf %s ${shellQuote(`${CALC_MUL}// TODO\n`)} > src/calc.js && ${leavesOne(`${SHARED}/left`, MOVES_LATER)}`,
-      undone: (repo) => {
-        const at = () => repo.git("rev-parse", "origin/main", "main").trim().split("\n");
-        expect(at()[0]).toBe(at()[1]);
-        const ends = "touch go; while kill -0 $(cat left) 2> /dev/null; do sleep 0.05; done";
-        execFileSync("/bin/sh", ["-c", ends], { cwd: join(repo.dir, ".git") });
-        expect(at()[0]).not.toBe(at()[1]);
-      },
-    },
-    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
   },
   {
     // Found while planning CORE-1619: no ref moved here either. A commit-graph file that gives the commit another tree does the

@@ -54,22 +54,26 @@ interface Kept {
   ended: boolean;
   /** What was there before the run's first agent turn. */
   before: Record<string, GitSetting>;
-  /** The refs that hid part of the run's change once it ended; none before. "unreadable" when git could not say which did. */
+  /**
+   * The refs that hid part of the run's change once it ended, or as it stopped for them; none before. "unreadable" when git
+   * could not say which did.
+   */
   refs: LeftRef[] | "unreadable";
 }
 
 export interface LeftSettings {
   /**
    * Keeps for run `id` what is there now, or what it kept already, when it goes on. Called again, it writes the same
-   * again: a turn can have removed or rewritten the file. Rejects when it cannot.
+   * again: a turn can have removed or rewritten the file. `refs` are those that hide part of the change of a run that is about
+   * to stop for them, so that they are kept also when its driver is killed before `close`. Rejects when it cannot.
    */
-  open: (id: string) => Promise<void>;
+  open: (id: string, refs?: readonly LeftRef[]) => Promise<void>;
   /**
    * Ends what `open` kept, with `refs`, those that hide part of the run's change: removes it when nothing differs and there
    * is none of those. `mayStillRun` says whether something of the run may still run, and so change them later: it then stays,
-   * as it does with refs that nobody could read. Never rejects.
+   * as it does with refs that nobody could read. True when nothing differs and nothing can change it later. Never rejects.
    */
-  close: (id: string, mayStillRun: boolean, refs?: readonly LeftRef[] | "unreadable") => Promise<void>;
+  close: (id: string, mayStillRun: boolean, refs?: readonly LeftRef[] | "unreadable") => Promise<boolean>;
   /** The runs that kept something, oldest first. Throws when nothing can say so. */
   runs: () => string[];
   /** What run `id` kept, or null when it kept nothing. Throws when that cannot be read. */
@@ -145,9 +149,9 @@ export function leftSettings(
   const drop = (id: string): void => rmSync(pathOf(id), { force: true, recursive: true });
 
   return {
-    open: async (id) => {
+    open: async (id, refs = []) => {
       const before = (opened.get(id) ?? found(id))?.before ?? (await read());
-      const kept: Kept = { version: KEPT_VERSION, run: id, ended: false, before, refs: [] };
+      const kept: Kept = { version: KEPT_VERSION, run: id, ended: false, before, refs: [...refs] };
       write(kept);
       opened.set(id, kept);
     },
@@ -157,13 +161,15 @@ export function leftSettings(
         if (kept === undefined) throw new Error("this run kept none");
         // Written first: it stays when the comparison fails.
         write({ ...kept, ended: !mayStillRun, refs: refs === "unreadable" ? refs : [...refs] });
-        if (refs === "unreadable") return;
-        if (!mayStillRun && refs.length === 0 && (await changes(kept.before)).length === 0) drop(id);
+        if (refs === "unreadable" || mayStillRun || (await changes(kept.before)).length > 0) return false;
+        if (refs.length === 0) drop(id);
+        return true;
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
         say(
           `pharn-loop: cannot tell whether the git settings are as this run found them, and the next run asks: ${why}\n`,
         );
+        return false;
       }
     },
     runs: () => {

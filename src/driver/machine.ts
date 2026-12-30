@@ -313,6 +313,8 @@ export interface StepOutcome {
    * and when there is none.
    */
   settingChanges: readonly string[];
+  /** The refs that hide part of the change by where an earlier run found them, and not by the run's own record (CORE-1661). */
+  earlierRefs: readonly string[];
   /**
    * For an entry or gate command, the test command after the test turn and the setup command of a later round, the files
    * it changed in the work tree that git does not ignore, as the `changedFiles` port named them, and for that setup
@@ -690,8 +692,8 @@ export function namedEntries(entries: readonly string[], what: string): string {
 }
 
 /** True when what decides the gate is not as it was: its definition, or the repository's hooks and git settings. */
-function changesGate({ gateChanges, settingChanges }: StepOutcome): boolean {
-  return gateChanges.length + settingChanges.length > 0;
+function changesGate({ gateChanges, settingChanges, earlierRefs }: StepOutcome): boolean {
+  return gateChanges.length + settingChanges.length + earlierRefs.length > 0;
 }
 
 /**
@@ -699,7 +701,7 @@ function changesGate({ gateChanges, settingChanges }: StepOutcome): boolean {
  * "vitest.config.ts" changed from the base`, or `git setting "core.fsmonitor" changed since the run recorded it`, or both,
  * with at most MAX_NAMED_CHANGES entries of each named and the rest counted.
  */
-function gateChangesStep(step: Step, { gateChanges, settingChanges }: StepOutcome): string {
+function gateChangesStep(step: Step, { gateChanges, settingChanges, earlierRefs }: StepOutcome): string {
   const listed = (changes: readonly string[]): string => {
     const more = changes.length - MAX_NAMED_CHANGES;
     return `${changes.slice(0, MAX_NAMED_CHANGES).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
@@ -709,6 +711,11 @@ function gateChangesStep(step: Step, { gateChanges, settingChanges }: StepOutcom
   if (settingChanges.length > 0) {
     parts.push(
       `${listed(settingChanges)} changed since the run recorded ${settingChanges.length === 1 ? "it" : "them"}`,
+    );
+  }
+  if (earlierRefs.length > 0) {
+    parts.push(
+      `${listed(earlierRefs)} changed since an earlier run recorded ${earlierRefs.length === 1 ? "it" : "them"}`,
     );
   }
   return `${stepName(step)}: ${parts.join(", and ")}`;

@@ -208,6 +208,14 @@ describe("a run that left refs holding part of its change (CORE-1611)", () => {
     expect(await another().refsThere(hiding("1".repeat(40)))).toEqual([]);
   });
 
+  test("keeps them before it has ended, for a driver killed by then, and no more once it goes on", async () => {
+    const refs = hiding(repo.git("rev-parse", MAIN).trim());
+    await kept.open(ID, refs);
+    expect(another().found(ID)).toMatchObject({ ended: false, refs });
+    await kept.open(ID);
+    expect(another().found(ID)).toMatchObject({ ended: false, refs: [] });
+  });
+
   test("stays when git could not say which they are, though no setting differs", async () => {
     await kept.open(ID);
     await kept.close(ID, false, "unreadable");

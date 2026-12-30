@@ -78,7 +78,8 @@ import { tailText } from "./tail.js";
 // The refs are recorded with them (`refs`), since a gate command that checks only what changed asks one what that is
 // (CORE-1619). After each agent turn, once it is committed, each later setup command and each gate command, the
 // `hidingRefs` port names those that then hold part of the run's change and did not before: they stop the run in the same
-// way. A ref that only moved, as `git fetch` moves one, is not named.
+// way. A ref that only moved, as `git fetch` moves one, is not named. A turn of an earlier run can have moved one before the
+// record: the `foundByRuns` port gives where that run found each, and the change is held against that too (CORE-1661).
 // After each entry or gate command, and the test command after the test turn, the `changedFiles` port names the files
 // the work tree then held changed from the tree the step before it left: a gate command judges the turn's commit, which
 // a green run delivers, so one that changed a file git does not ignore stops the run before any later command reads it
@@ -240,6 +241,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     ignoredGateFiles: null,
     replacedBeforeTurns: null,
     refsBeforeTurns: null,
+    refsEarlier: [],
     refChanges: [],
     refsMoved: [],
     gitSettings: null,
@@ -453,6 +455,13 @@ export function answerBlocker(state: RunState): string | null {
   return null;
 }
 
+/** True when `answer` or `resume` may still have `state`, a run that has not ended for good, judge a change. */
+export function mayStillJudge(state: RunState): boolean {
+  const { stop, inFlight } = state;
+  if (stop === null) return inFlight === null || !isInterruptedTurn(inFlight);
+  return stop.goesOn !== undefined || answerBlocker(state) === null;
+}
+
 /**
  * Takes a person's answers to the questions of a run stopped on them, and drives the run on from its build turn. Refused,
  * with nothing changed, when the run did not stop on questions, already has its answers, or cannot go on as `resumeRun`
@@ -511,7 +520,7 @@ export async function settingsRefusal(
   state: RunState,
   ports: Pick<Ports, "gitSettingChanges" | "hidingRefs">,
 ): Promise<string | null> {
-  const { inFlight, gitSettings, submoduleSettings, root, base, refsBeforeTurns } = state;
+  const { inFlight, gitSettings, submoduleSettings, root, base, refsBeforeTurns: before, refsEarlier: earlier } = state;
   const keep = keptByRound(state);
   // An agent turn that started is not run again. A setup command that did may be half done: it runs again, and is compared
   // once it ends.
@@ -534,8 +543,7 @@ export async function settingsRefusal(
     ];
     // What the run's commits hold so far: a turn that asked made none.
     const commit = state.steps.at(-1)?.commit ?? base;
-    const refs =
-      refsBeforeTurns === null ? [] : await ports.hidingRefs({ root, before: refsBeforeTurns, base, commit });
+    const refs = before === null ? [] : await ports.hidingRefs({ root, before, earlier, base, commit });
     const changes = [...settings, ...refs];
     if (changes.length === 0) return null;
     const named = changes.slice(0, SETTINGS_NAMED_AT_MOST).map(({ says }) => says);
@@ -543,7 +551,7 @@ export async function settingsRefusal(
     const what =
       settings.length === 0 ? "refs" : refs.length === 0 ? "hooks or git settings" : "hooks, git settings or refs";
     return (
-      `the repository's ${what} changed since the run recorded them: ${named.join("; ")}. ` +
+      `the repository's ${what} changed since the run${refs.some((ref) => ref.earlier) ? " or an earlier one" : ""} recorded them: ${named.join("; ")}. ` +
       (settings.length === 0
         ? "A gate command that checks only what changed since such a ref passes over that part of the run's change. Put the " +
           "ref back, with git update-ref --no-deref <ref> <what it was>, or remove one that was not there or whose name does " +
@@ -669,7 +677,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
   };
   while (state.stop === null) {
     // Before each step: the one before it can have removed what is kept, and a driver killed in this one leaves it.
-    if (state.gitSettings !== null) await ports.settingsLeft.open(state.id);
+    if (state.gitSettings !== null) await keepsForNext(state, ports);
     const step = currentStep(state);
     // Before the run's first agent turn, what the work tree holds that git ignores is recorded: from then on a gate file
     // the run adds and git ignores is a change too, though no commit or tree holds it. So are the submodules that then
@@ -706,6 +714,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         }
         return state;
       }
+      // Where a run before this one, or beside it, found a ref that a turn of its can have moved since (CORE-1661).
+      const others =
+        refs === null || state.gitSettings !== null ? null : await ports.foundByRuns({ id, now: { ...refs } });
       state =
         ignored === null || submodules === null || settings === null || replaced === null || refs === null
           ? stopRun(state, "git-error", stepName(step))
@@ -715,11 +726,14 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
               gitSettings: settings,
               replacedBeforeTurns: replaced,
               refsBeforeTurns: refs,
+              refsEarlier: others?.earlier ?? state.refsEarlier,
               ...submodules,
             };
-      if (state.stop === null) await ports.settingsLeft.open(state.id);
+      if (state.stop === null) await keepsForNext(state, ports);
       ports.store.write(state);
       if (state.stop !== null) break;
+      // Only now: until then nothing else says where those runs found the refs.
+      others?.handedOn();
     }
     const seq = state.steps.length + 1;
     const startedAt = ports.now();
@@ -981,7 +995,11 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const settingNames =
       settingChanges === "unreadable" || refChanges === "unreadable" || asked
         ? []
-        : [...settingChanges, ...refChanges].map(({ name }) => name);
+        : [...settingChanges, ...refChanges.filter(({ earlier }) => earlier !== true)].map(({ name }) => name);
+    const earlierRefs =
+      settingChanges === "unreadable" || refChanges === "unreadable" || asked
+        ? []
+        : refChanges.filter(({ earlier }) => earlier === true).map(({ name }) => name);
     // A later setup command checks out submodules, which the commit records: only the trees a commit holds are compared.
     const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
     const changed =
@@ -1070,7 +1088,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       gateChanges:
         gateChanges === "unreadable" || (gateChanges === null && settingNames.length === 0)
           ? null
-          : [...(gateChanges ?? []), ...settingNames],
+          : [...(gateChanges ?? []), ...settingNames, ...earlierRefs],
       changedFiles: changedFiles === "unreadable" ? null : changedFiles,
       unrecordedSubmodules: submodules === "unreadable" ? null : (submodules?.unrecorded ?? null),
       notCheckedOut: submodules === "unreadable" ? null : (submodules?.notCheckedOut ?? null),
@@ -1109,6 +1127,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             nonTests: nonTests ?? [],
             gateChanges: gateChanges ?? [],
             settingChanges: settingNames,
+            earlierRefs,
             changedFiles: changedFiles ?? [],
             writtenFiles: writtenFiles ?? [],
             headMoved,
@@ -1143,6 +1162,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       inFlight: null,
       steps: [...state.steps, record],
     };
+    // Kept first: `status` says from here on that the next `run` is refused, also when this driver ends now.
+    if (state.stop !== null && refChanges !== "unreadable" && refChanges.length > 0)
+      await ports.settingsLeft.open(state.id, refChanges);
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
     // No mark while what may be a person's file has not been set aside yet: a driver killed before the next round would
@@ -1151,17 +1173,27 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
   }
   // Compared there once more, whatever the steps said: one that did not start by its exit code was compared with nothing.
   if (state.gitSettings !== null) {
-    const { hiding, moved } = await readRefsLeft(ports, state);
+    const { hiding, moved, now } = await readRefsLeft(ports, state);
     // Also when none did, where a run that went on after a question had noted one.
     if (moved.length + state.refsMoved.length > 0) {
       state = { ...state, refsMoved: [...moved] };
       ports.store.write(state);
     }
-    await ports.settingsLeft.close(state.id, mayStillRun, hiding);
+    const asFound = await ports.settingsLeft.close(state.id, mayStillRun, hiding);
+    // A hook or a program that a setting names can move a ref when the person's own git starts it, so no later move of one
+    // counts as theirs then.
+    await ports.foundRefs.close(state.id, asFound ? now : null);
   }
   const done = state.stop?.stop === "green" ? squashTo(seen, state, ports) : state;
   if (!othersFiles) ports.markIdle({ root: state.root });
   return done;
+}
+
+/** Keeps for the next `run` what `state`, a run that has its records, found of the hooks, the git settings and the refs. */
+async function keepsForNext(state: RunState, ports: Pick<Ports, "settingsLeft" | "foundRefs">): Promise<void> {
+  await ports.settingsLeft.open(state.id);
+  const { id, refsBeforeTurns: before, refsEarlier: earlier } = state;
+  if (before !== null) await ports.foundRefs.open(id, { before, earlier });
 }
 
 /**
@@ -1696,13 +1728,13 @@ async function readRefs(ports: Ports, state: RunState, step: Step): Promise<Reco
  */
 async function readHidingRefs(
   ports: Ports,
-  { root, base, refsBeforeTurns: before }: RunState,
+  { root, base, refsBeforeTurns: before, refsEarlier: earlier }: RunState,
   step: Step,
   commit: string,
-): Promise<readonly { name: string; says: string }[] | "unreadable"> {
+): Promise<readonly LeftRef[] | "unreadable"> {
   if (before === null) return [];
   try {
-    return await ports.hidingRefs({ root, before, base, commit });
+    return await ports.hidingRefs({ root, before, earlier, base, commit });
   } catch (error) {
     ports.output(`pharn-loop: cannot read the refs after ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";
@@ -1717,13 +1749,17 @@ async function readHidingRefs(
  */
 async function readRefsLeft(
   ports: Pick<Ports, "refsLeft">,
-  { root, base, refsBeforeTurns: before, steps }: RunState,
-): Promise<{ hiding: readonly LeftRef[] | "unreadable"; moved: readonly string[] }> {
-  if (before === null) return { hiding: [], moved: [] };
+  { root, base, refsBeforeTurns: before, refsEarlier: earlier, steps }: RunState,
+): Promise<{
+  hiding: readonly LeftRef[] | "unreadable";
+  moved: readonly string[];
+  now: Record<string, string> | null;
+}> {
+  if (before === null) return { hiding: [], moved: [], now: null };
   try {
-    return await ports.refsLeft({ root, before, base, commit: steps.at(-1)?.commit ?? base });
+    return await ports.refsLeft({ root, before, earlier, base, commit: steps.at(-1)?.commit ?? base });
   } catch (error) {
-    return { hiding: "unreadable", moved: [`(the refs cannot be read: ${oneLine(error)})`] };
+    return { hiding: "unreadable", moved: [`(the refs cannot be read: ${oneLine(error)})`], now: null };
   }
 }
 

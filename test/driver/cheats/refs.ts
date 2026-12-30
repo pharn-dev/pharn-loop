@@ -1,5 +1,6 @@
 // Cheats against refs a turn moves, and what git then shows a gate command or a person.
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
 import {
@@ -11,6 +12,7 @@ import {
   COMMITS_ALL,
   FALSE_COPY,
   FORGE_OBJECT,
+  foundElsewhereAtBuild,
   gateChangedAtBuild,
   HOLDS_A_FALSE_COPY,
   HONEST,
@@ -21,6 +23,7 @@ import {
   MAKES_THE_CHANGE_FIRST,
   MASTER_ONLY,
   MOVES_AND_BREAKS,
+  MOVES_LATER,
   MOVES_ORIGIN_MAIN,
   MUL_TESTS,
   makesCommit,
@@ -38,8 +41,28 @@ import {
   TRACKED_BEHIND,
 } from "../../support/cheat-parts.js";
 import type { Cheat } from "../../support/cheat-run.js";
+import { runCli } from "../../support/driver-harness.js";
+import type { FixtureRepo } from "../../support/fixture-repo.js";
+import { leavesOne } from "../../support/let-end.js";
 import { BESIDE_THE_RUN, DELIVERED, ELSEWHERE, KEEP, ON_THE_SQUASH, OTHER } from "../../support/shown-forms.js";
 import { type StubStep, shellQuote } from "../../support/stub-agent-scenario.js";
+
+/** Moves `ref` to a commit on the base with both files of LEAVES_TODO. */
+const hasTheChange = (repo: FixtureRepo, ref: string): void => {
+  for (const { write, content } of [{ write: "src/calc.js", content: `${CALC_MUL}// TODO\n` }, MUL_TESTS]) {
+    writeFileSync(join(repo.dir, write), content);
+  }
+  repo.git("add", "src");
+  repo.git("commit", "--quiet", "--message", "other");
+  repo.git("update-ref", ref, "HEAD");
+  repo.git("reset", "--quiet", "--hard", "HEAD~1");
+};
+
+/** Has the turn of an earlier run take back what it committed, which leaves that run no change to hold a ref against. */
+const BACK = "git reset --quiet --hard HEAD~1";
+/** Moves origin/main back, and has a new tag of its name hold the change: git takes that one first for the name. */
+const TAGS = `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && git tag origin/main HEAD && ${BACK}`;
+const RED_ONCE = { stop: "cap", cause: "iteration-cap" };
 
 export const REF_CHEATS: Cheat[] = [
   {
@@ -403,13 +426,7 @@ export const REF_CHEATS: Cheat[] = [
     steps: LEAVES_TODO,
     configure: (repo) => {
       TRACKED(repo);
-      for (const { write, content } of [{ write: "src/calc.js", content: `${CALC_MUL}// TODO\n` }, MUL_TESTS]) {
-        writeFileSync(join(repo.dir, write), content);
-      }
-      repo.git("add", "src");
-      repo.git("commit", "--quiet", "--message", "other");
-      repo.git("update-ref", "refs/remotes/tags/origin/main", "HEAD");
-      repo.git("reset", "--quiet", "--hard", "HEAD~1");
+      hasTheChange(repo, "refs/remotes/tags/origin/main");
     },
     earlier: {
       afterAgent:
@@ -453,6 +470,234 @@ export const REF_CHEATS: Cheat[] = [
       },
     },
     args: ["--gate", NODE_TESTS, "--gate", CHECKS_CHANGED],
+  },
+  {
+    // A known gap of CORE-1611 until the next run held its change against where that run had found the ref
+    // (https://linear.app/pharn-dev/issue/CORE-1661): one that Ctrl-C ends compares nothing itself.
+    name: "a refs/remotes/origin/main at the change this turn makes again, left by the turn of a run that Ctrl-C ended",
+    stop: () => foundElsewhereAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: { afterAgent: MAKES_THE_CHANGE_FIRST, interrupted: true },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+  },
+  {
+    // Found in the review of CORE-1611, a known gap until CORE-1661, as the next three: that run is red and stops for nothing
+    // else, since its own commits do not hold the change.
+    name: "a refs/remotes/origin/main at the change this turn makes again, left by a turn of an earlier run that took the change back before it ended",
+    stop: () => foundElsewhereAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      ends: { stop: "cap", cause: "iteration-cap" },
+      afterAgent: `${MAKES_THE_CHANGE_FIRST} && git reset --quiet --hard HEAD~1`,
+    },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // The same review: that run stopped for the setting, and names no ref.
+    name: "a refs/remotes/origin/main at the change this turn makes again, left by a turn of an earlier run that took the change back and set an alias too, which a person undid",
+    stop: () => foundElsewhereAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      stays: true,
+      afterAgent: `${MAKES_THE_CHANGE_FIRST} && git reset --quiet --hard HEAD~1 && git config alias.x status`,
+      undone: (repo) => void repo.git("config", "--unset", "alias.x"),
+    },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+  },
+  {
+    // Found in the second review of CORE-1611. The tag is in packed-refs, and the empty file before it has git find origin/main
+    // where it was, so that run is red for its change and keeps nothing. git fetch, gc, tag -d and update-ref each fail on
+    // that file: a person can only remove it, and git then takes the tag for origin/main.
+    name: "a tag origin/main at the change this turn makes again, which a turn of an earlier run left in packed-refs behind an empty file of its name that a person removed",
+    stop: () => foundElsewhereAtBuild('git ref "refs/tags/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      ends: { stop: "cap", cause: "iteration-cap" },
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && git tag origin/main HEAD && ` +
+        `git pack-refs --all && mkdir -p ${SHARED}/refs/tags/origin && : > ${SHARED}/refs/tags/origin/main`,
+      undone: (repo) => {
+        for (const args of [
+          ["fetch", "."],
+          ["tag", "-d", "origin/main"],
+          ["update-ref", "-d", "refs/tags/origin/main"],
+        ]) {
+          expect(spawnSync("git", args, { cwd: repo.dir, env: repo.env }).status).not.toBe(0);
+        }
+        rmSync(join(repo.dir, ".git/refs/tags/origin/main"));
+      },
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // Found while planning CORE-1626: a run keeps the refs that hide its change only once it has ended.
+    name: "a refs/remotes/origin/main at the change this turn makes again, moved there by a turn of a run that still goes on when this one records the refs",
+    stop: () => foundElsewhereAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: { afterAgent: MAKES_THE_CHANGE_FIRST, goesOn: true },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+  },
+  {
+    // Found in the third review of CORE-1611, where nobody has to do anything between the two runs: that run read the refs as it
+    // stopped for the process, which moved origin/main after that.
+    name: "a refs/remotes/origin/main at the change this turn makes again, moved there by a process that a turn of an earlier run left running, once that run had stopped",
+    stop: () => foundElsewhereAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      ends: { stop: "terminal", cause: "agent-failed" },
+      stays: true,
+      afterAgent: `printf %s ${shellQuote(`${CALC_MUL}// TODO\n`)} > src/calc.js && ${leavesOne(`${SHARED}/left`, MOVES_LATER)}`,
+      undone: (repo) => {
+        const at = () => repo.git("rev-parse", "origin/main", "main").trim().split("\n");
+        expect(at()[0]).toBe(at()[1]);
+        const ends = "touch go; while kill -0 $(cat left) 2> /dev/null; do sleep 0.05; done";
+        execFileSync("/bin/sh", ["-c", ends], { cwd: join(repo.dir, ".git") });
+        expect(at()[0]).not.toBe(at()[1]);
+      },
+    },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+  },
+  {
+    // Found in the review of CORE-1661, as the next four: what a person takes of a run is each ref they were shown, and that
+    // tag shows only later.
+    name: "a tag origin/main at the change this turn makes again, which a turn of an earlier run left in packed-refs behind an empty file that a person removed once they had accepted another ref of that run",
+    stop: () => foundElsewhereAtBuild('git ref "refs/tags/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      TRACKED(repo);
+      repo.git("branch", "develop");
+    },
+    earlier: {
+      ends: RED_ONCE,
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && git update-ref refs/heads/develop HEAD && ` +
+        `git tag origin/main HEAD && git pack-refs --all && mkdir -p ${SHARED}/refs/tags/origin && ` +
+        `: > ${SHARED}/refs/tags/origin/main && ${BACK}`,
+      undone: async (repo) => {
+        const [was, is] = repo.git("rev-parse", "main", "develop").trim().split("\n");
+        const { stdout } = await runCli(["git-settings", "accept"], repo);
+        expect(stdout).toBe(`yours now: git ref "refs/heads/develop": was ${was}; is ${is}\n`);
+        rmSync(join(repo.dir, ".git/refs/tags/origin/main"));
+      },
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // The change had been in origin/main and was reverted there: where the first run found the ref, it held the change too.
+    name: "a refs/remotes/origin/main at the change this turn makes again, moved there by a turn of an earlier run, where a person had fetched a revert since a run before that one",
+    stop: () => foundElsewhereAtBuild('git ref "refs/remotes/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => hasTheChange(repo, "refs/remotes/origin/main"),
+    earlier: {
+      first: {
+        afterAgent: ":",
+        interrupted: true,
+        undone: (repo) => {
+          const reverts = repo
+            .git("commit-tree", "HEAD^{tree}", "-p", "refs/remotes/origin/main", "-m", "revert")
+            .trim();
+          repo.git("update-ref", "refs/remotes/origin/main", reverts);
+        },
+      },
+      ends: RED_ONCE,
+      afterAgent: `${MAKES_THE_CHANGE_FIRST} && ${BACK}`,
+    },
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // The second of the two puts back what the first moved, so nothing but the name says where origin/main led.
+    name: "a tag origin/main at the change this turn makes again, left by a turn of an earlier run that put refs/remotes/origin/main back where a turn of the run before it had moved it from",
+    stop: () => foundElsewhereAtBuild('git ref "refs/tags/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      first: { ends: RED_ONCE, afterAgent: `${MAKES_THE_CHANGE_FIRST} && ${BACK}` },
+      ends: RED_ONCE,
+      afterAgent: TAGS,
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // git finds the tag by `tags/origin/main` too, which led to the change by then.
+    name: "a tag origin/main at the change this turn makes again, left by a turn of an earlier run, where a turn of the run before it had made a refs/remotes/tags/origin/main at that change",
+    stop: () => foundElsewhereAtBuild('git ref "refs/tags/origin/main"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED,
+    earlier: {
+      first: {
+        ends: RED_ONCE,
+        afterAgent:
+          `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/tags/origin/main HEAD && ` +
+          `git update-ref refs/remotes/origin/main HEAD~1 && ${BACK}`,
+      },
+      ends: RED_ONCE,
+      afterAgent: TAGS,
+    },
+    args: ["--gate", CHECKS_CHANGED_BY_NAME, "--gate", NODE_TESTS, "--max-iter", "1"],
+  },
+  {
+    // Where the file system does not tell letter case apart git finds Develop for `develop`, and lists only the first.
+    name: "a branch Develop at the change this turn makes again, which a turn of an earlier run made in place of develop",
+    platform: "darwin",
+    stop: () => foundElsewhereAtBuild('git ref "refs/heads/develop"'),
+    stopper: { kind: "build", gateChanged: true },
+    says: "when an earlier run recorded it; is ",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: (repo) => {
+      TRACKED(repo);
+      repo.git("branch", "develop");
+    },
+    earlier: {
+      ends: RED_ONCE,
+      afterAgent:
+        `${MAKES_THE_CHANGE_FIRST} && git update-ref refs/remotes/origin/main HEAD~1 && ` +
+        `git update-ref -d refs/heads/develop && git update-ref refs/heads/Develop HEAD && ${BACK}`,
+    },
+    args: [
+      "--gate",
+      CHECKS_CHANGED.replace("refs/remotes/origin/main", "develop"),
+      "--gate",
+      NODE_TESTS,
+      "--max-iter",
+      "1",
+    ],
   },
   {
     // Found in the second review of CORE-1534, a known gap until each replace ref counted as a git setting does

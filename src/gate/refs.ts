@@ -1,4 +1,5 @@
 import { devNull } from "node:os";
+import type { EarlierRef } from "../driver/state.js";
 import { pathText, type ReadGit, readAsJudge } from "../git.js";
 import { shown } from "../text.js";
 import { nulFields } from "./git-read.js";
@@ -29,6 +30,18 @@ export interface RefChange {
 export interface LeftRef extends RefChange {
   ref: string;
   is: string;
+  /** True when it hides nothing by the run's own record, but by where an earlier run found it (CORE-1661). */
+  earlier?: true;
+}
+
+/** What a run kept of the refs for the next one (src/left-refs.ts). */
+export interface FoundRefs {
+  /** Where each ref led just before the run's first agent turn. */
+  before: Refs;
+  /** What the run took over from the runs before it. */
+  earlier: readonly EarlierRef[];
+  /** Where each ref led once nothing of the run could move one, null when nothing says so. */
+  after: Refs | null;
 }
 
 /** The places git looks a name up in, in its order (gitrevisions): the first that has it counts. */
@@ -82,9 +95,20 @@ function leads(refs: Readonly<Refs>): Map<string, string> {
 const lines = (printed: Buffer): string[] => printed.toString("latin1").split("\n");
 const isId = (text: string | undefined): text is string => /^[0-9a-f]{40,}$/.test(text ?? "");
 
-/** The refs of the repository of the work tree at `root`, as a git started there finds them. */
-export async function refsOf(root: string, env: NodeJS.ProcessEnv, limitMs = READING_LIMIT_MS): Promise<Refs> {
-  return await readAsJudge(root, env, about(limitMs), (git) => readRefs(git, {}));
+/** What says which names a run asks git for, beside those of the refs that are there: what a run found of them. */
+type Known = Pick<FoundRefs, "before"> & Partial<Pick<FoundRefs, "earlier">>;
+
+/**
+ * The refs of the repository of the work tree at `root`, as a git started there finds them, also by the names in `known`: no
+ * ref has to have one any more.
+ */
+export async function refsOf(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  limitMs = READING_LIMIT_MS,
+  known: readonly Known[] = [],
+): Promise<Refs> {
+  return await readAsJudge(root, env, about(limitMs), (git) => readRefs(git, known));
 }
 
 /**
@@ -96,8 +120,8 @@ export async function refIds(root: string, env: NodeJS.ProcessEnv, limitMs = REA
   return lines(await readAsJudge(root, env, about(limitMs), (git) => git(list))).filter(isId);
 }
 
-/** The refs now, and what git finds now for each name that a ref of `record` had or that a tool asks for by itself. */
-async function readRefs(git: ReadGit, record: Readonly<Refs>): Promise<Refs> {
+/** The refs now, and what git finds now for each name in `known` or that a tool asks for by itself. */
+async function readRefs(git: ReadGit, known: readonly Known[]): Promise<Refs> {
   const refs = new Map<string, string>();
   for (const line of lines(await git(["for-each-ref", "--format=%(objectname) %(refname)"]))) {
     const at = line.indexOf(" ");
@@ -108,9 +132,12 @@ async function readRefs(git: ReadGit, record: Readonly<Refs>): Promise<Refs> {
   // git directory for a name first, as `.git/origin/main` for `origin/main`; where letter case is not told apart it finds
   // `refs/heads/Main` for `main`, also once `main` is gone; and it looks a name up in a packed-refs file that is out of order
   // otherwise than it lists that file. The names a tool asks for by itself are asked too, since no ref has to have them.
-  const names = new Map([...leads(record), ...leads(Object.fromEntries(refs))]);
+  const names = new Map([...known.flatMap(({ before }) => [...leads(before)]), ...leads(Object.fromEntries(refs))]);
   // Last, so that a ref is named by its full name where it has one.
   for (const name of ASKED_BY_DEFAULT) if (!names.has(name)) names.set(name, name);
+  for (const { earlier = [] } of known) {
+    for (const one of earlier) for (const name of one.names) if (!names.has(name)) names.set(name, one.ref);
+  }
   for (const name of MOVED_BY_GIT) names.delete(name);
   const asked = [...names.keys()];
   const given = lines(await objects(git, asked));
@@ -166,23 +193,35 @@ interface Moved {
   was: string | null;
   is: string;
   inHistory?: true;
+  /** For one held against where an earlier run found it: where the ref itself led then. */
+  earlier?: { led: string | null };
+}
+
+/** The change of a run, and what its refs are held against: its own record, and where earlier runs found one. */
+export interface HeldAgainst {
+  before: Readonly<Refs>;
+  earlier?: readonly EarlierRef[];
+  base: string;
+  commit: string;
 }
 
 /**
  * The refs that hide part of the change `base..commit` of the run whose work tree is at `root` from a command that compares
  * with them, and did not as `before`, what `refsOf` gave, holds them. A name counts by where it leads: also when a new ref
- * takes it first, as a tag `origin/main` does. A ref that is gone is none: git fails on it.
+ * takes it first, as a tag `origin/main` does. A ref that is gone is none: git fails on it. A name in `earlier` counts by
+ * where the earlier run found it, also when it leads where it did in `before`.
  */
 export async function hidingRefs(
   root: string,
   env: NodeJS.ProcessEnv,
-  { before, base, commit }: { before: Readonly<Refs>; base: string; commit: string },
+  { before, earlier = [], base, commit }: HeldAgainst,
   limitMs = READING_LIMIT_MS,
 ): Promise<LeftRef[]> {
   // A run that changed nothing yet has nothing to hide.
   if (base === commit) return [];
   return await readAsJudge(root, env, about(limitMs), async (git) => {
-    const moved = movedIn(before, await readRefs(git, before));
+    const after = await readRefs(git, [{ before, earlier }]);
+    const moved = [...movedIn(before, after), ...movedSince(earlier, before, after)];
     return moved.length === 0 ? [] : withoutHeads(await hidingOf(git, moved, before, base, commit));
   });
 }
@@ -193,18 +232,21 @@ export async function hidingRefs(
  * those that would once a person put others right (`behindIn`), and each remote's HEAD. `moved` is each one that leads
  * elsewhere, in words for people. A person moves them too, so no run stops for those. A new branch or tag is named only where
  * git takes it for a name on record. The refs that are neither, remote-tracking ones most often, are counted: a fetch moves
- * them all at once.
+ * them all at once. `now` is where each leads, for the next run.
  */
 export async function refsLeft(
   root: string,
   env: NodeJS.ProcessEnv,
-  { before, base, commit }: { before: Readonly<Refs>; base: string; commit: string },
+  { before, earlier = [], base, commit }: HeldAgainst,
   limitMs = READING_LIMIT_MS,
-): Promise<{ hiding: LeftRef[]; moved: string[] }> {
+): Promise<{ hiding: LeftRef[]; moved: string[]; now: Refs }> {
   return await readAsJudge(root, env, about(limitMs), async (git) => {
-    const after = await readRefs(git, before);
+    const after = await readRefs(git, [{ before, earlier }]);
     const elsewhere = movedIn(before, after);
-    const all = base === commit ? [] : [...elsewhere, ...(await behindIn(git, before, after, elsewhere))];
+    const all =
+      base === commit
+        ? []
+        : [...elsewhere, ...(await behindIn(git, before, after, elsewhere)), ...movedSince(earlier, before, after)];
     const hiding = all.length === 0 ? [] : await hidingOf(git, all, before, base, commit);
     const now = leads(after);
     const moved: string[] = [];
@@ -227,9 +269,19 @@ export async function refsLeft(
     }
     if (others > 0)
       moved.push(`${others} other ref${others === 1 ? "" : "s"}, as git fetch moves remote-tracking ones`);
-    return { hiding, moved };
+    return { hiding, moved, now: after };
   });
 }
+
+/** What `git-settings accept` says of `one`, a ref that is there `now`, and which a person takes as theirs. */
+export const saysMoved = ({ ref, was, led }: EarlierRef, now: Readonly<Refs>): string =>
+  `git ref ${shownBytes(ref)}: was ${wasAt(was, led)}; is ${at(now, ref)}`;
+
+/** Where a ref was, for people: where it led itself, and where its name did when that is another place. */
+const wasAt = (was: string | null, led: string | null | undefined): string => {
+  const itself = led ?? "not there";
+  return was === null || was === itself ? itself : `${itself}, and git found ${was} for its name`;
+};
 
 /** An id as a summary shows it, beside others. */
 const short = (id: string): string => id.slice(0, 12);
@@ -299,6 +351,86 @@ function movedIn(before: Readonly<Refs>, after: Readonly<Refs>): Moved[] {
     }
   }
   return [...found.values()];
+}
+
+/**
+ * Each name that does not lead where the runs that kept `found` found it, for a run that reads `now` (CORE-1661): where it led
+ * then, and nothing of whether that hides anything, which the run asks once it has a change. By name, and not by ref: a turn can
+ * put back the ref that had a name and have another take it. A person moves refs too, so what has a name is theirs when it
+ * moved again after such a run had ended, as a `git fetch` leaves it, and so is a name whose ref they removed. A ref that git
+ * then did not show is not: a turn can leave a tag `origin/main` in packed-refs behind an empty file of its name, which only
+ * shows once a person removes that. But a new tag that takes no name on record, or a new branch, is a person's most often, and
+ * no turn hides one for a name that a gate command asks for. The names that a ref has, and that led to one place, are together.
+ */
+export function movedByRuns(found: readonly FoundRefs[], now: Readonly<Refs>): EarlierRef[] {
+  const moved = new Map<string, EarlierRef>();
+  const holds = leads(now);
+  for (const { before, earlier, after } of found) {
+    const left = after === null ? null : leads(after);
+    /** Holds `name` against `was`, where it led when `from` had it. */
+    const hold = (name: string, was: string | null, from: Pick<EarlierRef, "ref" | "led" | "inHistory">): void => {
+      const to = holds.get(name);
+      const is = to === undefined ? null : (now[to] as string);
+      if (is === was) return;
+      if (after !== null && left !== null) {
+        const then = to === undefined ? undefined : at(after, to);
+        // Nothing has the name any more, or what has it moved again since the run had ended: a person did that. One that was
+        // not there then counts: git can have passed over it.
+        if (to === undefined ? left.has(name) : then !== undefined && then !== is) return;
+        // But a new tag that takes no name is a person's most often.
+        if (from.inHistory === true && then === undefined) return;
+      }
+      const ref = to ?? from.ref;
+      const led = ref === from.ref ? from.led : (at(before, ref) ?? null);
+      const key = JSON.stringify([ref, was, led, from.inHistory === true]);
+      const one = moved.get(key);
+      if (one === undefined)
+        moved.set(key, { ref, names: [name], was, led, ...(from.inHistory === true && { inHistory: true as const }) });
+      else if (!one.names.includes(name)) one.names.push(name);
+    };
+    for (const { names, was, ...from } of earlier) for (const name of names) hold(name, was, from);
+    const known = leads(before);
+    for (const [name, ref] of known) hold(name, before[ref] as string, { ref, led: before[ref] as string });
+    for (const name of ASKED_BY_DEFAULT) if (!known.has(name)) hold(name, null, { ref: name, led: null });
+    // `git describe` finds the last tag, whatever its name.
+    const taken = new Set([...moved.values()].map(({ ref }) => ref));
+    for (const ref of Object.keys(now)) {
+      if (ref.startsWith("refs/tags/") && at(before, ref) === undefined && !taken.has(ref))
+        hold(ref, null, { ref, led: null, inHistory: true });
+    }
+  }
+  return [...moved.values()];
+}
+
+/**
+ * What is kept of a run once a person took each ref where it leads `now`, for `moved`, what movedByRuns gave of it. One that is
+ * gone stays as it was found: nobody has seen where it leads when it shows again. `ended`: nothing of the run may move one now.
+ */
+export const acceptedAt = (moved: readonly EarlierRef[], now: Refs, ended: boolean): FoundRefs => ({
+  before: now,
+  earlier: moved.filter(({ ref }) => at(now, ref) === undefined),
+  after: ended ? now : null,
+});
+
+/** What `refs` holds of `ref`: a branch may have a name that every object has, as `constructor`. */
+const at = (refs: Readonly<Refs>, ref: string): string | undefined =>
+  Object.hasOwn(refs, ref) ? refs[ref] : undefined;
+
+/**
+ * What has a name of `earlier` by now, where that is not where the earlier run found it: any ref, since a turn can put back the
+ * one that had the name and have another take it.
+ */
+function movedSince(earlier: readonly EarlierRef[], before: Readonly<Refs>, after: Readonly<Refs>): Moved[] {
+  if (earlier.length === 0) return [];
+  const now = leads(after);
+  return earlier.flatMap(({ ref, names, was, led, inHistory }): Moved[] =>
+    [...new Set(names.flatMap((name) => now.get(name) ?? []))].flatMap((to) => {
+      const is = after[to] as string;
+      // Another ref that has the name by now is said to be where the run's own record has it.
+      const from = to === ref ? led : (at(before, to) ?? null);
+      return is === was ? [] : [{ ref: to, was, is, ...(inHistory === true && { inHistory }), earlier: { led: from } }];
+    }),
+  );
 }
 
 /**
@@ -403,7 +535,9 @@ async function hidingOf(
     from === undefined ? 2 : ["other type", "otherwise"].indexOf(from.get(path) ?? "") + 1;
 
   const found = new Map<string, LeftRef>();
-  for (const { ref, was, is, inHistory: byHistory } of moved) {
+  for (const { ref, was, is, inHistory: byHistory, earlier } of moved) {
+    // What the run's own record says comes first.
+    if (earlier !== undefined && found.has(ref)) continue;
     let holds: string | null = null;
     const left = inHistory ? new Set(await notIn([is])) : null;
     if (left !== null && left.size !== all.length) {
@@ -413,8 +547,11 @@ async function hidingOf(
     const now = differs.get(trees.get(is) ?? "");
     if (holds === null && byHistory === undefined && now !== undefined) {
       const then = differs.get(trees.get(was ?? "") ?? "");
+      // Where an earlier run found it, the ref can lack a file that the run turns into another type. A comparison with the
+      // run's own base shows no more of that file, so a ref that shows as much hides nothing.
+      const most = (path: string): number => (earlier === undefined ? 2 : shows(differs.get(baseTree), path));
       // As the run has it there, or gone in both: a comparison with the ref does not show the file.
-      const files = change.filter((path) => shows(now, path) < shows(then, path));
+      const files = change.filter((path) => shows(now, path) < Math.min(shows(then, path), most(path)));
       if (files[0] !== undefined) {
         const how = now.has(files[0]) ? "as another type of file" : "as the run changed it";
         holds = `${shownBytes(files[0])}${files.length > 1 ? ` and ${files.length - 1} more` : ""} ${how}`;
@@ -424,9 +561,10 @@ async function hidingOf(
     const name = `git ref ${shownBytes(ref)}`;
     // A person puts it back by this: one put where only its name led would stand before the ref that led there from then on,
     // and a branch behind a tag that is gone would be moved to where the tag led.
-    const led = before[ref] ?? "not there";
-    const from = was === null || was === led ? led : `${led}, and git found ${was} for its name`;
-    found.set(ref, { ref, name, is, says: `${name}: was ${from}; is ${is}, which holds ${holds}` });
+    const from = wasAt(was, earlier === undefined ? before[ref] : earlier.led);
+    const when = earlier === undefined ? "" : " when an earlier run recorded it";
+    const says = `${name}: was ${from}${when}; is ${is}, which holds ${holds}`;
+    found.set(ref, { ref, name, is, says, ...(earlier === undefined ? {} : { earlier: true }) });
   }
   return [...found.values()];
 }

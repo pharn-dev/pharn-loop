@@ -574,6 +574,22 @@ describe("validateState", () => {
       { refsBeforeTurns: { "refs/heads/main": "main" } },
       /refsBeforeTurns has an entry that is not a ref and an id: "refs\/heads\/main"/,
     ],
+    ["no word of the refs an earlier run found elsewhere", { refsEarlier: undefined }, /refsEarlier is not a list/],
+    ...[
+      { ref: "", names: ["v1"], was: null, led: null },
+      { ref: "a\nb", names: ["v1"], was: null, led: null },
+      { ref: "refs/tags/v1", was: null, led: null },
+      { ref: "refs/tags/v1", names: [], was: null, led: null },
+      { ref: "refs/tags/v1", names: [""], was: null, led: null },
+      { ref: "refs/tags/v1", names: ["a\nb"], was: null, led: null },
+      { ref: "refs/tags/v1", names: ["v1"], was: "main", led: null },
+      { ref: "refs/tags/v1", names: ["v1"], was: null },
+      { ref: "refs/tags/v1", names: ["v1"], was: null, led: null, inHistory: false },
+    ].map((wrong): [string, Record<string, unknown>, RegExp] => [
+      `${JSON.stringify(wrong)} for one of those`,
+      { refsEarlier: [wrong] },
+      /refsEarlier\[0\] is not a ref and where it led/,
+    ]),
     ["no word of the refs that hide the change", { refChanges: undefined }, /refChanges is not a list/],
     ["one of those that is no text", { refChanges: [1] }, /refChanges\[0\] is not a (text|string)/],
     ["no word of the refs that moved", { refsMoved: undefined }, /refsMoved is not a list/],
@@ -954,6 +970,10 @@ describe("validateState", () => {
       },
       gitSettingChanges: ['git setting "core.pager": was "less" in ".git/config"; is not there'],
       refsBeforeTurns: { "refs/heads/main": "a".repeat(40), "origin/main": "b".repeat(64) },
+      refsEarlier: [
+        { ref: "refs/heads/main", names: ["heads/main", "main"], was: "c".repeat(40), led: "c".repeat(40) },
+        { ref: "refs/tags/v1", names: ["refs/tags/v1"], was: null, led: null, inHistory: true },
+      ],
       refChanges: ['git ref "refs/heads/main": was not there; is x, which holds the commit x of the run\'s branch'],
       refsMoved: ['"refs/heads/main" (was x, is y)', "2 other refs, as git fetch moves remote-tracking ones"],
       steps: [

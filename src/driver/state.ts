@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 34;
+export const STATE_VERSION = 35;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -98,6 +98,24 @@ export interface TestCounts {
  */
 export type TestFirstResult =
   { kind: "off"; why: TestFirstOff } | { kind: "red"; assertion: number; missing: number; commit: string };
+
+/**
+ * Names that do not lead where an earlier run found them, since that run or what it left running can have moved a ref
+ * (CORE-1661): the next run holds its change against where they led then, too. A ref can have several of these: a turn can put
+ * back the ref that had a name, and have another one take the name.
+ */
+export interface EarlierRef {
+  /** The ref that has the names now, or that had them when none does, or the name git finds it by, as latin1. */
+  ref: string;
+  /** The names, as latin1. */
+  names: string[];
+  /** Where they led then, null when they led nowhere. */
+  was: string | null;
+  /** Where the ref itself led then, null when it was not there. */
+  led: string | null;
+  /** True for a new tag, which `git describe` finds in the history of the run's branch alone. */
+  inHistory?: true;
+}
 
 /** The run's test-first: its mode, read from the base, the test command the entry round found, and how it ended. */
 export interface TestFirst {
@@ -479,6 +497,11 @@ export interface RunState {
    * then. A ref that then hides part of the run's change from a gate command that compares with it stops the run (CORE-1619).
    */
   refsBeforeTurns: Record<string, string> | null;
+  /**
+   * The names that then did not lead where a run before this one, or beside it, found them, as the `foundByRuns` port gave
+   * them; empty until then. A ref that hides part of the change by where one of its names led stops the run too (CORE-1661).
+   */
+  refsEarlier: EarlierRef[];
   /** What those that the last step left hiding part of the change were and are, a line for people each. */
   refChanges: string[];
   /**
@@ -757,13 +780,8 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
-  if (state.refsBeforeTurns !== null) {
-    for (const [name, id] of Object.entries(record(state.refsBeforeTurns, "refsBeforeTurns"))) {
-      if (name === "" || (!isHex(id, 40) && !isDigest(id))) {
-        throw new StateError(`refsBeforeTurns has an entry that is not a ref and an id: ${JSON.stringify(name)}`);
-      }
-    }
-  }
+  if (state.refsBeforeTurns !== null) checkRefs(state.refsBeforeTurns, "refsBeforeTurns");
+  checkEarlierRefs(state.refsEarlier, "refsEarlier");
   for (const field of ["refChanges", "refsMoved"] as const) {
     if (!Array.isArray(state[field])) throw new StateError(`${field} is not a list`);
     for (const [index, line] of state[field].entries()) text(line, `${field}[${index}]`);
@@ -1027,6 +1045,33 @@ export function checkSettings(value: unknown, field: string): void {
     }
   }
 }
+
+/** Throws unless `value` holds refs, each with the id it leads to. */
+export function checkRefs(value: unknown, field: string): void {
+  for (const [name, id] of Object.entries(record(value, field))) {
+    if (name === "" || !isRefId(id)) {
+      throw new StateError(`${field} has an entry that is not a ref and an id: ${JSON.stringify(name)}`);
+    }
+  }
+}
+
+/** Throws unless `value` is a list of refs that an earlier run found elsewhere. */
+export function checkEarlierRefs(value: unknown, field: string): void {
+  if (!Array.isArray(value)) throw new StateError(`${field} is not a list`);
+  for (const [index, entry] of value.entries()) {
+    const { ref, names, was, led, inHistory } = record(entry, `${field}[${index}]`);
+    const ids = [was, led].every((id) => id === null || isRefId(id));
+    // A name with a line break would be two to git.
+    const named = [ref, ...(Array.isArray(names) && names.length > 0 ? names : [null])].every(
+      (name) => typeof name === "string" && name !== "" && [...name].every((char) => char !== "\n" && char !== "\0"),
+    );
+    if (!named || !ids || (inHistory !== undefined && inHistory !== true)) {
+      throw new StateError(`${field}[${index}] is not a ref and where it led`);
+    }
+  }
+}
+
+const isRefId = (value: unknown): boolean => isHex(value, 40) || isDigest(value);
 
 /** Throws unless `value` is the record of what git converts in the base. */
 function conversions(value: unknown): void {

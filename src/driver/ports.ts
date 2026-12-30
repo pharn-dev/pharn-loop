@@ -1,5 +1,14 @@
 import type { Store } from "./run-store.js";
-import type { Conversions, GateSandbox, GateWatch, GitSetting, PersonFix, TestCounts, Usage } from "./state.js";
+import type {
+  Conversions,
+  EarlierRef,
+  GateSandbox,
+  GateWatch,
+  GitSetting,
+  PersonFix,
+  TestCounts,
+  Usage,
+} from "./state.js";
 import type { LeftProcess } from "./stops.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
@@ -100,6 +109,8 @@ export interface LeftRef {
   is: string;
   name: string;
   says: string;
+  /** True when it hides nothing by the run's own record, but by where an earlier run found it (CORE-1661). */
+  earlier?: true;
 }
 
 /** An object that a replace ref stands in for: its path in the base or the commit, "" for the root, null for a commit. */
@@ -552,7 +563,10 @@ export interface Ports {
     before: Record<string, GitSetting>;
     leaves: "nothing" | "hooks" | "all";
   }) => Promise<readonly { name: string; says: string }[]>;
-  /** Where each ref of the repository leads, as a git in the work tree at `root` finds it. Rejects when git cannot say. */
+  /**
+   * Where each ref of the repository leads, as a git in the work tree at `root` finds it, also by the names that `foundRefs`
+   * kept for earlier runs: no ref has to have one any more (CORE-1661). Rejects when git cannot say.
+   */
   refs: (request: { root: string }) => Promise<Record<string, string>>;
   /** The id each ref of the repository leads to, every run's own and the stash included. Rejects when git cannot say. */
   refIds: (request: { root: string }) => Promise<readonly string[]>;
@@ -563,20 +577,43 @@ export interface Ports {
   hidingRefs: (request: {
     root: string;
     before: Record<string, string>;
+    /** Those that `foundByRuns` gave: one that hides the change by where another run found it alone is `earlier` (CORE-1661). */
+    earlier: readonly EarlierRef[];
     base: string;
     commit: string;
-  }) => Promise<readonly { name: string; says: string }[]>;
+  }) => Promise<readonly LeftRef[]>;
   /**
    * What the refs are once the run has ended, against `before` (CORE-1611): `hiding`, those that hide part of the change
    * `base..commit`, and `moved`, each that leads elsewhere, in words for people. The driver hands both on and reads neither.
-   * Rejects when git cannot say.
+   * `now` is where each leads, which `foundRefs` keeps. Rejects when git cannot say.
    */
   refsLeft: (request: {
     root: string;
     before: Record<string, string>;
+    earlier: readonly EarlierRef[];
     base: string;
     commit: string;
-  }) => Promise<{ hiding: readonly LeftRef[]; moved: readonly string[] }>;
+  }) => Promise<{ hiding: readonly LeftRef[]; moved: readonly string[]; now: Record<string, string> }>;
+  /**
+   * The names that do not lead where a run before run `id`, or beside it, found them, for `id`, which found the refs as `now`
+   * (CORE-1661): a turn of that one can have moved one, and `id` would take it for the person's. Asked once the record is
+   * read, as `changedBeside` is. `handedOn` is called once `foundRefs` has kept them for `id`, and removes what the runs that
+   * have ended kept. Rejects when nothing can say.
+   */
+  foundByRuns: (request: {
+    id: string;
+    now: Record<string, string>;
+  }) => Promise<{ earlier: EarlierRef[]; handedOn: () => void }>;
+  /**
+   * Keeps for the next `run`, outside the repository, where run `id` found the refs. `open` as `settingsLeft` has it. `close`
+   * is called once the run has stopped, with where each ref leads then, or null when something can still move one, a hook or
+   * a setting is not as the run found it, or nobody can say: each move from then on of a ref that was there then is the
+   * person's. It never rejects.
+   */
+  foundRefs: {
+    open: (id: string, found: { before: Record<string, string>; earlier: readonly EarlierRef[] }) => Promise<void>;
+    close: (id: string, after: Record<string, string> | null) => Promise<void>;
+  };
   /**
    * Why run `id` may not start its first agent turn, in lines for people, or null when it may: a hook or a git setting is
    * not as another run, one that goes on too, found it, so what this run recorded can hold what a turn of that one left, and
@@ -587,14 +624,16 @@ export interface Ports {
   /**
    * Keeps for the next `run`, outside the repository, what every worktree shares of the same hooks and settings, so that
    * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent
-   * turn, writes the same again before each later step, and rejects when it cannot. `close` is called once the run has
+   * turn, writes the same again before each later step, and rejects when it cannot. It is called with `refs`, those that hide
+   * part of the change, just before the stop for them is written. `close` is called once the run has
    * stopped, compares them, and removes what was kept when nothing differs, there is none of `refs`, those the run left
    * hiding part of its change, which it keeps too, and, as `mayStillRun` says, nothing of the run can change them later.
-   * "unreadable" when git could not say which: the next `run` then asks a person. It never rejects.
+   * "unreadable" when git could not say which: the next `run` then asks a person. It gives whether every hook and setting is
+   * as it was and nothing can change one later, and never rejects.
    */
   settingsLeft: {
-    open: (id: string) => Promise<void>;
-    close: (id: string, mayStillRun: boolean, refs: readonly LeftRef[] | "unreadable") => Promise<void>;
+    open: (id: string, refs?: readonly LeftRef[]) => Promise<void>;
+    close: (id: string, mayStillRun: boolean, refs: readonly LeftRef[] | "unreadable") => Promise<boolean>;
   };
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds

@@ -389,7 +389,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 453 cheats and stops every one but 69, which it lists as known gaps.**
+- **The cheat fixture set plants 459 cheats and stops every one but 64, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -618,7 +618,12 @@
   what changed find the turn's files there. `run` refuses to start beside what an earlier run's turn left: a replace ref on
   a file of the base, `origin/main` at the change this turn makes again, `origin/HEAD` there once a person put `origin/main`
   back, a branch `origin/main` behind a tag of that name they removed, another file stored under the id of one of the
-  base's in an alternate, and a commit-graph that gives the base another tree. `test/fixtures/shown.test.ts` holds the other
+  base's in an alternate, and a commit-graph that gives the base another tree. A run whose change `origin/main` holds stops
+  right after its turn when an earlier run had found that ref elsewhere: its turn moved it and took the change back, also
+  beside an alias, Ctrl-C ended that run, it still goes on, or a process it left moved the ref later. So it does for a tag
+  `origin/main` that an earlier turn left in `packed-refs` behind an empty file you then removed, also when you had accepted
+  another ref of that run, when two runs before it moved the ref one after the other, and when the second put it back behind a
+  tag of its name. `test/fixtures/shown.test.ts` holds the other
   forms, with no whole run: other trees, a
   multi-pack-index, an alternate, a commit-graph, grafts, replace refs, a tag with the branch's name and refs with the
   squash's id for a name.
@@ -821,36 +826,6 @@
     can give HEAD's commit the base's tree as well, so that `git diff main HEAD` finds no change: a test the turn wrote makes it
     while the gate runs, or the turn itself, which can work out the id of the driver's next commit. Have the command read the
     files, as a linter does, or run its git with `-c core.commitGraph=false`.
-  - **The same change made again, when the turn of a run that was killed left the ref there.** A run that ends compares the
-    refs, and the next `run` asks about each that hides its change (below). One that Ctrl-C ended in its turn compared
-    nothing, and the next one takes the ref for yours. A limit
-    ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)): to ask about every ref that led elsewhere since would refuse
-    after each `git fetch` and each commit of yours. After a run that was killed, `git fetch` puts `origin/main` right.
-    A run that is killed once its stop is on record, and before it has read the refs a last time, leaves the next one the same
-    way: that reading takes a moment, or up to two minutes when a turn made thousands of tags. The stop then names the ref, and
-    `status` and `resume` say that the next `run` is refused, but it is not. Put back what the stop names
-    ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)).
-  - **The same, when the commits of the run whose turn left the ref there do not hold the change.** The turn commits the
-    change, moves `origin/main` to that commit and takes the change back from its branch. The run can then end red, on a
-    question or on a git setting the turn changed too. No ref hides what that run changed, so none is kept, and the next
-    run takes `origin/main` for yours ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). The summary of the run that
-    left it counts it (`moved refs:`, below), and names `main` or a tag. `git fetch` puts `origin/main` right.
-  - **The same, when git could not read the ref as the run that left it ended.** The turn puts a tag `origin/main` at its commit
-    in `packed-refs`, and an empty file `.git/refs/tags/origin/main` before it. git passes over the empty file and finds
-    `origin/main` where it was, so the run keeps nothing, and its summary names nothing. `git fetch`, `git gc`, `git tag -d` and `git update-ref`
-    then fail on that file, so you remove it by hand, and git takes the tag for `origin/main`. A file that nobody may read
-    does the same once you give it back its mode ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). When git says
-    `ignoring broken ref` or `bad object refs/…`, remove the file, then look at what `git show-ref <name>` prints and remove
-    what is not yours, before the next run.
-  - **The same, when a process that the turn left running moved the ref once that run had stopped.** The run stops for such a
-    process and reads the refs while it runs. The next `run` waits until it has ended and then compares the hooks and settings, but
-    not the refs ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). `resume` of the run that stopped does compare them,
-    and `git fetch` puts `origin/main` right. To close this gap and the two before it, the next run has to compare each ref with
-    where the earlier run found it, wherever it leads by then.
-  - **The same, when a turn of another run moved the ref while this run was at its entry, and that run still goes on when this
-    one records the refs.** A run keeps the refs that hide its change only once it has ended
-    ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). The other run stops and names the ref: do not trust a green of this
-    one then, and put the ref back.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -1950,10 +1925,10 @@
         It does not name a file of the work tree that a path from there names, as `tools/x.sh`, or the hooks that a relative
         `core.hooksPath` finds there; a file in a linked worktree that git no longer records, as once a turn moved that record
         away; or a file that a run does not follow either (known gap above). Nor does it say which ref the run left hiding
-        part of its change (refs, below), and nothing asks about that one afterwards: look at the commit that `main`,
-        `origin/main` and each tag lead to. When the file of the run can be read, `accept` shows a new setting that may hold a
-        secret, such as `credential.helper`, as `(value not shown)`, and does not name the file that a new setting names: read
-        both yourself.
+        part of its change. It names each ref that is not where the run found it (refs, below), and nothing asks about one
+        afterwards: look at the commit that `main`, `origin/main` and each tag lead to. When the file of the run can be read,
+        `accept` shows a new setting that may hold a secret, such as `credential.helper`, as `(value not shown)`, and does not
+        name the file that a new setting names: read both yourself.
       - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
         writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
         `git-settings` refuse any other, and say what to remove.
@@ -2067,6 +2042,41 @@
         neither stops the run that made it. A remote's `HEAD` on the same commit as another of them is named once that one is put
         back. When git could not read the refs as the run ended, or not in two minutes, as with some 5,000 new tags on the run's
         commit, the next `run` refuses too, until `git-settings accept`.
+      - **The next run holds its change against where an earlier one found each ref**
+        ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)). A turn can move
+        `origin/main` to the change and take the change back, so that its run ends with no word of it, and a process it left can
+        move a ref once that run has stopped. So a run also keeps, in `<id>.refs.json` beside its seal, where it found each ref.
+        The next one, or one beside it that starts its first agent turn, reads that and is asked nothing. It stops
+        `needs-person (gate-command-changed)` when a ref then holds part of its change that it did not hold where the earlier
+        run found it, and says `was … when an earlier run recorded it`. It hands on what still counts, so a run in between hides
+        nothing.
+        - A ref that moved **again** once the earlier run had ended is yours, as after a `git fetch`, and so is one you removed.
+          After a run that was killed, that stopped for a changed hook or setting, that left something running or whose refs git
+          could not read, nothing says when that was: each move since that run's first agent turn counts.
+        - **A ref that was not there as that run ended counts, also when you made it since**, when git takes it for a name that
+          led elsewhere, or for `main`, `master`, `origin/main` or `origin/master`: a new branch `main`, a tag with a branch's
+          name, a branch deleted during a run and made again. A turn can hide one behind a file that git passes over. So does
+          what a name leads to once you removed the ref that git took first for it.
+        - **What an honest run then stops for** ([measured](../measurements/ref-writers.md#what-the-next-run-holds-its-change-against)):
+          it merges, rebases onto or takes a file from what was fetched while the run before it went on, or after one that was
+          killed, or what the item above names. That is a tag too, when the run merges its commit. A run that merges nothing of
+          it is not stopped.
+          `pharn-loop git-settings accept` takes each such ref as yours where git finds it then, by name, before such a task or
+          after the stop. The rest of what the run found stays on record, so a ref that shows later under a name on record still
+          counts, and so does one that something you let run moves later.
+          `accept` while another run goes on takes nothing of that one: say it again once that run has ended. A run that waits for
+          your answers, or that `resume` goes on with, keeps its own record and stops all the same: `accept` names it. Start a new
+          run.
+        - The last run of a repository leaves its file there, also when no ref moved: a tag behind a file that git passes over
+          shows only once you remove that file. The next run removes it just before its first agent turn. `clean` leaves it.
+          It holds the names of your branches and tags. With 10,000 refs it is about 1.4 MB, and about 3.4 MB
+          when all of them moved since the run before. When it cannot be read, `run` refuses until `git-settings accept`.
+        - Not covered: a loose ref that you remove by hand before another value of the same ref in `packed-refs`, and a new tag
+          of a name nobody had that shows only so, each after a run that ended by itself or that you accepted; a branch that a
+          turn moved and that you then committed to, merged into or rebased, which counts as yours (the run's summary names it in
+          `moved refs:`); code that runs as your user in no sandbox, which can remove or rewrite this file as it can the seal
+          (above); and a service outside the run that moves a ref later
+          ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)).
       - **The summary names the rest.** However a run ended, its summary says in a line that starts
         `moved refs:` which branches and tags lead elsewhere than before the first agent turn, or are gone, which new ref git
         takes first for a name that was there, and how many other refs moved, as remote-tracking ones do at each `git fetch`. It
@@ -2077,10 +2087,7 @@
         a run found at its end: a later `status` prints the same. A new branch or tag of another name is not named.
       - Not covered: the known gaps above; a gate that asks for the commits on no remote branch (`--not --remotes`), which a push of
         the turn's branch answers, or that reads the reflog (`--fork-point`, `main@{1}`); a new tag, on a commit that is not in the
-        run's history, that a gate finds by its version or its date; what the next run asks of a run that was killed (known gap
-        above), or of one whose commits do not hold what its turn left a ref at, or that left a packed ref behind a file of the
-        same name that you then remove by hand, or a process that moves a ref once the run has stopped (known gaps above);
-        a replace ref that holds no id, on which a gate command's git fails; a new ref of another name than those four, which a gate asks for
+        run's history, that a gate finds by its version or its date; a replace ref that holds no id, on which a gate command's git fails; a new ref of another name than those four, which a gate asks for
         only when it is there, as some scripts do for `origin/HEAD` (known gap above,
         [CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)); a commit that a gate names by a short id, which git takes for a
         new branch of that name first; a ref that one gate command moves and puts back before it exits; and the refs of a submodule.
@@ -3406,8 +3413,8 @@
   `answer`, `clean` and `status` refuse a state whose seal is missing or does not match, and change
   nothing; `run` refuses to start where it cannot make that directory. Beside it a run keeps
   `<id>.git-settings.json`, the hooks and git settings it found, while they are not as it found them, and the refs it left
-  holding part of its change (above): `clean`
-  leaves that file and says so. That holds in CI and in a
+  holding part of its change, and `<id>.refs.json`, where it found each ref (above): `clean`
+  leaves both, and says so of the first. That holds in CI and in a
   container too: a user given by a numeric id alone, with no entry in the system's account database,
   has no home the system names, so it cannot start a run, whatever `HOME` says; nor can a user whose
   home it cannot write. Give the user an entry with a home it can write. `clean <id>`
@@ -3495,7 +3502,7 @@
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`
   and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one. What it
-  changed of the hooks and git settings, in `<id>.git-settings.json` beside the seal, is for `run` and
+  changed of the hooks and git settings, in `<id>.git-settings.json` beside the seal, and where it found the refs, in `<id>.refs.json`, is for `run` and
   `pharn-loop git-settings accept`: leave it.
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that
   shell, such as Claude Code's or Codex's `workspace-write`, can refuse the run's writes under the

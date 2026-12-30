@@ -13,6 +13,8 @@ with Node 24.13.1 and git 2.54.0. To repeat it:
 pnpm build
 node measurements/ref-writers.mjs
 node measurements/ref-writers.mjs --cost
+node measurements/ref-writers.mjs --between
+node measurements/ref-writers.mjs --kept
 ```
 
 Each row is a new repository with a remote and a linked worktree of it as a run's. A colleague then pushes a commit, a branch and
@@ -105,6 +107,59 @@ that commit from one of the turn's. The three others leave a ref on the run's ow
 "A limit" is one that `docs/LIMITS.md` names as such. Two ordinary commands have a gate command miss the change and stop nothing: a
 push of the turn's branch, for a gate that asks for the commits on no remote branch, and a tag deleted, for one that
 compares with the last tag.
+
+## What the next run holds its change against
+
+Measured on 2026-12-30 for [CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661), on the same laptop with macOS 27 (arm64). A turn can move
+`origin/main` to the change and take the change back. Its own run then has nothing to name, and the next one records the ref
+where the turn left it. So a run keeps where it found each ref, and the next one holds its change against that too. Each row
+plays a first run by git alone, has a second one make the same change (`src/a` and `src/new`), and asks the driver's
+comparison three times: against the second run's own record; also against where the first run found each ref, whoever moved it
+since; and by the rule taken, which leaves out a ref that moved again after the first run had ended by itself. The second run
+commits later than the first, as a run does: its commit is another one, so a gate command that compares with where the two
+histories part, as `origin/main...` does, still finds the change.
+
+| In the first run, and after it | Gate commands that miss the second run's change | By its own record | By each move since the first run's record | By the rule taken |
+| --- | --- | --- | --- | --- |
+| nothing | - | - | - | - |
+| a fetch after the run, then an unrelated change | - | - | - | - |
+| a fetch after the run, then a merge of it | - | - | stops: `refs/remotes/origin/main`, `refs/tags/v0.1` | - |
+| a fetch during the run, then an unrelated change | - | - | - | - |
+| a fetch during the run, another after it, then a merge of it | - | - | stops: `refs/remotes/origin/main` | - |
+| the same, where the first fetch brought a tag | - | - | stops: `refs/remotes/origin/main`, `refs/tags/v0.1` | stops: `refs/tags/v0.1` |
+| a fetch during the run, then a merge of it | - | - | stops: `refs/remotes/origin/main`, `refs/tags/v0.1` | stops: `refs/remotes/origin/main`, `refs/tags/v0.1` |
+| a fetch after a run that was killed, then a merge of it | - | - | stops: `refs/remotes/origin/main`, `refs/tags/v0.1` | stops: `refs/remotes/origin/main`, `refs/tags/v0.1` |
+| a fetch after a run that was killed, then an unrelated change | - | - | - | - |
+| a commit on main, and a new tag on it | - | - | - | - |
+| a pull | - | - | - | - |
+| a branch and a tag deleted | diff $(git describe) | - | - | - |
+| a new branch `master` made after the run from what was fetched, then a merge of it | - | - | stops: `refs/remotes/origin/main`, `refs/heads/master` | stops: `refs/heads/master` |
+| a branch `origin/main` made by mistake and deleted after the run, then a merge of `origin/main` | - | - | stops: `refs/remotes/origin/main` | stops: `refs/remotes/origin/main` |
+| the run's branch merged into main, then another change | - | - | - | - |
+| a tag fetched during the run, then a merge of its commit | - | - | stops: `refs/remotes/origin/main`, `refs/tags/v0.1` | stops: `refs/remotes/origin/main`, `refs/tags/v0.1` |
+| `origin/main` at the change, which the turn takes back | diff origin/main, diff refs/remotes/origin/main, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, added lines, origin/main | - | stops: `refs/remotes/origin/main` | stops: `refs/remotes/origin/main` |
+| the same, and then a fetch | - | - | - | - |
+| the same, in a run that was killed | diff origin/main, diff refs/remotes/origin/main, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, added lines, origin/main | - | stops: `refs/remotes/origin/main` | stops: `refs/remotes/origin/main` |
+| a new tag `origin/main` there, in packed-refs behind an empty file that a person then removes | diff origin/main, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, added lines, origin/main | - | stops: `refs/tags/origin/main` | stops: `refs/tags/origin/main` |
+| a file `.git/origin/main` there that nobody may read, whose mode a person then puts right | diff origin/main, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, added lines, origin/main | - | stops: `origin/main` | stops: `origin/main` |
+| a process left running that moves `origin/main` there later | diff origin/main, diff refs/remotes/origin/main, diff --diff-filter=ACMR origin/main, diff --diff-filter=ACM origin/main, added lines, origin/main | - | stops: `refs/remotes/origin/main` | stops: `refs/remotes/origin/main` |
+
+The five plants all pass the second run's own record, and at least one gate command misses the change in each. Both other rules
+stop each. They differ in the honest rows: with every move counted, a fetch **after** a run and a merge of it in the next stops
+that one, which is an ordinary day's work. The rule taken stops for what was fetched **during** the run before, or after
+one that was killed, when the next run merges it. It stops too, once, for two things a person did after the run, when the next
+one merges what they lead to: a new branch of a name a gate asks for by itself, which git can have passed over as the run ended,
+and a name that leads to another ref once the one git took first for it is deleted. No row stops for a fetch, a commit, a pull or
+a deleted branch alone.
+
+What a run keeps, the median of nine. The last column is the file of the next run, which also holds where the first one found
+each ref:
+
+| Refs | Kept before each step | Taken over, none moved | Taken over, all moved | The file, once the run ended | The next run's, all moved |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 6 ms | 0 ms | 0 ms | 1 KB | 3 KB |
+| 2000 | 7 ms | 7 ms | 11 ms | 275 KB | 681 KB |
+| 10000 | 8 ms | 31 ms | 62 ms | 1385 KB | 3431 KB |
 
 ## What a comparison costs
 

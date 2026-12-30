@@ -12,7 +12,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
   needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
   setting: write `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command instead.
-- The run state is version 34 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
+- The run state is version 35 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
   [CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
@@ -26,7 +26,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577),
   [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619),
   [CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611),
-  [CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)): a run that an earlier version started cannot
+  [CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621),
+  [CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)): a run that an earlier version started cannot
   be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
@@ -215,6 +216,17 @@ All notable changes to pharn-loop are recorded here. The format follows
   branch lacks the driver's commit, which changed no file, so nothing is lost: the driver now joins the two, then commits the
   turn. The run still stops when the branch lacks what the run's holds, or holds a commit that is not the run's and was there
   before the turn, such as one of yours ([limits](./docs/LIMITS.md#the-driver-today)).
+- A run no longer ends green behind a ref that an earlier run's turn moved to the same change without that run saying so
+  ([CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)): the turn took the change back, asked a question or
+  changed a setting too, Ctrl-C ended the run, a process it left moved the ref later, or a tag in `packed-refs` showed only once
+  you removed a broken file. It also holds for a run that still goes on. Each run now keeps, beside its seal, where it found the
+  refs, and the next one holds its own change against that too: it stops `needs-person (gate-command-changed)` and says
+  `was … when an earlier run recorded it`. A ref that only moved is asked about by nobody, and one that you moved once that run
+  had ended is yours, but for one that was not there as it ended, such as a new `main`: git can have passed over it. **A run
+  that merges what was fetched while the run before it went on, or after one that was killed, now stops once**:
+  `pharn-loop git-settings accept` names each such ref where git finds it and takes it as yours, before that run or after its
+  stop, and keeps the rest on record
+  ([measured](./measurements/ref-writers.md#what-the-next-run-holds-its-change-against)).
 - `--gate-file` and the `gateFiles` key refuse a pattern with a `.git` part, such as `.git/x.sh`
   ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). It was taken and matched nothing, since no commit
   holds a file there, so a program listed that way was not watched. Keep such a program in `.git/hooks`, where a run

@@ -1,6 +1,7 @@
 // Every edge of the state machine as a pure transition. The same edges run against real processes in
 // test/driver/transitions.test.ts.
 import { describe, expect, test } from "vitest";
+import { mayStillJudge } from "../../src/driver/driver.js";
 import { CHECK_TIMEOUT_MS } from "../../src/driver/gate-timeout.js";
 import {
   cannotStart,
@@ -38,6 +39,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     nonTests: [],
     gateChanges: [],
     settingChanges: [],
+    earlierRefs: [],
     changedFiles: [],
     writtenFiles: [],
     headMoved: null,
@@ -64,6 +66,7 @@ function killed(exitCode = 143): StepOutcome {
     nonTests: [],
     gateChanges: [],
     settingChanges: [],
+    earlierRefs: [],
     changedFiles: [],
     writtenFiles: [],
     headMoved: null,
@@ -89,6 +92,7 @@ const NO_CHANGE: StepOutcome = {
   nonTests: [],
   gateChanges: [],
   settingChanges: [],
+  earlierRefs: [],
   changedFiles: [],
   writtenFiles: [],
   headMoved: null,
@@ -113,6 +117,7 @@ const NO_REPORT: StepOutcome = {
   nonTests: [],
   gateChanges: [],
   settingChanges: [],
+  earlierRefs: [],
   changedFiles: [],
   writtenFiles: [],
   headMoved: null,
@@ -1073,6 +1078,40 @@ describe("an entry or gate command that changed a file of the work tree (E17)", 
   });
 });
 
+test("a stop for a ref names whose record it is held against: the run's, or an earlier run's (CORE-1661)", () => {
+  const state = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
+  const stepOf = (settingChanges: string[], earlierRefs: string[]) =>
+    next(state, { ...ended(0), settingChanges, earlierRefs }).stop;
+  const [one, two] = ['git ref "a"', 'git ref "b"'];
+  const stop = { stop: "needs-person", cause: "gate-command-changed" };
+  expect(stepOf([], [one])).toEqual({
+    ...stop,
+    step: `build (iteration 1): ${one} changed since an earlier run recorded it`,
+  });
+  expect(stepOf([one], [one, two])).toEqual({
+    ...stop,
+    step: `build (iteration 1): ${one} changed since the run recorded it, and ${one}, ${two} changed since an earlier run recorded them`,
+  });
+});
+
+test("a run may still judge a change while a resume or an answer goes on with it (CORE-1661)", () => {
+  const inFlight = (kind: "build" | "gate"): RunState["inFlight"] => ({
+    ...{ seq: 3, kind, iteration: 1, command: "x", timeoutMs: 60_000, startedAt: "t", workTree: null },
+    ...{ pid: 99, pidStart: null },
+  });
+  const step = "build (iteration 1)";
+  const asks = sampleStep({ kind: "build", iteration: 1, questions: ["Which route?"] });
+  const asked = sampleState({ stop: { stop: "needs-person", cause: "task-unclear", step }, steps: [asks] });
+  const goesOn = sampleState({ stop: { stop: "terminal", cause: "agent-failed", step, goesOn: "gate" } });
+  for (const state of [sampleState(), sampleState({ inFlight: inFlight("gate") }), asked, goesOn])
+    expect(mayStillJudge(state)).toBe(true);
+  // An agent turn that was cut off is not run again, and a run answers one round of questions.
+  const answered = { ...asked, answers: { questions: ["Which route?"], text: "a" } };
+  const green = sampleState({ stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" } });
+  for (const state of [sampleState({ inFlight: inFlight("build") }), answered, green])
+    expect(mayStillJudge(state)).toBe(false);
+});
+
 describe("withAnswers (A1)", () => {
   const askingStep = sampleStep({ seq: 4, kind: "build", iteration: 1, questions: ["Which route?", "Per IP?"] });
   const stopped = next(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED, steps: [askingStep] }), {
@@ -1090,6 +1129,7 @@ describe("withAnswers (A1)", () => {
     nonTests: [],
     gateChanges: [],
     settingChanges: [],
+    earlierRefs: [],
     changedFiles: [],
     writtenFiles: [],
     headMoved: null,
