@@ -69,6 +69,7 @@ describe("main", () => {
     expect(HELP).toContain("gate-changed-files");
     expect(HELP.replaceAll("\n", " ")).toContain("even when it puts the bytes back before it exits");
     // The CI workflow templates are planned (PL5.3, PL10.4): no --ci until they are built.
+    expect(HELP.replaceAll("\n", " ")).toContain("One with a .git part is refused: no commit holds a file there.");
     expect(HELP).not.toContain("--ci");
   });
 
@@ -163,6 +164,15 @@ describe("usage errors of the commands", () => {
     [
       ["run", "task", "--agent", "codex", "--agent-timeout", "1000000", "--gate", "g"],
       "--agent-timeout takes a whole number",
+    ],
+    [
+      ["run", "task", "--agent", "codex", "--gate", "g", "--gate-file", "src/.GIT/hooks/*"],
+      '--gate-file "src/.GIT/hooks/*": takes a pattern with no .git part',
+    ],
+    // Not for its empty part, which another spelling would mend.
+    [
+      ["run", "task", "--agent", "codex", "--gate", "g", "--gate-file", ".git/"],
+      '--gate-file ".git/": takes a pattern with no .git part',
     ],
     // Past 2^31 - 1 ms, Node's timer fires after 1 ms: the turn would be killed at once.
     [

@@ -768,9 +768,11 @@
   - **Code that a program in `.git` writes, when a setting of yours names it in a way that only a shell resolves.** An alias
     `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
     `x.sh` does not stop it. This is a limit ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). Nothing shows
-    that change: no commit holds the file, and it stays there after the run, for the next time you use the alias. To list
-    the program in `gateFiles` does not help: a run takes a path under `.git/` there, and it matches nothing
-    ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). Write the path after the command, as in
+    that change: no commit holds the file, and it stays there after the run, for the next time you use the alias. `gateFiles`
+    takes no path under `.git/`, which would match nothing ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)).
+    Keep the program in `.git/hooks`, where a run compares the files, and end the alias with `&& ./hooks/x.sh`. Give it no
+    name that ends in `.sample`: one of those may be added or removed there unseen. Or write the path after the
+    command, as in
     `"$(git rev-parse --git-common-dir)/x.sh"`, and a run follows it, also in single quotes or with backslashes, with a
     space in its name, or in an `sh -c`. Not one written as `$'x.sh'`, nor one whose name the shell makes, as `x*.sh` or
     `$n`, nor one with a space in its name in an `sh -c` inside another.
@@ -1730,8 +1732,9 @@
     long s is an `s` ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)). HFS+, the older file system of
     macOS, also passes over some characters of no width in a name. Where the run's worktree is on such a volume, a gate file
     a turn adds under a name that holds one is not seen, though a tool opens it; this was not played as a whole run
-    ([CORE-1635](https://linear.app/pharn-dev/issue/CORE-1635)). A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
-    `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused.
+    ([CORE-1635](https://linear.app/pharn-dev/issue/CORE-1635)). A pattern that is absolute, holds an empty, `.`, `..` or `.git` part, a `\`, `**`, `?`,
+    `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused. No commit holds a file under a `.git`, in any letter case,
+    so such a pattern would match nothing ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)).
   - **Every program git holds in a `node_modules/.bin`**, at any depth
     ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)): the gate commands and `npm run` have that directory
     first on the `PATH`, so a `node` a turn commits there would run in place of yours. A `node_modules` or
@@ -1767,9 +1770,13 @@
     `if [ -f tools/local.sh ]; then sh tools/local.sh; fi`; it is read from the directory the text runs
     in, the root but for a `package.json`'s install scripts, which run in its directory. A word is split as a script's name is, with each
     leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
-    below it, from that file's directory too; one that a pattern above would refuse is skipped. A name finds a
-    file of the base in any Unicode form, and in any letter case where the file system of the run's worktree does not
-    tell letter case apart, as macOS's does not by default ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
+    below it, from that file's directory too; one that a pattern above would refuse is skipped. So a program
+    under a `.git` that the setup command runs is not a gate file, and a turn that changes it stops nothing
+    ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)), but for what a run compares there from its first agent
+    turn on (below): each file of `.git/hooks`, where a `.sample` may be added or removed all the same, and a file that
+    a git setting of yours names. A name finds a file of the base in any Unicode form, and in any letter
+    case where the file system of the run's worktree does not tell letter case apart, as macOS's does not by default
+    ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)).
     `run` asks that file system by a name in the worktree, and writes nothing. So on macOS a word that is no path
     names a file too: `version=1`, or a comment with "license" or "todo", in a setup script names `VERSION`, `LICENSE` or
     `TODO`, and a turn that edits that file stops for a person. A name does not find a file through a link to its directory

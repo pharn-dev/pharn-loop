@@ -203,6 +203,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- `--gate-file` and the `gateFiles` key refuse a pattern with a `.git` part, such as `.git/x.sh`
+  ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). It was taken and matched nothing, since no commit
+  holds a file there, so a program listed that way was not watched. Keep such a program in `.git/hooks`, where a run
+  compares the files, under a name that does not end in `.sample`: one of those may be added or removed there unseen. A
+  `.pharn/loop.json` with such a pattern no longer starts a run: take the pattern out. `run` no longer prints a path
+  under a `.git` after `gate files the setup command names:`: no run compared it as a gate file.
 - Git LFS or git-crypt that did not end while the driver read the work tree, or checked a round's commit out, held the run
   for good, and went on running after SIGTERM to the driver ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). So did a
   git that waited for a FIFO which a gate command left in the place of a `.gitignore` or a `.gitattributes`. Each such git

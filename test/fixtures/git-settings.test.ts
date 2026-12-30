@@ -157,6 +157,16 @@ const FORMS: Form[] = [
     names: 'git hook ".git/hooks/_/lib.sh"',
   },
   {
+    name: "a program in the hooks directory that a recorded alias starts by a path from where it goes",
+    before: () => {
+      harmless(join(git, "hooks/x.sh"));
+      set("alias.x", '!cd "$(git rev-parse --git-common-dir)" && ./hooks/x.sh');
+    },
+    turn: () => plant(join(git, "hooks/x.sh")),
+    command: "git x",
+    names: 'git hook ".git/hooks/x.sh"',
+  },
+  {
     name: "a file that a recorded hook sources through a link to a directory beside the hooks",
     before: () => {
       harmless(join(git, "more/lib.sh"));

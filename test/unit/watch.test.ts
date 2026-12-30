@@ -17,6 +17,7 @@ import {
   MANIFEST_KEYS,
   manifestChanges,
   manifestRepeats,
+  namesGitDirectory,
   repeatsProblem,
   type SetupBase,
   setupReach,
@@ -274,6 +275,32 @@ describe("gateFileMatcher", () => {
     expect(matched("vendor/lib/ci", "jest.config.*")).toEqual(paths.slice(1));
     // The part after the submodule has no *, so it covers a directory there.
     expect(matched("vendor/*/ci")).toEqual(["vendor/lib/ci/run.sh"]);
+  });
+});
+
+describe("namesGitDirectory", () => {
+  test.each([".git", ".git/x.sh", ".GIT/x", "src/.git/x", "sub/.git/hooks/x", "*/.Git/x", ".git/"])(
+    "%s has a .git part, which no commit holds",
+    (pattern) => {
+      expect(namesGitDirectory(pattern)).toBe(true);
+    },
+  );
+
+  // Each path is one that git takes into a commit, some only with core.protectNTFS or core.protectHFS off.
+  test.each([
+    [".git*", ".gitignore"],
+    [".git*/x", ".github/x"],
+    [".gi*/x", ".gize/x"],
+    ["*/x", "src/x"],
+    [".gitmodules", ".gitmodules"],
+    ["x.git/y", "x.git/y"],
+    ["git~1/x", "git~1/x"],
+    [".git./x", ".git./x"],
+    [".g\u200cit/x", ".g\u200cit/x"],
+    [".g\u0131t/x", ".g\u0131t/x"],
+  ])("%j has none, and matches a path that a commit can hold", (pattern, path) => {
+    expect(namesGitDirectory(pattern)).toBe(false);
+    expect(gateFileMatcher([pattern])(path)).toBe(true);
   });
 });
 
@@ -538,6 +565,50 @@ describe("setupReach", () => {
       "sh",
       "ok.sh",
     ]);
+  });
+
+  test("names nothing under a .git, which no commit holds, and does not ask the base for it", () => {
+    const asked: string[] = [];
+    const base: SetupBase = {
+      read: (path) => {
+        asked.push(path);
+        return path.startsWith("sub/") ? undefined : null;
+      },
+      ahead: (paths) => {
+        asked.push(...paths);
+      },
+      manifests: [],
+    };
+    for (const setup of [
+      "sh .git/x.sh",
+      ".git/x.sh",
+      "sh ./.GIT/hooks/x.sh",
+      "sh lib/.git/x.sh",
+      "sh .git",
+      "cat sub/.git/config",
+    ]) {
+      expect(setupFiles(setup, null, base), setup).toEqual([]);
+    }
+    expect(asked.filter(namesGitDirectory)).toEqual([]);
+    // Nor from a followed file, or from a package's directory.
+    expect(setupFiles("sh setup.sh", null, holding({ "setup.sh": "sh .git/x.sh\n" }))).toEqual(["setup.sh"]);
+    const installs = holding({ "pkgs/a/package.json": manifestOf({ postinstall: "sh ../../.git/x.sh" }) });
+    expect(setupFiles("npm ci", manifestOf({}), installs)).toEqual([]);
+  });
+
+  test("still names what a commit can hold, whatever the word", () => {
+    // The word has a .git part, and the path it leads to has none.
+    const beside = holding({ "tools/run.sh": "sh .git/../setup.sh\n", "tools/setup.sh": "" });
+    expect(setupFiles("sh tools/run.sh", null, beside)).toEqual(["tools/run.sh", "tools/setup.sh"]);
+    // Where letter case is not told apart, the run finds this file by the word (foldedPath), and a commit can hold it.
+    const folding: SetupBase = {
+      ...holdingFiles(".g\u0131t/x.sh"),
+      nameOf: (path) => (path === ".git/x.sh" ? ".g\u0131t/x.sh" : path),
+    };
+    expect(setupFiles("sh .git/x.sh", null, folding)).toEqual([".g\u0131t/x.sh"]);
+    for (const path of [".github/x.sh", "x.git/y.sh", "git~1/z.sh", ".g\u0131t/x.sh"]) {
+      expect(setupFiles(`sh ${path}`, null, holding()), path).toEqual([path]);
+    }
   });
 
   test("names nothing the base does not hold but a program a text runs, which a turn could add", () => {

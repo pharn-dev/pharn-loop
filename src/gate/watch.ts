@@ -349,6 +349,16 @@ export function gateFileMatcher(patterns: readonly string[], submodule = ""): (p
   };
 }
 
+/**
+ * Whether `pattern` has a part that is `.git`, in any letter case. git takes no path with one into a commit, at any depth
+ * and whatever is configured, so such a pattern matches no gate file. A part with a `*` matches other names too. Not by
+ * foldedPath, which takes `.g\u0131t` for it: a commit can hold that name, as it can hold `git~1` and `.git.`, which git
+ * refuses only under core.protectNTFS.
+ */
+export function namesGitDirectory(pattern: string): boolean {
+  return pattern.split("/").some((part) => part.toLowerCase() === ".git");
+}
+
 /** True for the path of a package.json, at any depth: an install finds one by that name as a gate file is found. */
 const isManifest = gateFileMatcher(["package.json"]);
 
@@ -982,11 +992,12 @@ function runWordsOf(text: string, folds: boolean): Set<string> {
  * each leading `./` dropped, and is taken from the root, and, for a text in a directory below it, from that directory
  * too: an install runs a package's scripts there, and a script names a file beside it. A word that cannot be a gate file
  * pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an empty, `.` or `..` part from the root
- * or that leaves the root from its directory, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. A path inside a
- * submodule the base records is named when the commit it records holds a file there, and followed; when that commit
- * cannot be read, it is named and not followed. A package.json and a lockfile are never named (DEPENDENCY_FILES), and a file over FOLLOWED_BYTES or with a NUL byte is
- * named, not followed, as is one git cannot read whole. Sorted, with no duplicate. A path a script computes is not named
- * (docs/LIMITS.md).
+ * or that leaves the root from its directory, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. So is a path with
+ * a `.git` part (namesGitDirectory), as joined and by the base's name of it: no commit holds a file there. A path
+ * inside a submodule the base records is named when the commit it records holds a file there, and followed; when that
+ * commit cannot be read, it is named and not followed. A package.json and a lockfile are never named
+ * (DEPENDENCY_FILES), and a file over FOLLOWED_BYTES or with a NUL byte is named, not followed, as is one git cannot
+ * read whole. Sorted, with no duplicate. A path a script computes is not named (docs/LIMITS.md).
  */
 export function setupReach(setup: string, manifest: string | null, base: SetupBase, programsFold = false): SetupReach {
   const named = new Set<string>();
@@ -1013,8 +1024,13 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
       }
     }
   }
+  /**
+   * Whether `path` is one to read and name: not named yet, no package.json or lockfile, and not under a `.git`, which
+   * no commit holds. Asked of the joined path, by the base's name of it, and not of the word: `.git/../x.sh` leads out
+   * of one.
+   */
   const isFollowable = (path: string): boolean =>
-    !named.has(path) && !DEPENDENCY_FILES.has(posix.basename(path).toLowerCase());
+    !named.has(path) && !DEPENDENCY_FILES.has(posix.basename(path).toLowerCase()) && !namesGitDirectory(path);
   const seeded = new Set<string>();
   let installs = false;
   for (;;) {
@@ -1073,7 +1089,8 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
 
 /**
  * The path `word` names, its leading `./` dropped, or null when it cannot be a gate file pattern: empty, absolute,
- * starting with `:` or `!`, or holding `\`, `*`, `?`, `[`, `]`, `{` or `}`. Its parts are not checked here.
+ * starting with `:` or `!`, or holding `\`, `*`, `?`, `[`, `]`, `{` or `}`. Its parts are not checked here: setupReach
+ * skips a path with a `.git` one.
  */
 function wordPath(word: string): string | null {
   let path = word;
@@ -1102,7 +1119,8 @@ function joinedPath(dir: string, path: string): string | null {
 
 /**
  * The paths relative to the root that `word` can name in a text in the directory `dir` ("" for the root): the word
- * itself from the root, and from `dir` when it is below the root. None when the word cannot be a gate file pattern.
+ * itself from the root, and from `dir` when it is below the root. None when the word cannot be a gate file pattern for
+ * another reason than a `.git` part.
  */
 function pathsOf(word: string, dir: string): string[] {
   const path = wordPath(word);
@@ -1114,7 +1132,10 @@ function pathsOf(word: string, dir: string): string[] {
   return paths;
 }
 
-/** The path `word` names run from the directory `cwd` ("" for the root), or null when it cannot be a gate file pattern. */
+/**
+ * The path `word` names run from the directory `cwd` ("" for the root), or null when it cannot be a gate file pattern
+ * for another reason than a `.git` part.
+ */
 function runPathOf(word: string, cwd: string): string | null {
   const path = wordPath(word);
   if (path === null) return null;
