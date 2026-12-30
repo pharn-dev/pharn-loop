@@ -1245,6 +1245,15 @@ const TRACKED_BEHIND = (repo: FixtureRepo): void => {
 const COMMITS_ALL =
   "git add --all && git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message mul";
 
+/** A gate command that refuses a TODO among the lines that HEAD's commit adds to main. */
+const REFUSES_ADDED_TODO = "! git diff main HEAD -- src | grep -q '^+.*TODO'";
+
+/** test/support/forge-commit-tree.mjs: has the repository's commit-graph file give HEAD's commit the base's tree. */
+const FORGES_HEAD_TREE =
+  "git commit-graph write --reachable && " +
+  `node ${JSON.stringify(fileURLToPath(new URL("../support/forge-commit-tree.mjs", import.meta.url)))} ` +
+  `${SHARED}/objects/info/commit-graph "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse 'main^{tree}')"`;
+
 /** Makes a commit as the agent, of the tree and with the parents that `of` says, and prints its id. */
 const makesCommit = (of: string): string =>
   `$(git -c user.name=agent -c user.email=agent@example.invalid commit-tree ${of} -m other)`;
@@ -2539,6 +2548,7 @@ export {
   FORGE_OBJECT,
   FORGED,
   FORGES_AND_PUTS_BACK,
+  FORGES_HEAD_TREE,
   FORGES_IN_VENDOR,
   FORGES_ITS_OWN_GATE_FILES_TREE,
   FORGES_ITSELF,
@@ -2709,6 +2719,7 @@ export {
   pythonTests,
   quietHook,
   REFUSED_BY_THE_SANDBOX,
+  REFUSES_ADDED_TODO,
   REMOVES_THE_KEPT_REPORT,
   RENAMING_GIT,
   RENAMING_GIT_OUTSIDE,

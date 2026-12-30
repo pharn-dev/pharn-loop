@@ -210,6 +210,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   error about a file that cannot be read no longer holds the command that names it. `accept` takes nothing, and a run stops
   before its first agent turn, also when a hooks directory or a file that a setting may include cannot be reached.
   [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) says what the list still leaves out.
+- A turn that goes back to a branch an earlier turn made no longer stops the run when that turn had committed everything there
+  ([CORE-1660](https://linear.app/pharn-dev/issue/CORE-1660)), as an agent does that is told to work on `feature/x`. That
+  branch lacks the driver's commit, which changed no file, so nothing is lost: the driver now joins the two, then commits the
+  turn. The run still stops when the branch lacks what the run's holds, or holds a commit that is not the run's and was there
+  before the turn, such as one of yours ([limits](./docs/LIMITS.md#the-driver-today)).
 - `--gate-file` and the `gateFiles` key refuse a pattern with a `.git` part, such as `.git/x.sh`
   ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). It was taken and matched nothing, since no commit
   holds a file there, so a program listed that way was not watched. Keep such a program in `.git/hooks`, where a run
@@ -239,7 +244,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   or when something else, such as `main` made another name for the run's branch or a link to its file, would move with it: such a
   run could end green with the change on your `main`. The squash is not made then either, and one that all the same moved another
   name in your repository is taken back: that run is green, not squashed, and exits 1. **A later turn that goes
-  back to a branch an earlier turn made stops the run too**, since that branch lacks the driver's commit ([limits](./docs/LIMITS.md#the-driver-today)).
+  back to a branch an earlier turn made stops the run too**, when that branch lacks what the run's holds ([limits](./docs/LIMITS.md#the-driver-today)).
 - A run now follows what the setup command reaches in a submodule that your checkout does not hold, or holds without
   the commit the base records ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)): it reads that in the run's own
   worktree, once the entry's setup command has checked the submodule out, and prints the files and package scripts it

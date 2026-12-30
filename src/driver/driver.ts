@@ -735,12 +735,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // And the files on disk that git does not list by their name there: one that a setup command, a gate command or a person
     // renamed in letter case alone is no change of the turn's (CORE-1601).
     let unlisted: ReadonlySet<string> = new Set();
+    // And where the refs lead: a commit that one leads to is not the turn's own (CORE-1660). Read last, just before it starts.
+    let ledTo: readonly string[] = [];
     if (promptPath !== null) {
       let what = "git's filters";
       try {
         programs = ports.cleanPrograms(state.root);
         what = "the work tree";
         unlisted = await ports.unlisted(state.root);
+        what = "the refs";
+        ledTo = await ports.refIds({ root: state.root });
       } catch (error) {
         ports.output(`pharn-loop: cannot read ${what} before ${stepName(step)}: ${message(error)}\n`);
         state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
@@ -925,7 +929,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const uncommitted =
       promptPath === null || asked || untestable || held
         ? null
-        : await commitTurn(ports, state, step, programs, unlisted);
+        : await commitTurn(ports, state, step, programs, unlisted, ledTo);
     const notCommitted = uncommitted?.why ?? null;
     const committed = uncommitted === null && !held;
     left = bothLeft(left, uncommitted?.left ?? null);
@@ -1857,6 +1861,7 @@ async function commitTurn(
   step: Step,
   programs: ReadonlyMap<string, string>,
   unlisted: ReadonlySet<string>,
+  ledTo: readonly string[],
 ): Promise<{ why: string; left?: LeftRunning } | null> {
   try {
     await ports.commit(
@@ -1867,6 +1872,7 @@ async function commitTurn(
       state.steps.at(-1)?.commit ?? state.base,
       programs,
       unlisted,
+      ledTo,
     );
     return null;
   } catch (error) {

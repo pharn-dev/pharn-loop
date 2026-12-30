@@ -3230,6 +3230,226 @@ describe("the branch a turn's commit goes to (CORE-1643)", () => {
     expect(inPath("rev-parse", BRANCH, "main", "HEAD").split("\n")).toEqual([first, base, base]);
   });
 
+  describe("of a turn that committed everything itself, off the run's branch (CORE-1660)", () => {
+    /** As `turned`, with the change committed by the turn after `git checkout --quiet` with `leaves`. */
+    function committed(...leaves: string[]) {
+      const setup = turned();
+      const { repo, git, path, inPath } = setup;
+      const commits = (file: string): string => {
+        writeFileSync(join(path, file), `${file}\n`);
+        inPath("add", file);
+        inPath("commit", "--quiet", "-m", "theirs");
+        return inPath("rev-parse", "HEAD");
+      };
+      inPath("checkout", "--quiet", ...leaves);
+      const place = { root: join(repo.dir, ".git"), branch: BRANCH };
+      const commitFrom = (before: string, ledTo: string[] = []): Promise<void> =>
+        git.commitAll(path, "turn", undefined, before, undefined, undefined, place, undefined, ledTo);
+      const parentsOf = (commit: string): string[] =>
+        inPath("rev-list", "--parents", "-n", "1", commit).split(" ").slice(1);
+      return { ...setup, commits, commitFrom, parentsOf, theirs: commits("a.txt") };
+    }
+
+    test.each([["a branch it made", ["-b", "feature/x"]] as const, ["no branch", ["--detach"]] as const])(
+      "is on top of the turn's own, with HEAD on %s",
+      async (_, leaves) => {
+        const { base, inPath, commit, parentsOf, theirs } = committed(...leaves);
+        await commit();
+        expect(parentsOf("HEAD")).toEqual([theirs]);
+        expect(inPath("log", "-1", "--format=%s")).toBe("turn");
+        expect(inPath("rev-parse", "HEAD^{tree}")).toBe(inPath("rev-parse", `${theirs}^{tree}`));
+        expect(inPath("rev-parse", "main")).toBe(base);
+        expect(inPath("symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+        expect(inPath("status", "--porcelain")).toBe("");
+      },
+    );
+
+    test("goes on a join with the run's branch for each later turn that goes back to that branch, also one that changes nothing", async () => {
+      const { base, inPath, commit, commits, commitFrom, parentsOf } = committed("-b", "feature/x");
+      await commit();
+      for (const file of ["b.txt", null, "c.txt"]) {
+        const before = inPath("rev-parse", BRANCH);
+        inPath("checkout", "--quiet", "feature/x");
+        if (file !== null) commits(file);
+        const theirs = inPath("rev-parse", "feature/x");
+        await commitFrom(before);
+        const [join = "", ...more] = parentsOf("HEAD");
+        expect(more).toEqual([]);
+        expect(parentsOf(join)).toEqual([theirs, before]);
+        const trees = inPath("rev-parse", "HEAD^{tree}", `${join}^{tree}`, `${theirs}^{tree}`).split("\n");
+        expect(new Set(trees).size).toBe(1);
+      }
+      expect(inPath("diff", "--name-only", base, "HEAD").split("\n")).toEqual(["a.txt", "b.txt", "c.txt"]);
+      expect(inPath("rev-parse", "main")).toBe(base);
+      expect(inPath("symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+      expect(inPath("status", "--porcelain")).toBe("");
+    });
+
+    test("holds, on a join, what the later turn left uncommitted, and is the last one that is no merge", async () => {
+      const { path, inPath, commit, commits, commitFrom } = committed("-b", "feature/x");
+      await commit();
+      const before = inPath("rev-parse", "HEAD");
+      inPath("checkout", "--quiet", "feature/x");
+      commits("b.txt");
+      writeFileSync(join(path, "c.txt"), "c\n");
+      await commitFrom(before);
+      expect(inPath("diff", "--name-only", "HEAD~1", "HEAD")).toBe("c.txt");
+      expect(inPath("rev-list", "--no-merges", "-n", "1", "HEAD")).toBe(inPath("rev-parse", "HEAD"));
+    });
+
+    /** Each leaves HEAD on feature/x, which lacks what the run's branch holds, and gives the commit the run's branch is at. */
+    const LOST: [string, (setup: ReturnType<typeof committed>) => Promise<string>][] = [
+      [
+        "a file the earlier turn left uncommitted",
+        async ({ path, inPath, commit }) => {
+          writeFileSync(join(path, "b.txt"), "b\n");
+          await commit();
+          return inPath("rev-parse", BRANCH);
+        },
+      ],
+      [
+        // The base has the same files as the run's branch then, and the last commit the two share has not.
+        "the removal of a file by a turn on the run's branch since",
+        async ({ inPath, commit, commitFrom }) => {
+          await commit();
+          inPath("rm", "--quiet", "a.txt");
+          await commitFrom(inPath("rev-parse", BRANCH));
+          return inPath("rev-parse", BRANCH);
+        },
+      ],
+      [
+        // The two share two last commits then, and one of them has the same files as the run's branch.
+        "what a merge on the run's branch left out of another branch, which HEAD's has merged",
+        async ({ inPath, commit, commits, commitFrom }) => {
+          await commit();
+          const first = inPath("rev-parse", BRANCH);
+          inPath("checkout", "--quiet", "-b", "side", "feature/x");
+          commits("b.txt");
+          inPath("checkout", "--quiet", BRANCH);
+          inPath("merge", "--quiet", "--no-edit", "-s", "ours", "side");
+          await commitFrom(first);
+          inPath("checkout", "--quiet", "--detach", first);
+          inPath("merge", "--quiet", "--no-edit", "side");
+          inPath("branch", "--quiet", "--force", "feature/x", "HEAD");
+          return inPath("rev-parse", BRANCH);
+        },
+      ],
+    ];
+
+    test.each(LOST)("is not made when the branch the turn went back to lacks %s", async (_, plays) => {
+      const setup = committed("-b", "feature/x");
+      const { inPath, commitFrom } = setup;
+      const before = await plays(setup);
+      inPath("checkout", "--quiet", "feature/x");
+      await expect(commitFrom(before)).rejects.toThrow(
+        new RegExp(
+          `^HEAD is at \\w+, which does not descend from ${before.slice(0, 7)}, the commit the step before it left$`,
+        ),
+      );
+      expect(inPath("rev-parse", BRANCH)).toBe(before);
+    });
+
+    test("is not made when the turn committed on the run's branch first, and is once that branch no longer holds it", async () => {
+      const { base, inPath, commit, commits, commitFrom, parentsOf, theirs } = committed("-b", "feature/x");
+      await commit();
+      const before = inPath("rev-parse", BRANCH);
+      const lost = commits("b.txt");
+      inPath("checkout", "--quiet", "feature/x");
+      await expect(commitFrom(before)).rejects.toThrow(
+        `HEAD is at ${theirs.slice(0, 7)}, which does not descend from ${lost.slice(0, 7)}, where the turn left the run's branch`,
+      );
+      expect(inPath("rev-parse", BRANCH)).toBe(lost);
+      inPath("branch", "--quiet", "--force", BRANCH, base);
+      await commitFrom(before);
+      expect(parentsOf("HEAD~1")).toEqual([theirs, before]);
+    });
+
+    test("is not made when the branch the turn went back to holds a commit that a ref led to before the turn", async () => {
+      const { inPath, commit, commits, commitFrom, parentsOf, theirs } = committed("-b", "feature/x");
+      await commit();
+      const before = inPath("rev-parse", BRANCH);
+      const tree = inPath("rev-parse", `${theirs}^{tree}`);
+      const foreign = inPath("commit-tree", tree, "-p", theirs, "-m", "someone else's");
+      inPath("update-ref", "refs/heads/feature/x", foreign);
+      inPath("checkout", "--quiet", "feature/x");
+      const second = commits("b.txt");
+      // A ref can lead to a tree too, and to an object that is gone.
+      const others = [tree, "1".repeat(40)];
+      await expect(commitFrom(before, [foreign, ...others])).rejects.toThrow(
+        `the commit the step before it left, and holds ${foreign.slice(0, 7)}, which a ref led to before the turn`,
+      );
+      expect(inPath("rev-parse", BRANCH)).toBe(before);
+      await commitFrom(before, [theirs, before, ...others]);
+      expect(parentsOf("HEAD~1")).toEqual([second, before]);
+    });
+
+    test("gets one on top that holds what the turn left uncommitted, and the turn's branch stays", async () => {
+      const { path, inPath, commit, theirs } = committed("-b", "feature/x");
+      writeFileSync(join(path, "b.txt"), "b\n");
+      await commit();
+      expect(inPath("rev-parse", `${BRANCH}~1`, "feature/x").split("\n")).toEqual([theirs, theirs]);
+      expect(inPath("diff", "--name-only", theirs, BRANCH)).toBe("b.txt");
+    });
+
+    test("is made when other refs and HEAD of another worktree are at the turn's own already, and none of them moves", async () => {
+      const { repo, inPath, commit, theirs } = committed("-b", "feature/x");
+      repo.git("checkout", "--quiet", "--detach", theirs);
+      const refs = ["refs/tags/v1", "refs/remotes/origin/x", "refs/heads/main"];
+      for (const ref of refs) repo.git("update-ref", ref, theirs);
+      await commit();
+      expect(inPath("rev-parse", `${BRANCH}~1`, ...refs).split("\n")).toEqual([theirs, theirs, theirs, theirs]);
+      expect(repo.git("rev-parse", "HEAD").trim()).toBe(theirs);
+    });
+
+    test("does not move the run's branch when a symbolic ref names it, and names that ref alone", async () => {
+      const { repo, inPath, commit, theirs } = committed("-b", "feature/x");
+      repo.git("checkout", "--quiet", "--detach");
+      inPath("branch", "--quiet", "-D", BRANCH);
+      repo.git("symbolic-ref", "refs/heads/main", `refs/heads/${BRANCH}`);
+      await expect(commit()).rejects.toThrow(/to which these lead too: refs\/heads\/main$/);
+      expect(inPath("branch", "--list", BRANCH)).toBe("");
+      expect(inPath("symbolic-ref", "HEAD")).toBe("refs/heads/feature/x");
+      expect(inPath("rev-parse", "HEAD")).toBe(theirs);
+    });
+
+    test("is taken back when a ref that was at that commit already leads to the run's branch once it moved", async () => {
+      const { repo, base, inPath, commit, theirs } = committed("-b", "feature/x");
+      repo.git("branch", "theirs", theirs);
+      repo.git("pack-refs", "--all");
+      const heads = join(repo.dir, ".git/refs/heads");
+      mkdirSync(heads, { recursive: true });
+      // The link goes through the directory of the run's branch, which is there only once the branch moves: until then git
+      // reads the packed ref, and from then on the file, a symbolic ref to the run's branch.
+      writeFileSync(join(repo.dir, ".git/names-it"), `ref: refs/heads/${BRANCH}\n`);
+      rmSync(join(heads, dirname(BRANCH)), { recursive: true, force: true });
+      rmSync(join(heads, "theirs"), { force: true });
+      symlinkSync(`${dirname(BRANCH)}/../../../names-it`, join(heads, "theirs"));
+      expect(repo.git("for-each-ref", "--format=%(objectname)%(symref)", "refs/heads/theirs").trim()).toBe(theirs);
+      await expect(commit()).rejects.toThrow(/to which these lead too: refs\/heads\/theirs$/);
+      expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([base, base]);
+      expect(inPath("symbolic-ref", "HEAD")).toBe("refs/heads/feature/x");
+    });
+
+    test("is taken back when git cannot put HEAD back", async () => {
+      const { base, inPath, own, commit, theirs } = committed("-b", "feature/x");
+      writeFileSync(join(own, "HEAD.lock"), "");
+      await expect(commit()).rejects.toThrow("HEAD.lock");
+      expect(inPath("rev-parse", BRANCH, "feature/x").split("\n")).toEqual([base, theirs]);
+      expect(inPath("symbolic-ref", "HEAD")).toBe("refs/heads/feature/x");
+    });
+
+    test("is taken back from a join too when git cannot put HEAD back", async () => {
+      const { inPath, own, commit, commitFrom, theirs } = committed("-b", "feature/x");
+      await commit();
+      const before = inPath("rev-parse", BRANCH);
+      inPath("checkout", "--quiet", "feature/x");
+      writeFileSync(join(own, "HEAD.lock"), "");
+      await expect(commitFrom(before)).rejects.toThrow("HEAD.lock");
+      expect(inPath("rev-parse", BRANCH, "feature/x").split("\n")).toEqual([before, theirs]);
+      expect(inPath("symbolic-ref", "HEAD")).toBe("refs/heads/feature/x");
+    });
+  });
+
   test("waits no longer for a lock than a second, whatever git's configuration says", async () => {
     const { repo, base, inPath, commit } = turned();
     repo.git("config", "core.filesRefLockTimeout", "60000");

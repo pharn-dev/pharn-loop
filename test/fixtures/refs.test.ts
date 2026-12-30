@@ -6,6 +6,7 @@ import {
   hidingRefs,
   type LeftRef,
   type Refs,
+  refIds,
   refsLeft,
   refsOf,
   stillThere,
@@ -110,6 +111,9 @@ test("the record holds where each ref leads, but for the branches of runs and th
   };
   expect(await refsOf(tree, repo.env)).toEqual(refs);
   expect(before).toEqual(refs);
+  // refIds gives what those lead to too.
+  expect(new Set(Object.values(refs))).not.toContain(own);
+  expect(new Set(await refIds(tree, repo.env))).toEqual(new Set([base, zero, own]));
 });
 
 describe("a ref that holds part of the run's change", () => {
