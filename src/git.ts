@@ -125,6 +125,11 @@ const SHORT_LOCK_WAITS: [key: string, value: string][] = [
 ];
 /** How long the gits that put a run's branch back may take, together, when the commit's limit has passed, or almost has. */
 const PUT_BACK_MS = 30_000;
+/**
+ * How long each git may take that looks what else moved with a run's branch at the squash: what a whole reading of the refs
+ * gets just before it (gate/refs.ts). A listing of 300,000 packed refs took half a second (CORE-1668).
+ */
+const SQUASH_LOOK_TIMEOUT_MS = 2 * 60_000;
 
 /**
  * What a checkout of the driver runs with: it writes every file of the commit into the work tree, whatever sparse
@@ -916,11 +921,22 @@ export interface Git {
   /**
    * Moves the branch from `tip` to `commit`, what `squashCommit` gave, and points `ref` at `tip`: throws, and moves nothing,
    * when something else leads to `ref`. When something else moved with the branch, or it cannot tell, it moves the branch
-   * back and throws. Done again after it was done, it changes nothing; on a branch that is at neither, it points `ref` at
-   * `tip` all the same and throws. `repo` is any directory of the repository, its git directory included: it writes refs
-   * only, so it needs no worktree.
+   * back and throws. So it does when a git of that look does not end in time (SQUASH_LOOK_TIMEOUT_MS), and says so when the
+   * branch may not be back, with the command that puts it back. Done again after it was done, it changes nothing; on a branch
+   * that is at neither, it points `ref` at `tip` all the same and throws. `repo` is any directory of the repository, its git
+   * directory included: it writes refs only, so it needs no worktree.
    */
   squash: (repo: string, request: SquashRequest & { commit: string | null }) => void;
+  /**
+   * The commit the run's branch is at when `candidate` names it too and it is not `tip`, else null: a squash whose look is not
+   * known to have passed, since `squash` deletes that ref once it did. Reads only. Throws a ReadTimeLimitError when git has not
+   * said after `limitMs`, HEAD_TIMEOUT_MS by default: a FIFO can stand in the place of either ref.
+   */
+  leftAtSquash: (
+    repo: string,
+    refs: Pick<SquashRequest, "branch" | "candidate" | "tip">,
+    limitMs?: number,
+  ) => string | null;
   /**
    * True when `ancestor` is `commit` or in its history, false when it is not, read from the repository at `repo`, any
    * directory of it, its git directory included. Each commit's parents are read as it records them: no replace ref,
@@ -1040,7 +1056,7 @@ interface GitCall {
 /**
  * Runs git (gitProgram) with `args` in `cwd`, with DRIVER_CONFIG first. Every git call here goes through this but those
  * of a turn's commit that may start a filter, or that read or move refs (runGit): this one holds the driver until git ends, signals included. With an environment that is
- * `supervised` git has a limit, leads a process group of its own, and ends with the driver (SUPERVISOR). A call
+ * `supervised` git has a limit, leads a process group of its own, and ends with the driver (SUPERVISOR), but for one that `writes`. A call
  * that writes runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup
  * command or an agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one
  * git starts in a repository inside the work tree to ask whether it changed, from refreshing that repository's index
@@ -1069,7 +1085,8 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
     maxBuffer: GIT_BUFFER,
     timeout: limit,
     // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
-    killSignal: limit === undefined ? "SIGTERM" : "SIGKILL",
+    // The shell beside a git that `writes` ignores it, and ends git at the same limit itself, with SIGTERM first.
+    killSignal: limit === undefined || beside?.writes ? "SIGTERM" : "SIGKILL",
     // Node takes it for spawnSync as for spawn, and documents it for spawn alone: test/fixtures/supervised-git.test.ts
     // holds it. In the group of the driver, SUPERVISOR would find no group of its own, and signal nothing.
     ...(beside !== undefined && { detached: true }),
@@ -1103,6 +1120,11 @@ interface Supervised {
   /** For a message: "the read of the work tree". */
   what: string;
   limitMs: number;
+  /**
+   * True for a git that writes a ref. The shell beside it counts its limit, so it has all of it also when the driver goes.
+   * Past it git gets SIGTERM first, so that it leaves no lock file.
+   */
+  writes?: true | undefined;
 }
 
 /**
@@ -1111,6 +1133,18 @@ interface Supervised {
  * (CORE-1606).
  */
 export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
+
+/**
+ * The script of SUPERVISOR, which ends the group once the shell command `until` has ended: there, the read of the driver's
+ * pipe. For a git that `writes` it is a `sleep` as long as that git's limit (argvOf), and that read where no `sleep` can run,
+ * as with a PATH that holds none: without it git would be ended as it starts.
+ */
+const supervisor = (until: string): string =>
+  'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; trap "" HUP INT PIPE TERM; exec 9<&- 2>/dev/null; ' +
+  `{ ${until}; kill -TERM "-$$"; i=0; ` +
+  'while [ "$i" -lt 50 ] && kill -0 "$git"; do i=$((i + 1)); sleep 0.1; done; kill -KILL "-$$"; } ' +
+  '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; ' +
+  'kill -KILL "$beside"; wait "$beside"; echo "$code" >&4; kill -KILL "-$$"';
 
 /**
  * Runs its arguments, and stands beside that program in the process group it leads. No handler of the driver runs while
@@ -1124,12 +1158,7 @@ export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
  * `-s TERM` for a process id, and fails: so `-TERM`. The shell waits for what stands beside git, which nothing else does where
  * process 1 is a container's own program. What a caller exported for its shells is kept from this one (besideShell).
  */
-export const SUPERVISOR =
-  'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; trap "" HUP INT PIPE TERM; exec 9<&- 2>/dev/null; ' +
-  '{ read -r _ <&4; kill -TERM "-$$"; i=0; ' +
-  'while [ "$i" -lt 50 ] && kill -0 "$git"; do i=$((i + 1)); sleep 0.1; done; kill -KILL "-$$"; } ' +
-  '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; ' +
-  'kill -KILL "$beside"; wait "$beside"; echo "$code" >&4; kill -KILL "-$$"';
+export const SUPERVISOR = supervisor("read -r _ <&4");
 
 /**
  * What bash, which `/bin/sh` is on macOS, takes from its environment, as a Makefile or a login profile can export it. In
@@ -1175,9 +1204,10 @@ const marking = (mark: Mark | undefined): MarkedEnv => (mark === undefined ? {} 
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
   const names = cwd !== undefined && tellsLetterCaseApart(cwd) ? NAMES_APART : [];
   const git: [string, ...string[]] = [gitProgram(env), ...DRIVER_CONFIG, ...names, ...args];
-  return (env as MarkedEnv)[SUPERVISED] === undefined
-    ? git
-    : ["/bin/sh", "-c", SUPERVISOR, "sh", ...besideShell(env).git, ...git];
+  const beside = (env as MarkedEnv)[SUPERVISED];
+  if (beside === undefined) return git;
+  const script = beside.writes ? supervisor(`sleep ${beside.limitMs / 1000} || read -r _ <&4`) : SUPERVISOR;
+  return ["/bin/sh", "-c", script, "sh", ...besideShell(env).git, ...git];
 }
 
 const NO_OPTIONAL_LOCKS = { GIT_OPTIONAL_LOCKS: "0" };
@@ -2441,10 +2471,23 @@ interface ReadBack extends Otherwise {
   files: Record<string, ConvertedFile>;
 }
 
+/**
+ * The command that puts a run's branch back from its squash `commit` to the run's last commit `tip`, and only from there: for a
+ * person to run in the repository when the driver could not. It needs no quoting: the name is branchName's, the others are ids.
+ */
+export function putBackCommand({
+  branch,
+  tip,
+  commit,
+}: Pick<SquashRequest, "branch" | "tip"> & { commit: string }): string {
+  return `git update-ref --no-deref refs/heads/${branch} ${tip} ${commit}`;
+}
+
 interface CreateGit {
   fetches?: boolean;
   copyLimitMs?: number;
   filtersLimitMs?: number;
+  squashLookLimitMs?: number;
   /** What each git here starts with, so that what it leaves running can be told (left-running.ts). */
   mark?: Mark;
   /** Receives what is said of the processes that the gits of a turn's commit left running. */
@@ -2461,7 +2504,8 @@ interface CreateGit {
  * base and make the worktree, before the first agent turn of that run: from then on every file of the base is there.
  *
  * `copyLimitMs` is the most a copy of a submodule's objects may take: CHECK_TIMEOUT_MS, the limit of every other copy.
- * `filtersLimitMs` is the most one git may take that is `supervised`: FILTERS_TIMEOUT_MS.
+ * `filtersLimitMs` is the most one git may take that is `supervised`: FILTERS_TIMEOUT_MS. `squashLookLimitMs` is the most each
+ * git of the look after the squash may take: SQUASH_LOOK_TIMEOUT_MS.
  */
 export function createGit(
   inherited: NodeJS.ProcessEnv,
@@ -2469,6 +2513,7 @@ export function createGit(
     fetches = false,
     copyLimitMs = CHECK_TIMEOUT_MS,
     filtersLimitMs = FILTERS_TIMEOUT_MS,
+    squashLookLimitMs = SQUASH_LOOK_TIMEOUT_MS,
     mark,
     say = () => {},
   }: CreateGit = {},
@@ -2484,9 +2529,14 @@ export function createGit(
   /**
    * `env` for gits that may start a recorded filter, or that read a `.gitattributes` or a `.gitignore` of the run's work
    * tree: each runs under SUPERVISOR, for `what` they do. Not for runGit, which has a limit and a hold on the signals.
+   * Those that look what moved at the squash, and that put the branch back, run so too, with limits of their own.
    */
-  const supervised = (env: NodeJS.ProcessEnv, what: string): NodeJS.ProcessEnv => {
-    const beside: MarkedEnv = { ...env, [SUPERVISED]: { what, limitMs: filtersLimitMs } };
+  const supervised = (
+    env: NodeJS.ProcessEnv,
+    what: string,
+    { limitMs = filtersLimitMs, writes }: { limitMs?: number; writes?: true } = {},
+  ): NodeJS.ProcessEnv => {
+    const beside: MarkedEnv = { ...env, [SUPERVISED]: { what, limitMs, writes } };
     return beside;
   };
   /** The git that sets or clears one of these marks for each of `paths`. */
@@ -3190,9 +3240,13 @@ export function createGit(
     return result.status === 0 ? result.stdout.trim() : null;
   };
   const commonDirOf = (root: string): string => pathFrom(root, git(root, ...COMMON_DIR));
-  /** What of the repository at `root` also leads to `ref`, or is at the commit `at`: see leadingTo. */
-  const leadToRef = (root: string, ref: string, path?: string, at?: string): string[] =>
-    leadingTo(ref, { refs: git(root, ...REFS), worktrees: worktreeRecords(root), common: commonDirOf(root) }, path, at);
+  /** What of the repository at `root` also leads to `ref`, or is at the commit `at`: see leadingTo. Its gits run with `reads`. */
+  const leadToRef = (root: string, ref: string, path?: string, at?: string, reads = env): string[] => {
+    const ask = (args: string[]): string => outputOf(args, spawnGit(root, args, { env: reads })).trim();
+    const refs = ask(REFS);
+    const worktrees = recordsOf(ask(WORKTREES));
+    return leadingTo(ref, { refs, worktrees, common: pathFrom(root, ask(COMMON_DIR)) }, path, at);
+  };
   /** What of the repository at `root` also leads to `branch`, but for HEAD of the worktree at `path` (Git.leadTo). */
   const leadTo = (root: string, branch: string, path?: string): string[] =>
     leadToRef(root, `refs/heads/${branch}`, path);
@@ -5341,13 +5395,15 @@ export function createGit(
       }
       // Moved only from `tip`: a branch that moved meanwhile is left as it is, and the call throws.
       if (current === tip) {
-        const move = (why: string, to: string, from: string): string =>
-          write(root, quiet, "update-ref", "--no-deref", "-m", `pharn-loop: ${why}`, head, to, from);
+        const move = (why: string, to: string, from: string, by = quiet): string =>
+          write(root, by, "update-ref", "--no-deref", "-m", `pharn-loop: ${why}`, head, to, from);
         move("squash the iterations", commit, tip);
         // As after a turn's commit: only `candidate` named the squash before, so any other name there moved with the branch. One
         // that finds a branch git packed by its file alone, such as in another letter case, leads nowhere until this move.
+        // A gate command can hold a git there, with a FIFO in the place of a file it reads (CORE-1668).
+        const reads = supervised(env, "the look at what moved with the run's branch", { limitMs: squashLookLimitMs });
         try {
-          const others = leadToRef(root, head, worktree, commit).filter((name) => name !== candidate);
+          const others = leadToRef(root, head, worktree, commit, reads).filter((name) => name !== candidate);
           if (others.length > 0) {
             throw new Error(
               `it moved more than the run's branch ${branch}, to which these lead too: ${others.join(", ")}`,
@@ -5355,12 +5411,43 @@ export function createGit(
           }
         } catch (error) {
           // Also when it cannot look: a resume that finds the branch at the squash does not look again.
-          move("not squashed", tip, commit);
-          const why = error instanceof Error ? error.message.trimEnd() : String(error);
+          const messageOf = (one: unknown): string => (one instanceof Error ? one.message.trimEnd() : String(one));
+          const why = messageOf(error);
+          // What held the look can hold this too: a git before 2.50 reads the packed refs to say that a name is ambiguous.
+          const settings = [...SHORT_LOCK_WAITS, ["core.warnAmbiguousRefs", "false"] as const];
+          const limitMs = Math.min(PUT_BACK_MS, squashLookLimitMs);
+          const back = supervised(withSettings(quiet, settings), "what puts the run's branch back", {
+            limitMs,
+            writes: true,
+          });
+          try {
+            move("not squashed", tip, commit, back);
+          } catch (again) {
+            const still =
+              `${why}; and the run's branch ${branch} may still be at the squash ${commit}: ${messageOf(again)}; ` +
+              `\`${putBackCommand({ branch, tip, commit })}\` puts it back: run it before pharn-loop resume or ` +
+              "pharn-loop clean, which do not look again";
+            throw new Error(still, { cause: still });
+          }
           throw new Error(`${why}; the branch is back at the run's last commit`, { cause: why });
         }
       }
       write(root, quiet, "update-ref", "--no-deref", "-d", candidate);
+    },
+    leftAtSquash: (root, { branch, candidate, tip }, limitMs = HEAD_TIMEOUT_MS) => {
+      // By their whole names, as in writeOwnRef: `rev-parse` would look up five more names for each, in the packed refs.
+      const args = ["show-ref", "--verify", "--hash", `refs/heads/${branch}`, candidate];
+      const result = spawnGit(root, args, { env, timeout: limitMs });
+      if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+        throw new ReadTimeLimitError(
+          `git did not say in ${limitMs / 1000}s which commit the branch ${branch} is at: the file of that branch or of ` +
+            `${candidate}, or packed-refs, may be a pipe`,
+        );
+      }
+      // It exits with 128 when one of them is not there.
+      if (result.status !== 0) return null;
+      const [at = "", kept] = result.stdout.split("\n");
+      return at === kept && at !== tip ? at : null;
     },
     isAncestor: (repo, ancestor, commit) => {
       const args = ["merge-base", "--is-ancestor", ancestor, commit];
@@ -5618,7 +5705,8 @@ function holderOf(ref: string, records: string[][], path: string): string | unde
 /**
  * What else leads to `ref`, in words, but for HEAD of the worktree at `path`: another name for it, a link to its file, and
  * HEAD of another worktree. With `at`, each ref and each HEAD at that commit too. From what git `listed` of the repository
- * whose git directory is `common`.
+ * whose git directory is `common`. For a message: control characters are escaped, since a turn or a gate command can have
+ * made the path or the name.
  */
 function leadingTo(
   ref: string,
@@ -5640,7 +5728,7 @@ function leadingTo(
     );
     return leads && record !== own ? [`HEAD of the worktree ${pathOfRecord(record)}`] : [];
   });
-  return [...refs, ...linksTo(listed.common, ref), ...heads];
+  return [...refs, ...linksTo(listed.common, ref), ...heads].map(escapeControlCharacters);
 }
 
 /**
@@ -5696,7 +5784,12 @@ function linksTo(common: string, ref: string): string[] {
       return below(path);
     });
   };
-  return below(join(common, "refs"));
+  try {
+    return below(join(common, "refs"));
+  } catch (error) {
+    // The system names the path as it is, which a turn or a gate command can have made: as leadingTo gives a name.
+    throw new Error(escapeControlCharacters((error as Error).message), { cause: error });
+  }
 }
 
 /** Which directory `path` leads to, whatever name finds it, or null when it leads to a file, to nothing or to itself. */
@@ -5988,7 +6081,10 @@ export function gitVersionOf(printed: string): string | null {
   return null;
 }
 
-/** How long the read of the commit HEAD names may take: it reads the configuration and a ref, which a turn can make a pipe. */
+/**
+ * How long the read of the commit HEAD names may take: it reads the configuration and a ref, which a turn can make a pipe. So
+ * long may the read take too that says whether a run's branch was left at its squash (Git.leftAtSquash).
+ */
 const HEAD_TIMEOUT_MS = 30_000;
 
 /** How long `git --version` may take before it is killed. */

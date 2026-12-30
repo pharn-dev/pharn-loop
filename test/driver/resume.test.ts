@@ -56,6 +56,7 @@ import {
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import { installFakeCrypt } from "../support/fake-filters.js";
+import { gitThatSquashes } from "../support/fake-git.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { plantPs } from "../support/planted-ps.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
@@ -1164,6 +1165,39 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
       );
     },
   );
+
+  test("SIGTERM to the driver does not stop the git that takes the run's branch back from its squash (CORE-1668)", async () => {
+    const repo = driverRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    const marker = markerPath();
+    const [made, go] = [`${marker}.new`, `${marker}.go`];
+    // Once the branch moved, main leads to it, so the look does not pass. What takes it back waits until the driver is gone.
+    const then =
+      `cd ${shellQuote(join(repo.dir, ".git"))} && ` +
+      "b=$(git for-each-ref --format='%(refname)' refs/heads/pharn-loop) && git symbolic-ref refs/heads/main \"$b\"";
+    const waits =
+      `echo $$ > ${shellQuote(made)}; mv ${shellQuote(made)} ${shellQuote(marker)}; ` +
+      `until [ -e ${shellQuote(go)} ]; do sleep 0.05; done`;
+    const env = gitThatSquashes(repo, then, waits);
+    const stub = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
+    onTestFinished(stub.cleanup);
+    const args = ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE];
+    // A whole run comes before the marker, and a CI runner can be slow.
+    const { driver, exited, id } = await startUntil({ ...repo, env }, args, marker, 90_000);
+    const pid = Number(readFileSync(marker, "utf8"));
+    onTestFinished(() => {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    const { branch, steps } = readRunState(repo, id);
+    const at = (): string => repo.git("rev-parse", `refs/heads/${branch}`).trim();
+    const tip = steps.at(-1)?.commit as string;
+    expect(at()).not.toBe(tip);
+    driver.kill("SIGTERM");
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    writeFileSync(go, "");
+    await waitFor(() => at() === tip, "the branch to be back at the run's last commit");
+    expect(pharnLoop(repo, "status", id).stdout).toContain(`\nnot squashed: pharn-loop resume ${id}\n`);
+  }, 150_000);
 
   test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {
     const repo = driverRepo({ "code.txt": "ok\n" });

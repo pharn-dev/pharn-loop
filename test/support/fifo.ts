@@ -7,8 +7,17 @@ import { onTestFinished } from "vitest";
  */
 export function plantFifo(path: string): void {
   execFileSync("mkfifo", [path]);
-  const letsGo = 'sleep 10; while [ -p "$1" ]; do : > "$1"; done';
-  const child = spawn("/bin/sh", ["-c", letsGo, "sh", path], { stdio: "ignore", detached: true });
+  letGoOf(path);
+}
+
+/**
+ * Lets go who waits for the FIFO at `path`, as plantFifo does, once `seconds` have passed: for one that is made meanwhile.
+ * They count from this call, so give more of them to a test whose command does other work before it opens the FIFO. Opened for
+ * both, it lets a writer go too, such as a git that writes a reflog, and waits for nobody; the pause lets a reader see its end.
+ */
+export function letGoOf(path: string, seconds = 10): void {
+  const letsGo = 'sleep "$2"; while [ -p "$1" ]; do sleep 0.1 <> "$1"; sleep 0.1; done';
+  const child = spawn("/bin/sh", ["-c", letsGo, "sh", path, String(seconds)], { stdio: "ignore", detached: true });
   child.unref();
   onTestFinished(() => {
     try {

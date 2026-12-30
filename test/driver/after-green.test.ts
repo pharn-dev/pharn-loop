@@ -1,13 +1,15 @@
 // What the summary of a green run says of the repository's git directory (CORE-1534). Settings, attributes and hooks there
 // can have git show a person other code than the squash holds. One that a turn or a command changes stops the run
 // (CORE-1577); what else was written there since the first turn its summary names. The squash's id leads to the judged code all the same.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED, whereLines } from "../../src/cli.js";
+import { processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
 import { createGit, judgingGit } from "../../src/git.js";
+import { lockPath } from "../../src/lock.js";
 import {
   driverRepo,
   fixturePorts,
@@ -18,6 +20,7 @@ import {
   runCli,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
+import { plantFifo } from "../support/fifo.js";
 import { createFixtureRepo } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 import { CALC, CALC_MUL, DELIVERED, OTHER, personSees, SETTINGS } from "../support/shown-forms.js";
@@ -264,6 +267,131 @@ describe("a run the look stopped, or that was green and not squashed, is looked 
     expect(repo.git("rev-parse", `refs/heads/${branch}`).trim()).toBe(tip);
     expect(repo.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/pharn-loop").trim()).toBe(
       `${tip} refs/pharn-loop/runs/${id}/iterations`,
+    );
+  });
+
+  /** That run with its branch at its squash, which `candidate` still names, as a driver leaves it that ended before the look did. */
+  async function leftAtSquash() {
+    const left = await leftUnsquashed();
+    const { repo, id, branch, tip, state } = left;
+    const squash = repo.git("commit-tree", `${tip}^{tree}`, "-p", state.base, "-m", "squash").trim();
+    const [own, candidate] = [`refs/heads/${branch}`, `refs/pharn-loop/runs/${id}/candidate`];
+    repo.git("update-ref", `refs/pharn-loop/runs/${id}/iterations`, tip);
+    for (const ref of [own, candidate]) repo.git("update-ref", ref, squash);
+    const says =
+      `the run's branch is at the squash ${squash}, and something else may have moved with it: ` +
+      `put it back with \`git update-ref --no-deref ${own} ${tip} ${squash}\``;
+    return { ...left, own, candidate, squash, says };
+  }
+
+  test("status says that the branch is at a squash no look passed, and how to put it back, only while it is there (CORE-1668)", async () => {
+    const { repo, id, tip, state, own, candidate, squash, says } = await leftAtSquash();
+    const status = async (): Promise<string> => (await runCli(["status", id], repo)).stdout;
+    const named = `\nnot squashed: ${says}, then pharn-loop resume ${id}\n`;
+    expect(await status()).toContain(named);
+    for (const [ref, ...to] of [
+      [own, tip],
+      [own, state.base],
+      ["-d", own],
+      ["-d", candidate],
+    ] as [string, ...string[]][]) {
+      repo.git("update-ref", ref, ...to);
+      expect(await status(), `${ref} ${to}`).toContain(`\nnot squashed: pharn-loop resume ${id}\n`);
+      for (const back of [own, candidate]) repo.git("update-ref", back, squash);
+    }
+    expect(await status()).toContain(named);
+  });
+
+  test("status gives no command while a process works on the run: a driver that looks at the squash has not recorded it yet (CORE-1668)", async () => {
+    const { repo, id, state, says } = await leftAtSquash();
+    const status = async (): Promise<string> => (await runCli(["status", id], repo)).stdout;
+    const driver = spawn("sleep", ["60"], { stdio: "ignore" });
+    onTestFinished(() => {
+      driver.kill("SIGKILL");
+    });
+    const pid = driver.pid as number;
+    const lock = lockPath(join(repo.dir, ".git"), id);
+    mkdirSync(lock, { recursive: true });
+    writeFileSync(join(lock, "1"), JSON.stringify({ pid, start: processStart(pid), run: id }));
+    // As `run` writes it before it squashes, and as an earlier look left it for a resume.
+    const stop = {
+      stop: "terminal",
+      cause: "git-error",
+      step: "check (iteration 1)",
+      why: "takes the name x",
+    } as const;
+    for (const left of [state, { ...state, stop }]) {
+      fixtureStore(repo).write(left);
+      const said = await status();
+      expect(said).toContain(`\nnot squashed yet: process ${pid} is working on it\n`);
+      expect(said).not.toContain("git update-ref");
+    }
+    fixtureStore(repo).write(state);
+    rmSync(lock, { recursive: true });
+    expect(await status()).toContain(`\nnot squashed: ${says}, then pharn-loop resume ${id}\n`);
+  });
+
+  test("a resume that the look stops says so too: the branch stays at the squash it found there (CORE-1668)", async () => {
+    const { repo, id, own, squash, says } = await leftAtSquash();
+    const stopped = await runCli(["resume", id], repo);
+    expect(stopped.code).toBe(EXIT_STOPPED);
+    expect(stopped.stdout).toMatch(/^stop: terminal \(git-error\): check .* takes the name /m);
+    expect(stopped.stdout).toContain(
+      `\nnot squashed: ${says}, put right what the stop names, then pharn-loop resume ${id} looks again\n`,
+    );
+    expect(repo.git("rev-parse", own).trim()).toBe(squash);
+  });
+
+  test.each([
+    [
+      "that the look stopped",
+      { stop: { stop: "terminal", cause: "git-error", step: "check (iteration 1)", why: "takes the name x" } } as const,
+    ],
+    ["whose own git is gone", { git: "none/git" }],
+  ])(
+    "clean keeps a run %s while its branch is at the squash, and says how to put it back (CORE-1668)",
+    async (_name, fields) => {
+      const { repo, id, tip, state, own, squash, says } = await leftAtSquash();
+      const { stateHome } = repo;
+      fixtureStore(repo).write({ ...state, ...fields, ...("git" in fields && { git: join(stateHome, fields.git) }) });
+      for (const extra of [[], ["--dry-run"]]) {
+        expect(await runCli(["clean", id, ...extra], repo)).toEqual({
+          code: EXIT_STOPPED,
+          stdout: "",
+          stderr: `pharn-loop: cannot clean run ${id}: ${says}, then clean removes the run\n`,
+        });
+      }
+      expect(await runCli(["clean", "--dry-run"], repo)).toEqual({
+        code: EXIT_OK,
+        stdout: `would keep run ${id}: ${says}, then clean removes the run\nwould remove 0 runs; would keep 1\n`,
+        stderr: "",
+      });
+      expect(repo.git("rev-parse", own).trim()).toBe(squash);
+
+      repo.git("update-ref", "--no-deref", own, tip, squash);
+      const cleaned = await runCli(["clean", id], repo);
+      expect(cleaned.code, cleaned.stderr).toBe(EXIT_OK);
+      expect(cleaned.stdout).toMatch(
+        new RegExp(
+          `^kept the refs under refs/pharn-loop/runs/${id}/: .* not squashed; its last commit is ${tip}$`,
+          "m",
+        ),
+      );
+    },
+  );
+
+  test("the summary says so when a FIFO in the place of the branch keeps git from saying where it is (CORE-1668)", async () => {
+    const { repo, id, branch, state, own, candidate } = await leftAtSquash();
+    const file = join(repo.dir, ".git", own);
+    rmSync(file);
+    plantFifo(file);
+    const git = createGit(repo.env);
+    const short = { ...git, leftAtSquash: (root, refs) => git.leftAtSquash(root, refs, 300) } satisfies typeof git;
+    const said = whereLines(state, short, repo.dir);
+    rmSync(file);
+    expect(said).toContain(
+      `\nnot squashed: git did not say in 0.3s which commit the branch ${branch} is at: the file of that branch or of ` +
+        `${candidate}, or packed-refs, may be a pipe. Look at that file, then pharn-loop status ${id} says how to go on\n`,
     );
   });
 });

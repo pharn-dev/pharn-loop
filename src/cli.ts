@@ -108,6 +108,7 @@ import {
   passOverRepository,
   pathBytes,
   placeOf,
+  putBackCommand,
   ReadTimeLimitError,
   recordedGitInRepository,
   recordedGitProblem,
@@ -287,8 +288,10 @@ Usage:
       push and git fetch that do so. Without an id, a run is also kept whose last turn was not
       committed since a hook or a git setting changed beside it: only its worktree holds that
       work, and clean <id> removes both. A run is kept too while something it left running may
-      still change a hook or a git setting. --dry-run says what clean would remove and keep, and
-      changes no ref, worktree, run state or lock.
+      still change a hook or a git setting. So is one that clean does not squash, while its branch
+      is at a squash that was not taken back: clean names the git update-ref that does so.
+      --dry-run says what clean would remove and keep, and changes no ref, worktree, run state or
+      lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
@@ -1943,8 +1946,10 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   const own =
     recordedGitProblem(state.git, context.env) === null && recordedGitInRepository(state.git, places) === null;
   const restore = own ? useRecordedGit(context.env, state.git) : () => {};
+  // A driver writes that a run is green before it squashes it, so the branch can be at a squash that it still looks at.
+  const holder = lockHolder(lockPath(commonDir, id), isAlive);
   try {
-    io.stdout(whereLines(state, createGit(context.env), root));
+    io.stdout(whereLines(state, createGit(context.env), root, holder?.pid ?? null));
   } finally {
     restore();
   }
@@ -2007,7 +2012,8 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       // Before its first turn it has no record of its own to hold them against, as `run` has none (CORE-1608).
       const changed = beforeTurns(store, id) ? await changedByRuns({ root, commonDir }, io, context, id) : null;
       if (changed !== null) return refuse(io, `cannot resume run ${id}: ${changed}`);
-      // The gits that squash a run have no limit of their own, and run where this one is asked.
+      // The gits that squash a run have no limit of their own, but for the look once the branch moved. They run where this
+      // one is asked.
       const silent = awaitsSquash(store, id) ? noAnswer(createGit(worktreeEnv(context.env)), commonDir) : null;
       if (silent !== null) return refuse(io, `cannot resume run ${id}: ${lookAt(silent)}`);
       const result = await resumeRun(id, ports(store, io, context, commonDir));
@@ -2350,10 +2356,11 @@ type CleanOutcome =
  * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, or when its
  * worktree holds the only copy of a submodule commit its branch records, and otherwise squashes a green run that is not
  * squashed, or keeps its iterations when the git it started with cannot judge it, then removes its worktree, its refs,
- * its state and its lock. All of it runs the git the run started with; when that one cannot judge the run, the git of
- * the PATH, whose version is read first. With `removeUnfinished` false, a run that has not stopped is kept even when no
- * resume can go on with it. With `dryRun`, reads the lock instead of taking it and changes no ref, worktree, state or
- * lock. What the removal throws reaches the caller.
+ * its state and its lock. Also keeps a run that is not squashed and whose branch a driver left at its squash, this one
+ * included (stillAtSquash), and one whose squash was not made when git then gives no answer (noAnswer). All of it runs the
+ * git the run started with; when that one cannot judge the run, the git of the PATH, whose version is read first. With
+ * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`, reads
+ * the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
  */
 async function cleanOne(
   id: string,
@@ -2434,6 +2441,11 @@ async function cleanOne(
     // that git cannot judge the run any more, its iterations are kept, not squashed (CORE-1356).
     const green = state.stop?.stop === "green" && state.squash === null;
     const notSquashing = green ? problem : null;
+    const squashes = green && notSquashing === null;
+    // One whose branch a driver left at its squash is kept: all that says so would go with the run (CORE-1668). Asked here where
+    // clean squashes nothing, for a dry run too, and after the squash where it does.
+    const before = squashes ? null : stillAtSquash(state, git, root);
+    if (before !== null) return { kind: "kept", why: `${before}, then clean removes the run` };
     if (options.dryRun) {
       const squashing =
         notSquashing === null
@@ -2449,7 +2461,7 @@ async function cleanOne(
     if (unfinished.unresumable !== null) io.stdout(`run ${id} had not stopped and ${unfinished.unresumable}\n`);
     // A green run is squashed first, as a resume would. One whose squash cannot be done, or whose git cannot judge it,
     // keeps its iterations under its ref, so its last commit stays reachable once its worktree is gone.
-    if (green && notSquashing === null) {
+    if (squashes) {
       state = await deliver(state, ports(store, io, context, commonDir));
     } else if (notSquashing !== null) {
       io.stderr(
@@ -2458,6 +2470,14 @@ async function cleanOne(
     }
     if (stoppedByLook(state))
       io.stderr(`pharn-loop: the iterations of run ${id} are not squashed: ${stopText(state)}\n`);
+    if (squashes && state.squash === null) {
+      // What held the look at the squash can still be there, such as a FIFO in the place of packed-refs, and would hold the
+      // gits below for good: they have no limit (CORE-1668).
+      const held = noAnswer(git, root);
+      if (held !== null) return { kind: "silent", why: lookAt(held) };
+      const after = stillAtSquash(state, git, root);
+      if (after !== null) return { kind: "kept", why: `${after}, then clean removes the run` };
+    }
     // Also a run the look stopped, now or before: the gate passed its last commit, and a turn may have left the branch.
     const unsquashed = state.squash === null && (green || stoppedByLook(state));
     const tip = state.steps.at(-1)?.commit ?? null;
@@ -2866,9 +2886,11 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * the run's change, what it holds (`refLines`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
  * configuration came from, and whether its commits changed it (`configLines`). Where git gives no answer (`noAnswer`), only
- * where the work is and why git says nothing.
+ * where the work is and why git says nothing. The git that says whether a driver left the branch at the squash
+ * (`notSquashedLine`) has a limit of its own. `holder` is the process that works on the run, for `status`, which can be
+ * asked meanwhile: the other commands hold the run's lock themselves when they say this.
  */
-export function whereLines(state: RunState, git: Git, root: string): string {
+export function whereLines(state: RunState, git: Git, root: string, holder: number | null = null): string {
   const silent = noAnswer(git, root);
   if (silent !== null) {
     return (
@@ -2878,11 +2900,11 @@ export function whereLines(state: RunState, git: Git, root: string): string {
   }
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${uncommittedLine(state, git, root)}${placeLines(state)}`;
   if (state.stop?.stop === "green") {
-    lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
+    lines += state.squash === null ? notSquashedLine(state, git, root, holder) : `squash: ${state.squash}\n`;
     lines += replacedLine(state) + refsLine(state) + gitDirLine(state, git, root);
   } else if (state.stop !== null) {
     if (stoppedByLook(state)) {
-      lines += `not squashed: put right what the stop names, then pharn-loop resume ${state.id} looks again\n`;
+      lines += notSquashedLine(state, git, root, holder);
       lines += notDeliveredLine(state, git, root);
       lines += replacedLine(state) + refsLine(state) + gitDirLine(state, git, root);
     } else {
@@ -2913,9 +2935,9 @@ const lookAt = (silent: string): string => `${escapeControlCharacters(silent)}. 
 
 /**
  * Why git says nothing in the work tree at `root`, or null when it answers. Asked before the gits of a summary, of a clean
- * and of a new run, which have no limit of their own: each would wait for good. Of a run it is asked whatever its state says:
- * the stop can name the pipe, which only the git of another work tree reads, or come before any record, and a run whose driver
- * was killed has none.
+ * and of a new run, which have no limit of their own, but for the one of stillAtSquash: each would wait for good. Of a run it
+ * is asked whatever its state says: the stop can name the pipe, which only the git of another work tree reads, or come before
+ * any record, and a run whose driver was killed has none.
  */
 function noAnswer(git: Git, root: string): string | null {
   try {
@@ -2924,6 +2946,45 @@ function noAnswer(git: Git, root: string): string | null {
   } catch (error) {
     return error instanceof ReadTimeLimitError ? error.message : null;
   }
+}
+
+/**
+ * Where a driver left the branch of a run that passed its last check and is not squashed, and the command that puts it back, or
+ * null when it is at no squash the run's `candidate` ref names. The driver could not put it back, or ended before the look at
+ * what moved with it did. A resume or a clean that finds the branch there does not look again. Throws a ReadTimeLimitError
+ * when git does not say.
+ */
+function stillAtSquash(state: RunState, git: Git, root: string): string | null {
+  if (state.squash !== null || (state.stop?.stop !== "green" && !stoppedByLook(state))) return null;
+  const { branch } = state;
+  const tip = state.steps.at(-1)?.commit ?? null;
+  if (tip === null) return null;
+  const commit = git.leftAtSquash(root, { branch, candidate: candidateRef(state.id), tip });
+  if (commit === null) return null;
+  return (
+    `the run's branch is at the squash ${commit}, and something else may have moved with it: ` +
+    `put it back with \`${putBackCommand({ branch, tip, commit })}\``
+  );
+}
+
+/**
+ * The line of a run that passed its last check and is not squashed: how to go on, once its branch is back (stillAtSquash). While
+ * the process `holder` works on it, that alone: who put the branch back then would do it under a driver that squashes the run.
+ */
+function notSquashedLine(state: RunState, git: Git, root: string, holder: number | null): string {
+  if (holder !== null) return `not squashed yet: process ${holder} is working on it\n`;
+  let left: string | null;
+  try {
+    left = stillAtSquash(state, git, root);
+  } catch (error) {
+    const why = escapeControlCharacters(messageOf(error));
+    return `not squashed: ${why}. Look at that file, then pharn-loop status ${state.id} says how to go on\n`;
+  }
+  if (stoppedByLook(state)) {
+    const first = left === null ? "" : `${left}, `;
+    return `not squashed: ${first}put right what the stop names, then pharn-loop resume ${state.id} looks again\n`;
+  }
+  return `not squashed: ${left === null ? "" : `${left}, then `}pharn-loop resume ${state.id}\n`;
 }
 
 /**
