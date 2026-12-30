@@ -1411,15 +1411,12 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
   let code = EXIT_OK;
   const taken = new Set<string>();
   const seen: Refs = {};
-  /** True, and said, while a driver works on run `id`: what that one keeps is its own. */
-  const goesOn = (id: string): boolean => {
-    if (!isWorkedOn(id, commonDir, store)) return false;
-    print(`run ${id} still goes on: nothing of it is accepted`);
-    nothing = false;
-    return true;
-  };
   for (const id of [...new Set([...kept.runs(), ...kept.foundRefs.runs()])].sort()) {
-    if (goesOn(id)) continue;
+    if (isWorkedOn(id, commonDir, store)) {
+      print(`run ${id} still goes on: nothing of it is accepted`);
+      nothing = false;
+      continue;
+    }
     let found: ReturnType<LeftSettings["found"]> = null;
     let lost: string | null = null;
     try {
@@ -1458,19 +1455,29 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
     } catch (error) {
       return refuse(io, `nothing${nothing ? "" : " more"} is accepted: ${unreadable(commonDir, error)}`);
     }
-    // Asked again: a person can have had it go on while git was asked, and it then keeps its records anew.
-    if (goesOn(id)) continue;
     lines.push(...(refs?.says ?? []).map((says) => `yours now: ${says}`));
     if (still !== null) lines.push(`yours now, with what it changes later: run ${id}: ${still.why}`);
-    // Named first: what is not shown is not accepted.
-    for (const line of lines) print(line);
-    // Written also where no ref moved: what moves from now on is the person's.
-    if (refs !== null) {
-      kept.foundRefs.write(id, refs.keeps);
-      for (const ref of refs.taken) taken.add(ref);
-      Object.assign(seen, refs.now);
+    // Under the run's lock: a person can have had it go on while git was asked, and it then keeps its records anew. One with no
+    // state goes on no more.
+    const lock = store.hasState(id) ? takeLock(commonDir, id) : null;
+    if (lock?.kind === "busy") {
+      print(`nothing of run ${id} is accepted: process ${lock.holder.pid} is working on it`);
+      nothing = false;
+      continue;
     }
-    if (!settled) kept.drop(id);
+    try {
+      // Named first: what is not shown is not accepted.
+      for (const line of lines) print(line);
+      // Written also where no ref moved: what moves from now on is the person's.
+      if (refs !== null) {
+        kept.foundRefs.write(id, refs.keeps);
+        for (const ref of refs.taken) taken.add(ref);
+        Object.assign(seen, refs.now);
+      }
+      if (!settled) kept.drop(id);
+    } finally {
+      lock?.release();
+    }
     if (lines.length > 0) nothing = false;
   }
   if (taken.size > 0) {
