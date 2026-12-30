@@ -13,7 +13,7 @@
 | `answer <id> "<answers>"`              | Answer the agent's questions and go on. Also `--answer-file <file>`, or `-`.        |
 | `resume <id>`                          | Continue a run whose driver was killed.                                             |
 | `clean [<id>]`                         | Remove stopped runs and keep their branches. `--dry-run` only says what it would do. |
-| `git-settings accept`                  | Take a changed Git hook or setting as yours, after [`run` refused](./stops.md#run-refuses-to-start-after-an-earlier-run). |
+| `git-settings accept`                  | Take a changed Git hook, setting or ref as yours, after [`run` refused](./stops.md#run-refuses-to-start-after-an-earlier-run). |
 
 `run`, `answer` and `resume` stay in the foreground until the run stops. Start them in the background if you
 want your terminal back. Runs in one repository can go on side by side.

@@ -551,6 +551,13 @@ const gateChangedAtBuild = (what: string): StopReason => ({
   step: `build (iteration 1): ${what} changed from the base`,
 });
 
+/** The stop of a turn after which `what` hides part of the change by where an earlier run found it (CORE-1661). */
+const foundElsewhereAtBuild = (what: string): StopReason => ({
+  stop: "needs-person",
+  cause: "gate-command-changed",
+  step: `build (iteration 1): ${what} changed since an earlier run recorded it`,
+});
+
 /** The stop on the hooks and git settings `what` that `step` changed. */
 const settingsChangedBy = (step: string, ...what: string[]): StopReason => ({
   stop: "needs-person",
@@ -2573,6 +2580,7 @@ export {
   forgedTreeOf,
   forgesTheConfiguration,
   forgetsLib,
+  foundElsewhereAtBuild,
   GATE_SCRIPT_BASE,
   GATE_TOOL,
   GRAFTS_THE_BASE_ON_ITS_OWN_COMMIT,

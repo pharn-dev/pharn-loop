@@ -38,6 +38,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     gitSettingChanges: [],
     replacedBeforeTurns: null,
     refsBeforeTurns: null,
+    refsEarlier: [],
     refChanges: [],
     refsMoved: [],
     baseCoverage: null,

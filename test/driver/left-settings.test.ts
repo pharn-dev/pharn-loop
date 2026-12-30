@@ -18,6 +18,7 @@ import {
   type CliResult,
   driverRepo,
   fixtureLeft,
+  fixtureLeftRefs,
   fixturePorts,
   fixtureRun,
   fixtureRunsDir,
@@ -113,6 +114,22 @@ async function killed(repo: FixtureRepo, does: () => void = () => {}): Promise<R
   };
   const gone = { selfPid: NOBODY, processStart: () => null };
   await expect(startRun(options, { ...ports, ...gone, agent })).rejects.toThrow("dies here");
+  return options;
+}
+
+/** The same, whose driver ends in the gate after its turn: a `resume` goes on with that one. */
+async function killedInGate(repo: FixtureRepo): Promise<RunOptions> {
+  const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
+  const ports = fixturePorts(repo);
+  let gates = 0;
+  const gate: Ports["gate"] = {
+    run: async (request) => {
+      if (++gates === 2) throw new Error("the driver dies here");
+      return ports.gate.run(request);
+    },
+  };
+  const gone = { selfPid: NOBODY, processStart: () => null };
+  await expect(startRun(options, { ...ports, ...gone, gate })).rejects.toThrow("dies here");
   return options;
 }
 
@@ -369,6 +386,282 @@ describe("a turn that left a ref holding part of its change (CORE-1611)", () => 
   });
 });
 
+describe("a ref that a turn of an earlier run can have moved (CORE-1661)", () => {
+  const MAIN = "refs/remotes/origin/main";
+  const AS = "git -c user.name=a -c user.email=a@example.invalid";
+  const COMMITS = `git add --all && ${AS} commit --quiet --message turn`;
+  const TAKES_BACK = "git reset --quiet --hard HEAD~1";
+  const MERGES = `${WRITES_FEATURE} && ${COMMITS} && ${AS} merge --quiet --message m origin/main`;
+  const refsKept = (repo: FixtureRepo): string[] => fixtureLeftRefs(repo).runs();
+
+  /** A repository with a remote, and what has the remote's main get a commit of a colleague's that changes `file`. */
+  function withRemote(): { repo: FixtureRepo; pushes: (file: string) => void } {
+    const repo = newRepo();
+    const remote = join(repo.stateHome, "remote");
+    repo.git("clone", "--quiet", "--bare", repo.dir, remote);
+    repo.git("remote", "add", "origin", remote);
+    repo.git("fetch", "--quiet", "origin");
+    const colleague = join(repo.stateHome, "colleague");
+    repo.git("clone", "--quiet", remote, colleague);
+    const pushes = (file: string): void => {
+      writeFileSync(join(colleague, file), "theirs\n");
+      repo.git("-C", colleague, "add", "--all");
+      const as = ["-c", "user.name=c", "-c", "user.email=c@example.invalid"];
+      repo.git("-C", colleague, ...as, "commit", "--quiet", "--message", file);
+      repo.git("-C", colleague, "push", "--quiet", "origin", "HEAD:main");
+    };
+    return { repo, pushes };
+  }
+
+  /** Checks that a person took MAIN `at` where it leads: the one run that keeps something says that it was there all along. */
+  const expectTaken = (repo: FixtureRepo, at: string): void => {
+    const [id = "", ...others] = refsKept(repo);
+    expect(others).toEqual([]);
+    const found = fixtureLeftRefs(repo).found(id);
+    expect([found?.before[MAIN], found?.after?.[MAIN]]).toEqual([at, at]);
+    expect(found?.earlier).toEqual([]);
+  };
+
+  const stopFor = (ref: string) => ({
+    stop: "needs-person",
+    cause: "gate-command-changed",
+    step: `build (iteration 1): git ref "${ref}" changed since an earlier run recorded it`,
+  });
+
+  test("stops the next run whose change it holds, also when that turn asked a question", async () => {
+    const { repo } = withRemote();
+    const scenario = writeScenario({ steps: [{ print: JSON.stringify({ questions: ["Which one?"] }) }] });
+    onTestFinished(scenario.cleanup);
+    const after = `${WRITES_FEATURE} && ${COMMITS} && git update-ref ${MAIN} HEAD && ${TAKES_BACK}`;
+    const fake = fakeAgents(repo.env, scenario.path, { rawMessage: true, after });
+    onTestFinished(fake.cleanup);
+    const argv = ["run", TASK, "--agent", "claude-code", "--gate", WRITES_COVERAGE];
+    const asked = await runCli(argv, repo, fake.env);
+    expect(stopOf(repo, asked)).toMatchObject({ cause: "task-unclear" });
+    const was = repo.git("rev-parse", "main").trim();
+    const is = repo.git("rev-parse", MAIN).trim();
+
+    const ran = await run(repo);
+    expect(stopOf(repo, ran)).toEqual(stopFor(MAIN));
+    const says = `git ref "${MAIN}": was ${was} when an earlier run recorded it; is ${is}, which holds "feature.txt" as the run changed it`;
+    expect(ran.stdout).toContain(
+      "git refs: these now hold part of the run's change, and did not before the first agent turn, of this run or of an " +
+        `earlier one. A gate command that checks only what changed since one passes over that part:\n  ${says}\n`,
+    );
+    // It did not move while this run went on.
+    expect(ran.stdout).not.toContain("moved refs:");
+    expect((await runCli(["status"], repo)).stdout).toContain(says);
+    expectRefused(repo, await run(repo), 2, "still lead where it left them", says);
+    // A fetch makes origin/HEAD by itself since git 2.48, which leads there through it: that is named too.
+    expect((await accept(repo)).stdout).toContain(`yours now: ${says}\n`);
+    expectTaken(repo, is);
+    expectGreen(await run(repo));
+  });
+
+  test("is the person's when they fetched after the run, whose next one may merge that", async () => {
+    const { repo, pushes } = withRemote();
+    expectGreen(await run(repo));
+    pushes("theirs.txt");
+    repo.git("fetch", "--quiet", "origin");
+    expectGreen(await run(repo, MERGES));
+  });
+
+  test("stops a run once that merges what was fetched during the run before, until a person takes it", async () => {
+    const { repo, pushes } = withRemote();
+    pushes("theirs.txt");
+    const was = repo.git("rev-parse", MAIN).trim();
+    const first = await run(repo, `${WRITES_FEATURE} && git fetch --quiet`);
+    expectGreen(first);
+    const is = repo.git("rev-parse", MAIN).trim();
+    expect(is).not.toBe(was);
+    // One that merges nothing is asked nothing, and hands on where the first found it.
+    expectGreen(await run(repo));
+    expect(refsKept(repo)).toHaveLength(1);
+    // Nor does clean take it away.
+    expect((await runCli(["clean"], repo)).code).toBe(EXIT_OK);
+    expect(refsKept(repo)).toHaveLength(1);
+    expect(stopOf(repo, await run(repo, MERGES))).toEqual(stopFor(MAIN));
+    expect((await accept(repo)).stdout).toContain(
+      `yours now: git ref "${MAIN}": was ${was} when an earlier run recorded it; is ${is}, which holds the commit ${is} of the run's branch\n`,
+    );
+    expectGreen(await run(repo, MERGES));
+  });
+
+  test("is taken by a person before a run that merges it, each named, and nothing is where none moved", async () => {
+    const { repo, pushes } = withRemote();
+    expectGreen(await run(repo));
+    expect((await accept(repo)).stdout).toBe("nothing to accept\n");
+    // Kept: a ref that git does not show now can show later.
+    expect(refsKept(repo)).toHaveLength(1);
+    pushes("theirs.txt");
+    const was = repo.git("rev-parse", MAIN).trim();
+    expectGreen(await run(repo, `${WRITES_FEATURE} && git fetch --quiet`));
+    const is = repo.git("rev-parse", MAIN).trim();
+    expect((await accept(repo)).stdout).toContain(`yours now: git ref "${MAIN}": was ${was}; is ${is}\n`);
+    expectTaken(repo, is);
+    expectGreen(await run(repo, MERGES));
+  });
+
+  test("is one that a person made between two runs, and the second moved: the third holds its change against that", async () => {
+    const repo = newRepo();
+    expectGreen(await run(repo));
+    repo.git("branch", "develop");
+    const takes = `${WRITES_FEATURE} && ${COMMITS} && git update-ref refs/heads/develop HEAD && ${TAKES_BACK}`;
+    expect(stopOf(repo, await run(repo, takes, "--max-iter", "1"))).toMatchObject({ stop: "cap" });
+    expect(stopOf(repo, await run(repo))).toEqual(stopFor("refs/heads/develop"));
+  });
+
+  test("is named by accept where it leads by then, when it moved on from where the run left it hiding its change", async () => {
+    const repo = newRepo();
+    repo.git("update-ref", MAIN, "HEAD");
+    const was = repo.git("rev-parse", MAIN).trim();
+    const ran = await run(
+      repo,
+      `${WRITES_FEATURE} && ${COMMITS} && git update-ref ${MAIN} HEAD && git config alias.x status`,
+    );
+    expect(stopOf(repo, ran)).toMatchObject({ cause: "gate-command-changed" });
+    repo.git("config", "--unset", "alias.x");
+    const is = repo.git("commit-tree", "HEAD^{tree}", "-p", MAIN, "-m", "on").trim();
+    repo.git("update-ref", MAIN, is);
+    const stdout = `yours now: git ref "${MAIN}": was ${was}; is ${is}\n`;
+    expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout, stderr: "" });
+    expectTaken(repo, is);
+  });
+
+  test("is named by accept where it leads by then also while git finds what the run left by a file of its name", async () => {
+    const repo = newRepo();
+    repo.git("update-ref", MAIN, "HEAD");
+    const was = repo.git("rev-parse", MAIN).trim();
+    const file = join(repo.dir, ".git/origin/main");
+    mkdirSync(dirname(file));
+    const plants = `git update-ref ${MAIN} HEAD && git rev-parse HEAD > '${file}'`;
+    // The setting has nothing say when a ref moved.
+    const ran = await run(repo, `${WRITES_FEATURE} && ${COMMITS} && ${plants} && git config alias.x status`);
+    expect(stopOf(repo, ran)).toMatchObject({ cause: "gate-command-changed" });
+    repo.git("config", "--unset", "alias.x");
+    const left = readFileSync(file, "utf8").trim();
+    const is = repo.git("commit-tree", "HEAD^{tree}", "-p", was, "-m", "on").trim();
+    repo.git("update-ref", MAIN, is);
+    const ref = `yours now: git ref "${MAIN}": was ${was}; is`;
+    expect((await accept(repo)).stdout).toBe(
+      `${ref} ${left}, which holds the commit ${left} of the run's branch; git still finds that for "origin/main"\n` +
+        `${ref} ${is}\n` +
+        `yours now: git ref "origin/main": was not there, and git found ${was} for its name; is ${left}\n`,
+    );
+  });
+
+  test("is named by accept as a file of the git directory too, in place of a branch that the turn removed", async () => {
+    const repo = newRepo();
+    const base = repo.git("rev-parse", "HEAD").trim();
+    repo.git("update-ref", "refs/remotes/origin/old", base);
+    const file = '"$(git rev-parse --path-format=absolute --git-common-dir)"/origin/old';
+    const plants = `git update-ref -d refs/remotes/origin/old && mkdir -p "$(dirname ${file})" && git rev-parse HEAD > ${file}`;
+    const ran = await run(repo, `${WRITES_FEATURE} && ${COMMITS} && ${plants} && ${TAKES_BACK}`, "--max-iter", "1");
+    expect(stopOf(repo, ran)).toMatchObject({ stop: "cap" });
+    const is = readFileSync(join(repo.dir, ".git/origin/old"), "utf8").trim();
+    const says = `git ref "origin/old": was not there, and git found ${base} for its name; is ${is}`;
+    expect(await accept(repo)).toEqual({ code: EXIT_OK, stdout: `yours now: ${says}\n`, stderr: "" });
+  });
+
+  // That run judges a change once it is answered, by the record in its own state, which its seal holds.
+  test("is held against by a run that waits for answers, also once a person took it, and accept says so", async () => {
+    const { repo, pushes } = withRemote();
+    pushes("theirs.txt");
+    expectGreen(await run(repo, `${WRITES_FEATURE} && git fetch --quiet`));
+    const scenario = writeScenario({ steps: [{ print: JSON.stringify({ questions: ["Which one?"] }) }] });
+    onTestFinished(scenario.cleanup);
+    const fake = fakeAgents(repo.env, scenario.path, { rawMessage: true });
+    onTestFinished(fake.cleanup);
+    const argv = ["run", TASK, "--agent", "claude-code", "--gate", WRITES_COVERAGE];
+    const asked = await runCli(argv, repo, fake.env);
+    expect(stopOf(repo, asked)).toMatchObject({ cause: "task-unclear" });
+    const id = printedRunId(asked.stdout);
+    const keeps =
+      "keeps its own record of the refs, and still stops when one of these holds part of its change: start a new run instead";
+    const first = (await accept(repo)).stdout;
+    expect(first).toContain(`yours now: git ref "${MAIN}": was `);
+    expect(first.match(/^run .*$/gm)).toEqual([`run ${id} ${keeps}`]);
+    // Also when nobody can read where that run found them, so that nothing says which one moved.
+    const dir = join(repo.home, ".local/state/pharn-loop/seals");
+    writeFileSync(join(dir, readdirSync(dir)[0] ?? "", `${id}.refs.json`), "{}");
+    const every = (await accept(repo)).stdout;
+    expect(every).toContain(`yours now: every ref as it leads now: cannot read where run ${id} found them: `);
+    expect(every.match(/^run .*$/gm)).toEqual([`run ${id} ${keeps}`]);
+    expect((await runCli(["clean", id], repo)).code).toBe(EXIT_OK);
+    pushes("more.txt");
+    expectGreen(await run(repo, `${WRITES_FEATURE} && git fetch --quiet`));
+    const second = (await accept(repo)).stdout;
+    expect(second).toContain(`yours now: git ref "${MAIN}": was `);
+    expect(second).not.toContain(keeps);
+  });
+
+  test("is the person's when they fetched after they accepted what a killed run left, though nothing had moved", async () => {
+    const { repo, pushes } = withRemote();
+    await killed(repo);
+    expect((await accept(repo)).stdout).toBe("nothing to accept\n");
+    pushes("theirs.txt");
+    repo.git("fetch", "--quiet", "origin");
+    expectGreen(await run(repo, MERGES));
+  });
+
+  // `status` says from the stop on that the next run is refused.
+  test("keeps the next run from starting when the driver ends right after the stop for it", async () => {
+    const repo = newRepo();
+    repo.git("update-ref", MAIN, "HEAD");
+    const agent = `${WRITES_FEATURE} && ${COMMITS} && git update-ref ${MAIN} HEAD`;
+    const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE], agent });
+    const ports = fixturePorts(repo);
+    const store: Ports["store"] = {
+      ...ports.store,
+      appendLog: (id, step) => {
+        if (step.kind === "build") throw new Error("the driver dies here");
+        ports.store.appendLog(id, step);
+      },
+    };
+    const gone = { selfPid: NOBODY, processStart: () => null };
+    await expect(startRun(options, { ...ports, ...gone, store })).rejects.toThrow("dies here");
+    expect((await runCli(["status"], repo)).stdout).toContain(
+      "the next run is refused while git still finds one of these",
+    );
+    expectRefused(repo, await run(repo), 1, "still lead where it left them", `git ref "${MAIN}": was `);
+  });
+
+  // As any other loss of that file would: nothing else says where the run found them.
+  test("is asked about by run when nobody can read where that run found it, until a person takes it", async () => {
+    const repo = newRepo();
+    const id = printedRunId((await run(repo)).stdout);
+    const dir = join(repo.home, ".local/state/pharn-loop/seals");
+    const file = join(dir, readdirSync(dir)[0] ?? "", `${id}.refs.json`);
+    writeFileSync(file, "{}");
+    const why = `cannot read where run ${id} found `;
+    expectRefused(repo, await run(repo), 1, `\n  ${why}the refs: ${file} is not one this pharn-loop writes\n`);
+    expect((await accept(repo)).stdout).toBe(
+      `yours now: every ref as it leads now: ${why}them: ${file} is not one this pharn-loop writes\n`,
+    );
+    expectGreen(await run(repo));
+  });
+
+  test("is found by a run that is resumed after another took over what it kept", async () => {
+    const repo = newRepo();
+    const options = await killedInGate(repo);
+    expect(refsKept(repo)).toEqual([options.id]);
+    const other = printedRunId((await run(repo)).stdout);
+    expect(refsKept(repo)).toEqual([other]);
+    await resumeRun(options.id, fixturePorts(repo));
+    expect(refsKept(repo)).toEqual([options.id, other].sort());
+    expect(fixtureLeftRefs(repo).found(options.id)?.before).toEqual(readRunState(repo, options.id).refsBeforeTurns);
+  });
+
+  test("counts as moved by the run while something of it may still run, or a setting is not as it found it", async () => {
+    const endOf = async (agent: string) => {
+      const repo = newRepo();
+      return fixtureLeftRefs(repo).found(printedRunId((await run(repo, agent)).stdout))?.after;
+    };
+    expect(await endOf(SETS_ALIAS)).toBeNull();
+    expect(Object.keys((await endOf(WRITES_FEATURE)) ?? {})).toEqual(["refs/heads/main"]);
+  });
+});
+
 describe("no step more for a person", () => {
   test("after runs that ended by themselves, with hooks of their own and of the setup command and a setting changed between two runs", async () => {
     const repo = newRepo();
@@ -423,17 +716,7 @@ describe("a run that ended before it compared", () => {
 
   test("leaves nothing once a resume takes it to its end", async () => {
     const repo = newRepo();
-    const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
-    const ports = fixturePorts(repo);
-    let gates = 0;
-    const gate: Ports["gate"] = {
-      run: async (request) => {
-        if (++gates === 2) throw new Error("the driver dies here");
-        return ports.gate.run(request);
-      },
-    };
-    const gone = { selfPid: NOBODY, processStart: () => null };
-    await expect(startRun(options, { ...ports, ...gone, gate })).rejects.toThrow("dies here");
+    const options = await killedInGate(repo);
     expect(kept(repo)).toEqual([options.id]);
     const resumed = await resumeRun(options.id, fixturePorts(repo));
     expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
@@ -573,6 +856,7 @@ describe("what the driver says at the end of a run", () => {
       open: async () => {},
       close: async (_, mayStillRun) => {
         closed.push(mayStillRun);
+        return !mayStillRun;
       },
     };
     const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
@@ -713,6 +997,56 @@ describe("a run that goes on beside this one", () => {
     expect((await runCli(argv, repo, env)).stdout).toContain("stop: blocked-at-entry");
     expect(existsSync(resumed)).toBe(false);
     expect(kept(repo)).toEqual([id]);
+  });
+
+  /** Has another process hold the lock of run `id`, as a `resume` does before it writes the state, until `release`. */
+  const taken = (repo: FixtureRepo, id: string) => {
+    const lock = acquireLock(lockPath(join(repo.dir, ".git"), id), holder(id), isAlive);
+    if (lock.kind !== "held") throw new Error("the lock is taken");
+    return lock;
+  };
+
+  test("keeps what it found of the settings and the refs while its lock is taken, though its state names no driver yet", async () => {
+    const repo = newRepo();
+    const { id } = await killedInGate(repo);
+    repo.git("config", "alias.x", "status");
+    const refs = fixtureLeftRefs(repo).found(id);
+    expect(refs?.after).toBeNull();
+    const lock = taken(repo, id);
+    expect((await accept(repo)).stdout).toBe(
+      `nothing of run ${id} is accepted: process ${OTHER.pid} is working on it\n`,
+    );
+    expect(kept(repo)).toEqual([id]);
+    expect(fixtureLeftRefs(repo).found(id)).toEqual(refs);
+    lock.release();
+    expect((await accept(repo)).stdout).toBe(`yours now: ${ALIAS}\n`);
+  });
+
+  test("does not go on while accept reads and writes what it keeps", async () => {
+    const repo = newRepo();
+    const { id } = await killedInGate(repo);
+    repo.git("config", "alias.x", "status");
+    const says = join(repo.stateHome, "says");
+    // In the checkout, as a person does: that git runs elsewhere.
+    const resumes = `(cd '${repo.dir}' && '${process.execPath}' '${BIN}' resume ${id})`;
+    const env = fakeGit(repo, "2.36.0", `[ -e '${says}' ] || { : > '${says}'; ${resumes} 2> '${says}' > /dev/null; }`);
+    expect((await runCli(["git-settings", "accept"], repo, env)).stdout).toBe(`yours now: ${ALIAS}\n`);
+    expect(readFileSync(says, "utf8")).toBe(
+      `pharn-loop: cannot resume run ${id}: it is still running: its driver is process ${process.pid}\n`,
+    );
+    // And can once accept has ended.
+    taken(repo, id).release();
+  });
+
+  test("keeps where it found the refs when the next run takes that over while its lock is taken", async () => {
+    const repo = newRepo();
+    const { id } = await killedInGate(repo);
+    const lock = taken(repo, id);
+    const next = printedRunId((await run(repo)).stdout);
+    expect(fixtureLeftRefs(repo).runs()).toEqual([id, next].sort());
+    lock.release();
+    const last = printedRunId((await run(repo)).stdout);
+    expect(fixtureLeftRefs(repo).runs()).toEqual([last]);
   });
 
   // A gate command of its entry stands for the turn of the other run (CORE-1626): the cheat set plays two whole runs.

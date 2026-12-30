@@ -1486,13 +1486,29 @@ describe("the refs a gate command compares with (CORE-1619)", () => {
         gitSettingChanges: async () => [],
         hidingRefs: async (request) => {
           asked.push(request);
-          return [{ name: "x", says }];
+          return [{ ref: "x", name: "x", is: state.base, says }];
         },
       },
     );
     expect(why).toContain(`the repository's refs changed since the run recorded them: ${says}. `);
     const { root, base, steps, refsBeforeTurns: before } = state;
-    expect(asked).toEqual([{ root, before, base, commit: steps.at(-1)?.commit }]);
+    expect(asked).toEqual([{ root, before, earlier: [], base, commit: steps.at(-1)?.commit }]);
+    // One that hides it by where an earlier run found it alone is said to be so (CORE-1661).
+    const earlier = [{ ref: MAIN, names: ["origin/main"], was: base, led: base }];
+    const byAnother = await settingsRefusal(
+      { ...state, refsEarlier: earlier },
+      {
+        gitSettingChanges: async () => [],
+        hidingRefs: async (request) => {
+          asked.push(request);
+          return [{ ref: "x", name: "x", is: base, says, earlier: true }];
+        },
+      },
+    );
+    expect(byAnother).toContain(
+      `the repository's refs changed since the run or an earlier one recorded them: ${says}. `,
+    );
+    expect(asked.at(-1)).toMatchObject({ earlier });
   });
 
   test.each<[string, Partial<Ports>, string, string | null]>([

@@ -11,6 +11,7 @@ import {
   answerRun,
   deliver,
   lackedBy,
+  mayStillJudge,
   resumeBlocker,
   resumeRun,
   settingsRefusal,
@@ -51,7 +52,18 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
-import { hidingRefs, refIds, refsLeft, refsOf, withoutHeads } from "./gate/refs.js";
+import {
+  acceptedAt,
+  type FoundRefs,
+  hidingRefs,
+  movedByRuns,
+  type Refs,
+  refIds,
+  refsLeft,
+  refsOf,
+  saysMoved,
+  withoutHeads,
+} from "./gate/refs.js";
 import {
   directoriesAbove,
   directoryCountProblem,
@@ -126,6 +138,7 @@ import {
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
+import { type LeftRefs, leftRefs } from "./left-refs.js";
 import {
   cannotTell,
   closeMark,
@@ -140,7 +153,7 @@ import {
   stillThere,
 } from "./left-running.js";
 import { keptDir, type LeftSettings, leftSettings } from "./left-settings.js";
-import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
+import { acquireLock, type LockResult, lockHolder, lockPath, removeLockDir } from "./lock.js";
 import { copyRepositoryObjects } from "./objects.js";
 import {
   ACTIONS_VARIABLE,
@@ -343,6 +356,8 @@ that is undone or accepted. A branch, tag or remote-tracking ref that a step lea
 holding part of the run's change stops the run too, since it hides that part from a gate
 command that checks only what changed, and the next run does not start while the ref still
 leads there; a git fetch stops nothing but when a file it brings is as the run changed it.
+Where an earlier run found such a ref counts as well, so a run that merges what was fetched
+during the run before it stops once, unless git-settings accept took that ref as yours first.
 The summary names the branches and tags that moved, however the run ended. The
 gate files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
@@ -1151,13 +1166,19 @@ function host(rest: readonly string[], io: Io, context: Context): number {
 }
 
 /**
- * What runs of the repository keep of its hooks and git settings for the next one (src/left-settings.ts), or why they keep
- * none: their seals, which it is beside, have no place either, so no run starts there.
+ * What runs of the repository keep for the next one, of its hooks and git settings (src/left-settings.ts) and, as `foundRefs`, of
+ * where they found its refs (src/left-refs.ts), or why they keep none: their seals, which it is beside, have no place either,
+ * so no run starts there.
  */
-function keptIn({ root, commonDir }: Repository, context: Context): LeftSettings | { why: string } {
+function keptIn(
+  { root, commonDir }: Repository,
+  context: Context,
+): (LeftSettings & { foundRefs: LeftRefs }) | { why: string } {
   const home = context.home ?? accountHome();
   const place = sealPlace(home, { checkout: root, gitDir: commonDir, worktrees: [] });
-  return "why" in place ? place : leftSettings(keptDir(home ?? "", commonDir), commonDir, context.env);
+  if ("why" in place) return place;
+  const dir = keptDir(home ?? "", commonDir);
+  return { ...leftSettings(dir, commonDir, context.env), foundRefs: leftRefs(dir) };
 }
 
 /**
@@ -1318,6 +1339,15 @@ async function changedByRuns(
     const which = goesOn ? `run ${id}, which goes on,` : `run ${id}`;
     changed.push(`since ${which} found them (some may be yours):`, ...fewLines(changes.map(({ says }) => says)));
   }
+  // Where a run found the refs is no reason to refuse: the change is held against it (CORE-1661). One nobody can read is.
+  for (const id of kept.foundRefs.runs()) {
+    if (id === own) continue;
+    try {
+      kept.foundRefs.found(id);
+    } catch (error) {
+      unread.push(`  cannot read where run ${id} found the refs: ${messageOf(error)}`);
+    }
+  }
   if (changed.length + hidden.length + unread.length + running.length === 0) return null;
   const parts = [
     ...(changed.length === 0
@@ -1362,7 +1392,8 @@ async function changedByRuns(
 
 /**
  * `git-settings accept`: takes as the person's what is not as earlier runs found it of the repository's hooks and git
- * settings, and the refs they left holding part of their change, by removing what those runs kept, once it has named each.
+ * settings, the refs they left holding part of their change, and each other ref that one of them can have moved, once it has
+ * named each. It removes what those runs kept, but for where they found the refs, which it writes anew.
  * It asks nothing: typing the command is the yes, to what it names. What it cannot name it does not take.
  */
 async function settingsCommand(rest: readonly string[], io: Io, context: Context): Promise<number> {
@@ -1378,57 +1409,153 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
   const print = (line: string): void => io.stdout(`${escapeControlCharacters(line)}\n`);
   let nothing = true;
   let code = EXIT_OK;
-  for (const id of kept.runs()) {
+  const taken = new Set<string>();
+  const seen: Refs = {};
+  for (const id of [...new Set([...kept.runs(), ...kept.foundRefs.runs()])].sort()) {
     if (isWorkedOn(id, commonDir, store)) {
       print(`run ${id} still goes on: nothing of it is accepted`);
       nothing = false;
       continue;
     }
-    let found: ReturnType<LeftSettings["found"]> = null;
-    let lost: string | null = null;
-    try {
-      found = kept.found(id);
-    } catch (error) {
-      lost = messageOf(error);
-    }
-    // Gone since it was listed: another accept took it, or a run found nothing.
-    if (found === null && lost === null) continue;
-    const still = found?.ended === true ? null : await stillRunningOf(id, store, io);
-    if (still?.sure === true) {
-      io.stderr(
-        `pharn-loop: ${escapeControlCharacters(`nothing of run ${id} is accepted: ${still.why}. End it first`)}\n`,
-      );
+    // Until what it keeps is written: a person could have it go on, and even end, while git is asked here.
+    const lock = holdRun(id, commonDir, store);
+    if (lock.kind === "busy") {
+      print(`nothing of run ${id} is accepted: process ${lock.holder.pid} is working on it`);
       nothing = false;
-      code = EXIT_STOPPED;
       continue;
     }
-    let lines: string[];
     try {
-      lines =
-        lost === null
-          ? [
-              ...(await kept.changes(found?.before ?? {}, true)),
-              ...(found?.refs === "unreadable"
-                ? [{ says: `every ref as it leads now: ${unreadRefs(id)}` }]
-                : await kept.refsThere(found?.refs ?? [])),
-            ].map(({ says }) => `yours now: ${says}`)
-          : [
-              `cannot read what run ${id} found: ${lost}. All that is there is yours now, and what is gone is not known:`,
-              ...(await kept.all()).map((says) => `yours now: ${says}`),
-              `yours now: every ref as it leads now: run ${id} may have left one that hides part of its change. Look at the ` +
-                "commit that main, origin/main and each tag lead to",
-            ];
-    } catch (error) {
-      return refuse(io, `nothing${nothing ? "" : " more"} is accepted: ${unreadable(commonDir, error)}`);
+      let found: ReturnType<LeftSettings["found"]> = null;
+      let lost: string | null = null;
+      try {
+        found = kept.found(id);
+      } catch (error) {
+        lost = messageOf(error);
+      }
+      // Neither when it is gone since it was listed: another accept took it, or a run found nothing. Its refs may be there.
+      const settled = found === null && lost === null;
+      const still = settled || found?.ended === true ? null : await stillRunningOf(id, store, io);
+      if (still?.sure === true) {
+        io.stderr(
+          `pharn-loop: ${escapeControlCharacters(`nothing of run ${id} is accepted: ${still.why}. End it first`)}\n`,
+        );
+        nothing = false;
+        code = EXIT_STOPPED;
+        continue;
+      }
+      let lines: string[];
+      let refs: TakenRefs | null;
+      try {
+        const there = found?.refs === "unreadable" ? "every" : await kept.refsThere(found?.refs ?? []);
+        refs = await takesRefs(id, kept.foundRefs, there, still === null, commonDir, context);
+        lines =
+          lost === null
+            ? [
+                ...(found === null ? [] : await kept.changes(found.before, true)),
+                ...(there === "every" ? [{ says: `every ref as it leads now: ${unreadRefs(id)}` }] : there),
+              ].map(({ says }) => `yours now: ${says}`)
+            : [
+                `cannot read what run ${id} found: ${lost}. All that is there is yours now, and what is gone is not known:`,
+                ...(await kept.all()).map((says) => `yours now: ${says}`),
+                `yours now: every ref as it leads now: run ${id} may have left one that hides part of its change. Look at the ` +
+                  "commit that main, origin/main and each tag lead to",
+              ];
+      } catch (error) {
+        return refuse(io, `nothing${nothing ? "" : " more"} is accepted: ${unreadable(commonDir, error)}`);
+      }
+      lines.push(...(refs?.says ?? []).map((says) => `yours now: ${says}`));
+      if (still !== null) lines.push(`yours now, with what it changes later: run ${id}: ${still.why}`);
+      // Named first: what is not shown is not accepted.
+      for (const line of lines) print(line);
+      // Written also where no ref moved: what moves from now on is the person's.
+      if (refs !== null) {
+        kept.foundRefs.write(id, refs.keeps);
+        for (const ref of refs.taken) taken.add(ref);
+        Object.assign(seen, refs.now);
+      }
+      if (!settled) kept.drop(id);
+      if (lines.length > 0) nothing = false;
+    } finally {
+      lock.release();
     }
-    if (still !== null) lines.push(`yours now, with what it changes later: run ${id}: ${still.why}`);
-    // Named first: what is not shown is not accepted.
-    for (const line of lines) print(line);
-    kept.drop(id);
-    if (lines.length > 0) nothing = false;
+  }
+  if (taken.size > 0) {
+    for (const id of store.list()) {
+      if (!holdsAgainst(id, store, taken, seen)) continue;
+      print(
+        `run ${id} keeps its own record of the refs, and still stops when one of these holds part of its change: start a new run instead`,
+      );
+    }
   }
   if (nothing) print("nothing to accept");
   return code;
+}
+
+/** What `accept` takes of the refs that a run can have moved. */
+interface TakenRefs {
+  /** What it says of each that it has not said yet. */
+  says: string[];
+  /** The refs, as latin1. */
+  taken: string[];
+  /** Where each ref leads. */
+  now: Refs;
+  /** What is kept of the run after that. */
+  keeps: FoundRefs;
+}
+
+/**
+ * What `accept` takes of the refs that run `id` can have moved, or null when that kept none. `named` are those it says more of,
+ * each where git still finds it, or "every" when it takes them all. `ended`: nothing of the run may move one now. Rejects when
+ * git cannot read the refs.
+ */
+async function takesRefs(
+  id: string,
+  foundRefs: LeftRefs,
+  named: readonly LeftRef[] | "every",
+  ended: boolean,
+  commonDir: string,
+  context: Context,
+): Promise<TakenRefs | null> {
+  let found: FoundRefs | null = null;
+  let lost: string | null = null;
+  try {
+    found = foundRefs.found(id);
+    if (found === null) return null;
+  } catch (error) {
+    lost = messageOf(error);
+  }
+  const now = await refsOf(commonDir, worktreeEnv(context.env), undefined, found === null ? [] : [found]);
+  const moved = found === null ? [] : movedByRuns([found], now);
+  const there = moved.filter(({ ref }) => Object.hasOwn(now, ref));
+  const saidAlready = (ref: string): boolean =>
+    named === "every" || named.some((one) => one.ref === ref && one.is === now[ref]);
+  return {
+    says:
+      lost === null
+        ? there.filter(({ ref }) => !saidAlready(ref)).map((one) => saysMoved(one, now))
+        : [`every ref as it leads now: cannot read where run ${id} found them: ${lost}`],
+    // Nothing says which of them moved then, so each is one that a run can hold its change against.
+    taken: lost === null ? there.map(({ ref }) => ref) : Object.keys(now),
+    now,
+    keeps: acceptedAt(moved, now, ended),
+  };
+}
+
+/**
+ * True when run `id` may go on, and by its own record one of `taken`, refs that a person took where they lead in `seen`, is not
+ * where a run found it. That record is in the run's state, which only its driver writes. A state that cannot be read goes on
+ * with nothing.
+ */
+function holdsAgainst(id: string, store: Store, taken: ReadonlySet<string>, seen: Refs): boolean {
+  let state: RunState;
+  try {
+    state = store.read(id);
+  } catch {
+    return false;
+  }
+  const { refsBeforeTurns: before, refsEarlier: earlier } = state;
+  if (before === null || !mayStillJudge(state)) return false;
+  return movedByRuns([{ before, earlier, after: null }], seen).some(({ ref }) => taken.has(ref));
 }
 
 /**
@@ -2608,6 +2735,9 @@ function realPathOf(path: string): string {
 function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
   const env = worktreeEnv(context.env);
   const git = createGit(env, { say: io.stderr });
+  // The store's seals have a place, so the account has a home.
+  const kept = keptDir(context.home ?? accountHome() ?? "", commonDir);
+  const foundRefs = leftRefs(kept, io.stderr);
   return {
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
@@ -2658,14 +2788,25 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: gitSettingChangesPort(env),
-    refs: ({ root }) => refsOf(root, env),
+    refs: ({ root }) => refsOf(root, env, undefined, foundRefs.known()),
     refIds: ({ root }) => refIds(root, env),
     hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
     refsLeft: ({ root, ...change }) => refsLeft(root, env, change),
     // From the run's own worktree: the directory `run` was started from can be gone by then, and git reads there.
     changedBeside: ({ id, root }) => changedByRuns({ root, commonDir }, io, { ...context, cwd: root }, id),
-    // The store's seals have a place, so the account has a home.
-    settingsLeft: leftSettings(keptDir(context.home ?? accountHome() ?? "", commonDir), commonDir, env, io.stderr),
+    settingsLeft: leftSettings(kept, commonDir, env, io.stderr),
+    foundRefs,
+    foundByRuns: ({ id, now }) =>
+      foundRefs.takeOver(id, now, (one, does) => {
+        if (isWorkedOn(one, commonDir, store)) return;
+        const lock = holdRun(one, commonDir, store);
+        if (lock.kind === "busy") return;
+        try {
+          does();
+        } finally {
+          lock.release();
+        }
+      }),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
@@ -2693,6 +2834,19 @@ const gitSettingChangesPort =
 /** Takes run `id`'s lock for this process. */
 function takeLock(commonDir: string, id: string) {
   return acquireLock(lockPath(commonDir, id), { pid: process.pid, start: processStart(process.pid), run: id }, isAlive);
+}
+
+/**
+ * Keeps run `id` from going on while another process acts on what it keeps for the next one: `resume` and `answer` take its lock
+ * first. One that goes on no more has none taken: a turn can write a lock there that names any process, or a file in its place.
+ */
+function holdRun(id: string, commonDir: string, store: Store): LockResult {
+  try {
+    if (mayStillJudge(store.read(id))) return takeLock(commonDir, id);
+  } catch {
+    // No state, one that nobody can read, or no way to make its lock: no `resume` goes on with it then either.
+  }
+  return { kind: "held", release: () => {} };
 }
 
 function report(io: Io, state: RunState, git: Git, root: string): number {
@@ -2996,8 +3150,10 @@ function refLines(state: RunState): string {
   if (state.stop === null || state.refChanges.length === 0) return "";
   const more = state.refChanges.length - REFS_SHOWN_AT_MOST;
   const named = state.refChanges.slice(0, REFS_SHOWN_AT_MOST).map((line) => `  ${line}\n`);
+  const earlier = state.refChanges.some((line) => line.includes(" when an earlier run recorded it; "));
   return (
-    "git refs: these now hold part of the run's change, and did not before the first agent turn. A gate command that checks " +
+    "git refs: these now hold part of the run's change, and did not before the first agent turn" +
+    `${earlier ? ", of this run or of an earlier one" : ""}. A gate command that checks ` +
     `only what changed since one passes over that part:\n${named.join("")}${more > 0 ? `  and ${more} more\n` : ""}` +
     "to go on: look at the commit each leads to. A turn that fetched a new commit and merged it or rebased onto it, a " +
     "commit of anyone's with a file as the run changed it, or you when you merged the run's branch, leave the same as a turn " +

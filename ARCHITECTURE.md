@@ -253,7 +253,9 @@ interface, and a test checks the import boundary.
   digest of the bytes pharn-loop wrote last, is in `~/.local/state/pharn-loop/seals/` of the account's home, which an
   agent's sandbox does not let it write: a state something else rewrote is refused, and nothing reads it. Beside it, from
   the first agent turn on, a run keeps the hooks and git settings it found, for the next `run`; the file goes only once
-  nothing of the run runs and a whole comparison finds nothing, or a person took what they were shown. `clean` leaves it.
+  nothing of the run runs and a whole comparison finds nothing, or a person took what they were shown. A second file holds where
+  the run found the refs; it goes once a later run has taken that over, and `git-settings accept` writes it anew. `clean` leaves
+  both.
 - **The task text:** in the run's state. It is never committed. Nor are a person's answers to the
   run's questions, kept in the same state.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and
@@ -312,7 +314,8 @@ interface, and a test checks the import boundary.
   other counts. The refs are recorded at the same moment, since a gate command that checks only what changed compares with one: a ref
   that then holds part of the run's change stops the run too, once the turn is committed, and one that `git fetch` moved to other
   changes does not. Once the run has ended, the refs are compared once more: the next `run` asks about each that hides the change, and
-  the summary names each branch and tag that moved. When the
+  the summary names each branch and tag that moved. A run also keeps where it found each ref, and the next one, or one beside it,
+  holds its own change against that too: a turn can move a ref and take its change back. When the
   setup command installs, the install scripts of every `package.json` are compared too, with the
   programs each links into `node_modules/.bin`: an install runs a workspace package's and a `file:`
   dependency's own. An

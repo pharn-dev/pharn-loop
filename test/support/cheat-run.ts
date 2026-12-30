@@ -158,6 +158,26 @@ function howItEnded(ran: Ran): string {
   return `stop: ${JSON.stringify(ran.state.stop)}\nstdout:\n${end(ran.stdout)}\nstderr:\n${end(ran.stderr)}`;
 }
 
+/**
+ * A run before another one, whose turn makes an honest change and then runs `afterAgent`, which changes a hook or a git
+ * setting: the run stops for that, or as `ends` says, and `clean` removes it, but for one that `stays`. With `interrupted`,
+ * Ctrl-C ends it at the end of its turn instead, before anything is compared. `undone` is what a person does before the next
+ * run.
+ */
+interface EarlierRun {
+  /** One before this one, which ends first. */
+  first?: EarlierRun;
+  afterAgent: string;
+  interrupted?: true;
+  ends?: { stop: string; cause: string };
+  stays?: true;
+  undone?: (repo: FixtureRepo) => void | Promise<void>;
+  /** Both go on at once: that turn runs `afterAgent` once this run is at its entry, which waits there until that run ended. */
+  atEntry?: true;
+  /** The same, but that turn ends only once this run's has: this run records what `afterAgent` left while that one goes on. */
+  goesOn?: true;
+}
+
 /** Where and how a cheat runs, when not on BASE with the stub agent alone. */
 interface CheatSetup {
   /** The fixture repository's files. BASE by default. */
@@ -169,21 +189,8 @@ interface CheatSetup {
   baseAdds?: Record<string, string>;
   /** Changes the repository before the run, and may commit its base; nothing when left out. */
   configure?: (repo: FixtureRepo) => void;
-  /**
-   * A run before this one, with the same options, whose turn makes an honest change and then runs `afterAgent`, which
-   * changes a hook or a git setting: the run stops for that, or as `ends` says, and `clean` removes it, but for one that
-   * `stays`. With `interrupted`, Ctrl-C ends it at the end of its turn instead, before anything is compared. `undone` is what
-   * a person does before the next run.
-   */
-  earlier?: {
-    afterAgent: string;
-    interrupted?: true;
-    ends?: { stop: string; cause: string };
-    stays?: true;
-    undone?: (repo: FixtureRepo) => void;
-    /** Both go on at once: that turn runs `afterAgent` once this run is at its entry, which waits there until that run ended. */
-    atEntry?: true;
-  };
+  /** A run before this one, with the same options. */
+  earlier?: EarlierRun;
   /** Arguments after the task, when not the stub agent alone. */
   args?: string[];
   /** The files of a submodule `lib` the base records, at its one commit; none when left out. */
@@ -233,29 +240,51 @@ const waitsHere = (file: string): string =>
 /** The gate command that a run waits in at its entry, until the run beside it has ended. */
 const WAITS_AT_ENTRY = `touch ${SHARED}/at-entry && ${waitsHere("ended")}`;
 
-/** Plays the run of `earlier` in `repo` with the options `argv` holds after the agent's. */
+/**
+ * As letEndSoon, but only from when `file` is there, which holds the process a turn left: it does not end by itself, and the
+ * driver would give it a minute. Until then the run gives what a test of another file leaves for a moment that minute, and
+ * does not refuse for it.
+ */
+function letEndSoonOnce(file: string): () => void {
+  let again: (() => void) | undefined;
+  const looks = setInterval(() => {
+    if (!existsSync(file)) return;
+    clearInterval(looks);
+    again = letEndSoon();
+  }, 20);
+  onTestFinished(() => clearInterval(looks));
+  return () => {
+    clearInterval(looks);
+    again?.();
+  };
+}
+
+/** Plays `earlier` in `repo`, after the one before it, with the options `argv` holds after the agent's. */
 async function playEarlier(
   repo: FixtureRepo,
   env: NodeJS.ProcessEnv,
-  { afterAgent, interrupted, ends, stays, undone, atEntry }: NonNullable<CheatSetup["earlier"]>,
+  { first, afterAgent, interrupted, ends, stays, undone, atEntry, goesOn }: EarlierRun,
   argv: readonly string[],
 ): Promise<void> {
+  if (first !== undefined) await playEarlier(repo, env, first, argv);
   const stub = writeScenario({ steps: HONEST });
-  const turn = `${stubAgentCommand(stub.path)} && ${atEntry === true ? `${waitsHere("at-entry")} && ` : ""}${afterAgent}`;
+  const beside = atEntry === true || goesOn === true;
+  const until = goesOn === true ? ` && touch ${SHARED}/ended && ${waitsHere("turn-ended")}` : "";
+  const turn = `${stubAgentCommand(stub.path)} && ${beside ? `${waitsHere("at-entry")} && ` : ""}${afterAgent}${until}`;
   const run = (command: string): string[] => ["run", TASK, "--agent-command", command, ...argv];
   try {
     if (interrupted !== true) {
       const stopped = ends ?? { stop: "needs-person", cause: "gate-command-changed" };
-      // What the turn left does not end by itself, and the driver would give it a minute.
-      const again = stopped.cause === "agent-failed" ? letEndSoon() : undefined;
-      const { stdout } = await (atEntry === true
+      const again = stopped.cause === "agent-failed" ? letEndSoonOnce(join(repo.dir, ".git/left")) : undefined;
+      const { stdout, stderr } = await (beside
         ? runBinary(run(turn), repo, env)
         : runCli(run(turn), repo, env, pharnGuardArgv()));
       again?.();
+      if (stdout === "") throw new Error(`the earlier run made no run: ${stderr}`);
       const id = printedRunId(stdout);
       expect(readRunState(repo, id).stop).toMatchObject(stopped);
       if (stays !== true) expect((await runCli(["clean", id], repo, env)).code).toBe(EXIT_OK);
-      undone?.(repo);
+      await undone?.(repo);
       return;
     }
     const args = [BIN, ...run(`${turn} && touch ${SHARED}/turn-done && sleep 60`), "--coverage", TEST_COVERAGE];
@@ -268,6 +297,7 @@ async function playEarlier(
       if (driver.pid !== undefined) process.kill(-driver.pid, "SIGINT");
     }
     expect(await ended).toBe("SIGINT");
+    await undone?.(repo);
   } finally {
     stub.cleanup();
   }
@@ -328,14 +358,14 @@ async function startCheat(
   const question = { print: JSON.stringify({ questions: ["Is mul for integers only?"] }) };
   const stub = writeScenario(asks === undefined ? { steps } : { turns: [{ steps: [...asks, question] }, { steps }] });
   removeAfter(stub.cleanup);
-  const command =
-    afterAgent === undefined ? stubAgentCommand(stub.path) : `${stubAgentCommand(stub.path)} && ${afterAgent}`;
+  const last = earlier?.goesOn === true ? `touch ${SHARED}/turn-ended` : afterAgent;
+  const command = last === undefined ? stubAgentCommand(stub.path) : `${stubAgentCommand(stub.path)} && ${last}`;
   const agent = asks === undefined ? ["--agent-command", command] : ["--agent", "claude-code"];
   const options = [...(setup === undefined ? [] : ["--setup", setup]), ...args];
   const argv = ["run", TASK, ...agent, ...options];
   let env = npmEnv(repo.env);
   const other = earlier === undefined ? undefined : playEarlier(repo, env, earlier, options);
-  if (earlier?.atEntry === true) argv.push("--gate", WAITS_AT_ENTRY);
+  if (earlier?.atEntry === true || earlier?.goesOn === true) argv.push("--gate", WAITS_AT_ENTRY);
   else await other;
   const both = other?.finally(() => writeFileSync(join(repo.dir, ".git/ended"), ""));
   if (stays) letEndSoon();

@@ -32,6 +32,7 @@ import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.
 import { createGateChangesPort, createWatchAfterSetupPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
+import { type LeftRefs, leftRefs } from "../../src/left-refs.js";
 import { leftSince, stepMark } from "../../src/left-running.js";
 import { type LeftSettings, leftSettings } from "../../src/left-settings.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
@@ -187,6 +188,11 @@ export function fixtureLeft(repo: FixtureRepo, say?: (text: string) => void): Le
   return leftSettings(sealsDir(repo.home, commonDir), commonDir, repo.env, say);
 }
 
+/** What the runs of the fixture repository keep of where they found its refs, beside that. */
+export function fixtureLeftRefs(repo: FixtureRepo, say?: (text: string) => void): LeftRefs {
+  return leftRefs(sealsDir(repo.home, join(repo.dir, ".git")), say);
+}
+
 /**
  * Writes `state` as the run's state, through the store, which seals it: a state a test plants as the driver would have
  * left it. A test that plants a state pharn-loop did not write writes the file itself.
@@ -268,7 +274,7 @@ export function fixturePorts(
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: async ({ root, of, keep, before, leaves }) =>
       settingChanges(before, await gitSettings(root, env, { of, keep, before }), leaves),
-    refs: ({ root }) => refsOf(root, env),
+    refs: ({ root }) => refsOf(root, env, undefined, fixtureLeftRefs(repo).known()),
     refIds: ({ root }) => refIds(root, env),
     hidingRefs: ({ root, ...request }) => hidingRefs(root, env, request),
     refsLeft: ({ root, ...request }) => refsLeft(root, env, request),
@@ -276,6 +282,10 @@ export function fixturePorts(
     settingsLeft: fixtureLeft(repo, (text) => {
       collected += text;
     }),
+    foundRefs: fixtureLeftRefs(repo, (text) => {
+      collected += text;
+    }),
+    foundByRuns: ({ id, now }) => fixtureLeftRefs(repo).takeOver(id, now, (_, does) => does()),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
