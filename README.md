@@ -14,6 +14,13 @@
 
 </div>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/loop-dark.svg">
+    <img src="./assets/loop-light.svg" alt="How Pharn Loop works: a task goes to the agent, which writes a failing test first and then builds. The change passes setup, tests, lint, types and format. Pharn Guard finds a skipped test and sends it back. The second attempt passes and leaves one commit for your review." width="830">
+  </picture>
+</p>
+
 ![A run: the agent writes a failing test, builds the change and skips an old test, Pharn Guard turns the gate red, the agent restores the test, and the run ends as one commit on its own branch.](./assets/demo.gif)
 
 <p align="center"><sub>The output is from a real run, shortened. A script plays the agent, so that the run repeats.</sub></p>
