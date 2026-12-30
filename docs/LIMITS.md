@@ -1933,8 +1933,14 @@
       - When git cannot read the configuration, `run` and `accept` both refuse and take nothing: repair the file first.
         `accept` also takes nothing while a hook cannot be read or a directory of hooks cannot be listed, since it could not
         name what is there: set its mode right first. When the file of the run cannot be read, as one of another version,
-        `accept` shows all that is there now, but for a program that a setting of the repository names and the file that
-        `GIT_CONFIG` names ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)): read those yourself.
+        `accept` shows what is there now, and takes it. That includes each file in the repository's git directory or in one of
+        its worktrees that a setting names, a program among them, or that a variable names in the shell where you type it, such
+        as `GIT_SSH_COMMAND` or `GIT_CONFIG` ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)). It cannot say which
+        of it changed: read what you do not know. It leaves out what starts nothing as it is: a `.sample` in a hooks directory,
+        which a hook of yours can still source, your other worktrees, a setting that stops nothing (below), and a named file
+        that is not there. It also leaves out a file that a setting names by a path from the work tree, such as `.git/x.sh`:
+        it shows that setting, so read the file yourself. And it does not name a ref that the run left hiding part of its change
+        (refs, below), which nothing asks about afterwards: look at the commit that `main`, `origin/main` and each tag lead to.
       - A file `commondir` in the repository's git directory has git take its hooks and settings from another place. git
         writes one only for a linked worktree, where it holds `../..`. `run`, `resume`, `answer`, `clean`, `status` and
         `git-settings` refuse any other, and say what to remove.

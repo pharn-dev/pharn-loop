@@ -226,6 +226,103 @@ test("all that is there is shown for a person whose run's file cannot be read, b
   expect(all.join("\n")).not.toContain(".sample");
 });
 
+describe("what a setting or a variable names is shown too for a person whose run's file cannot be read (CORE-1670)", () => {
+  const at = (name: string): string => join(git, "named", name);
+  const put = (path: string, text = "#!/bin/sh\n"): string => {
+    writeFileSync(path, text, { mode: 0o755 });
+    return path;
+  };
+  const all = (more: NodeJS.ProcessEnv = {}): Promise<string[]> =>
+    leftSettings(dir, git, { ...repo.env, ...more }).all();
+
+  beforeEach(() => mkdirSync(join(git, "named")));
+  afterEach(() => {
+    rmSync(join(git, "named"), { recursive: true, force: true });
+    rmSync(join(git, "hooks/x.sample"), { force: true });
+  });
+
+  /** Sets `key` to what `value` gives, and adds nothing to the environment. */
+  const set = (key: string, value: () => string) => (): NodeJS.ProcessEnv => {
+    repo.git("config", key, value());
+    return {};
+  };
+  const program = "a file of 10 bytes, sha256 ";
+  test.each<[string, () => NodeJS.ProcessEnv, string, () => string]>([
+    [
+      "a program that a setting names",
+      set("core.fsmonitor", () => put(at("x.sh"))),
+      "file .git/named/x.sh",
+      () => program,
+    ],
+    [
+      "a program that a setting names after a command",
+      set("alias.x", () => {
+        put(at("x.sh"));
+        return '!"$(git rev-parse --git-common-dir)/named/x.sh"';
+      }),
+      "file .git/named/x.sh",
+      () => program,
+    ],
+    [
+      "a hook's sample that a setting names",
+      set("core.fsmonitor", () => put(join(git, "hooks/x.sample"))),
+      "file .git/hooks/x.sample",
+      () => program,
+    ],
+    [
+      "the directory of hooks that a setting names",
+      set("core.hooksPath", () => join(git, "named")),
+      "directory .git/named",
+      () => `at ${JSON.stringify(join(git, "named"))}`,
+    ],
+    [
+      "a file that a setting includes",
+      set("include.path", () => put(at("more"), "[user]\n\tname = x\n")),
+      "file .git/named/more",
+      () => `at ${JSON.stringify(at("more"))}`,
+    ],
+    [
+      "a program that GIT_SSH_COMMAND names",
+      () => ({ GIT_SSH_COMMAND: `${put(at("ssh"))} -v` }),
+      "file .git/named/ssh",
+      () => program,
+    ],
+    [
+      "the file that GIT_CONFIG names",
+      () => ({ GIT_CONFIG: put(at("tools"), "[a]\n\tb = c\n") }),
+      "file .git/named/tools",
+      () => "a file of 11 bytes, sha256 ",
+    ],
+  ])("%s", async (_, setUp, entry, shows) => {
+    const [kind, path] = entry.split(" ");
+    const start = `git ${kind} ${JSON.stringify(path)}: ${shows()}`;
+    const lines = await all(setUp());
+    expect(lines.filter((line) => line.startsWith(start))).toHaveLength(1);
+    expect(lines.filter((line) => line.startsWith("git hook ") && line.includes(".sample"))).toEqual([]);
+  });
+
+  // The whole command counts as a file too, for a program that no shell starts, and its name would show the argument.
+  test("but not a file that is not there, whose name can be a command with a secret in it", async () => {
+    const command = `${put(at("x.sh"))} --token=abc`;
+    repo.git("config", "core.fsmonitor", command);
+    const lines = await all({ GIT_SSH_COMMAND: command });
+    expect(lines).toContain('git setting "core.fsmonitor": (value not shown) in ".git/config"');
+    expect(lines.join("\n")).not.toContain("token=abc");
+  });
+
+  test("but not another worktree, or a setting that stops nothing", async () => {
+    const other = join(repo.stateHome, "other");
+    repo.git("worktree", "add", "--quiet", "--detach", other);
+    try {
+      const lines = await all();
+      expect(lines).not.toEqual([]);
+      expect(lines.filter((line) => /^git (?:worktree |setting "user\.name")/.test(line))).toEqual([]);
+    } finally {
+      repo.git("worktree", "remove", "--force", other);
+    }
+  });
+});
+
 test("the place is the same for a path that the file system takes for the same", () => {
   const other = join(repo.dir, ".GIT");
   if (!existsSync(other)) return;

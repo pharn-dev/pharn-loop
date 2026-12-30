@@ -343,6 +343,15 @@ export const worktreesIn = (settings: Readonly<Record<string, GitSetting>>): str
     .filter((name) => name.startsWith(WORKTREE))
     .map((name): string => JSON.parse(name.slice(WORKTREE.length)));
 
+/**
+ * True for an entry of what gitSettings gave that starts nothing as it is: a hook's sample, which git never starts, another
+ * worktree, and a file that a setting or a variable names and that is not there. The setting counts itself, and the name of
+ * such a file can be a whole command, with a secret in it. Not true for each that may come and go: one can be a program.
+ */
+export const startsNothing = (name: string, { passes, shows }: GitSetting): boolean =>
+  passes === "added or removed" &&
+  (name.startsWith(WORKTREE) || /^git hook .*\.sample"$/s.test(name) || shows.startsWith("not there"));
+
 /** How long a reading may take: a file that git opens and nobody writes, as a pipe, would hold it forever. */
 const READING_LIMIT_MS = 2 * 60_000;
 

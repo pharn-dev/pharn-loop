@@ -203,6 +203,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- `pharn-loop git-settings accept`, when it cannot read what a run kept and shows what is there instead, also shows each file
+  of the repository that a git setting or a variable such as `GIT_SSH_COMMAND` names, a program among them
+  ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)). It took them as yours without a word.
+  [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) says what the list still leaves out.
 - `--gate-file` and the `gateFiles` key refuse a pattern with a `.git` part, such as `.git/x.sh`
   ([CORE-1672](https://linear.app/pharn-dev/issue/CORE-1672)). It was taken and matched nothing, since no commit
   holds a file there, so a program listed that way was not watched. Keep such a program in `.git/hooks`, where a run
