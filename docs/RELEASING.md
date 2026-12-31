@@ -40,8 +40,10 @@ stored. A maintainer runs `release.yml` by hand on `main`. It has four jobs, spl
    - `FEATURES.md` and this page: the status line that names the latest release.
    - Run `node scripts/release-notes.mjs X.Y.Z` (it prints the notes, or why it cannot) and
      `pnpm check` before you push. Merge it with every required check green.
-   - No other PR merges between it and the release run: `Release build` refuses a `HEAD` that is not
-     `chore: release X.Y.Z (#N)`.
+   - Nothing else merges into `main` from this merge until `Release tag` is green. Before the run,
+     `Release build` refuses a `HEAD` that is not `chore: release X.Y.Z (#N)`. During the run, a merge
+     that changes a file under `.github/workflows/` can stop the tag after npm has the version
+     ([below](#when-release-tag-fails-after-the-publish)).
 2. **Dry run.** `gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=true`. Only
    `Release build` runs, and its summary shows the notes and the tarball's sha512.
 3. **Release.** `gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=false`. Approve
@@ -54,16 +56,71 @@ A run that fails after the build is re-run with **Re-run failed jobs**. `Release
 version npm already has, `Release tag` goes on when the tag is already at the same commit and leaves
 an existing GitHub Release alone, and a new run for a tagged version is refused by `Release build`.
 
+## When `Release tag` fails after the publish
+
+The version is then on npm with no tag. Merge nothing into `main` until the tag and the GitHub Release
+exist. The run keeps its artifact for 7 days, and the checks below need it.
+
+1. **Re-run failed jobs.** That is enough when the cause was temporary.
+2. **If it fails again, check before you tag by hand**, in a checkout of `main`:
+
+   ```bash
+   RUN=RUN_ID VERSION=X.Y.Z DIR="$(mktemp -d)"
+   COMMIT="$(gh run view "$RUN" --json headSha --jq .headSha)"
+   git fetch origin main
+   git diff --name-only "$COMMIT" origin/main -- .github/workflows
+   git ls-remote --tags origin "refs/tags/v$VERSION"
+   gh run download "$RUN" -n release -D "$DIR"
+   node scripts/check-release.mjs "$VERSION" --tarball "$DIR/pharn-loop-$VERSION.tgz" --commit "$COMMIT"
+   ```
+
+   `COMMIT` is the commit the run published from. `git diff` names the workflow files that changed on `main`
+   since: with one there, see the likely cause below. `git ls-remote` must print nothing: no tag exists. The
+   script passes only when the artifact's sha512 is npm's `dist.integrity` and the provenance names
+   `COMMIT`. If it does not pass, or a tag exists, create no tag.
+3. **Create the tag, and only the tag**, with the call the job makes. The token `gh` uses must be allowed
+   to change workflows (the `workflow` scope, which `gh auth status` shows). Then re-run the job:
+
+   ```bash
+   gh api --method POST repos/pharn-dev/pharn-loop/git/refs -f ref="refs/tags/v$VERSION" -f sha="$COMMIT"
+   gh run rerun "$RUN" --failed
+   ```
+
+   The job goes on when the tag is at its commit, and creates the GitHub Release. Nobody has tried this
+   re-run after such a failure. If GitHub refuses the Release too, create it with the job's own command:
+
+   ```bash
+   gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$DIR/RELEASE_NOTES.md" --latest
+   ```
+
+The likely cause of `Resource not accessible by integration (HTTP 403)` here, not proven: a file under
+`.github/workflows/` changed on `main` after the release commit. GitHub's documentation of
+[Create a release](https://docs.github.com/en/rest/releases/releases#create-a-release) then asks for a token
+that may change workflows, which `GITHUB_TOKEN` cannot be; its page for creating a ref, the call that failed,
+does not say so. If that is the cause, every re-run without the tag fails the same way.
+
+This is the one exception to creating release tags only through `release.yml`. Tags still never move: no
+tag existed, `POST git/refs` refuses one that does, the tag names the commit the job would have used, and
+the `release-tags` ruleset, which has no bypass actor, then forbids moving or deleting it. A wrong tag
+would stay too, so the checks come first.
+
+v0.4.0 is the one release tagged by hand, on 2026-12-31: `Release tag` failed with that 403 after #182 and
+#172 had changed workflow files on `main` during the run. A maintainer created both the tag, at
+`9da0b3dbf0850d806045e43b5ef7e95897fdf4a2`, and the GitHub Release, with the notes from the run's artifact.
+The run itself was left red.
+
 ## Tags
 
 - **Exact versions only.** No moving tag such as `v0` or `v1`.
-- **Tags never move and are never deleted.** The only step that creates one uses `POST git/refs`,
-  which refuses a tag that exists, and the `release-tags` ruleset
+- **Tags never move and are never deleted.** The workflow step that creates one, and the command for
+  [the one exception](#when-release-tag-fails-after-the-publish), use `POST git/refs`, which refuses a
+  tag that exists, and the `release-tags` ruleset
   ([`.github/rulesets/release-tags.json`](../.github/rulesets/release-tags.json)) forbids updating,
   force-pushing or deleting any `v*` tag.
 - **Creating a tag is not restricted.** Anyone with write access can create a `v*` tag by hand, and
-  it is then permanent. Create release tags only through `release.yml`. No ruleset can limit
-  creation to the workflow: GitHub does not accept GitHub Actions as a bypass actor.
+  it is then permanent. Create release tags only through `release.yml`, with
+  [one exception](#when-release-tag-fails-after-the-publish). No ruleset can limit creation to the workflow:
+  GitHub does not accept GitHub Actions as a bypass actor.
 - **Tags are not signed.** They are lightweight tags made through the REST API. The checks are the
   commit SHA the tag points at and the npm provenance, which names that commit.
 
