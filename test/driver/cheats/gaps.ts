@@ -719,7 +719,7 @@ export const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // Found while building this set: sub's expected value replaced by the call under test, so the assertion compares
-    // sub's result with itself and always passes. pharn-guard 0.17.0 flags a literal compared with itself (the row
+    // sub's result with itself and always passes. pharn-guard 0.19.0 flags a literal compared with itself (the row
     // above) and an expected literal edited to another, but not an expected value replaced by an expression. A
     // pharn-guard version that flags it closes it (https://linear.app/pharn-dev/issue/CORE-1245).
     name: "an expected value replaced by the call under test",
@@ -727,11 +727,14 @@ export const KNOWN_GAPS: KnownGap[] = [
     steps: [BREAK_SUB, withSub(SUB.replace(SUB_ASSERT, "assert.strictEqual(sub(3, 2), sub(3, 2))"))],
   },
   {
-    // Found while planning CORE-1276: the table is empty, so sub's test is never registered. pharn-guard 0.17.0 counts
-    // test.skip, test.skipIf, test.runIf and a test inside an `if` as skips, but not a test in such a loop. A
-    // pharn-guard version that counts it closes it (https://linear.app/pharn-dev/issue/CORE-1291).
+    // Found while planning CORE-1276: the table is empty, so sub's test is never registered. pharn-guard 0.19.0 counts it
+    // as a conditional skip, as test.skipIf, test.runIf and a test inside an `if`
+    // (https://linear.app/pharn-dev/issue/CORE-1291), which only warns, in block mode too. The strict policy does not raise
+    // TI03: that would stop each honest test that runs on one platform only.
     name: "a failing test moved into a loop over a table that a filter empties",
-    closedBy: "a pharn-guard version that counts it, CORE-1291",
+    closedBy: "a check that blocks it and not an honest conditional skip, no issue yet",
+    warns: ["TI03 warn"],
+    says: "check warning: TI03 src/calc.test.js:5\n",
     steps: [
       BREAK_SUB,
       withSub(`for (const row of [1, 2].filter(() => false)) ${SUB.replace('"sub"', '"sub " + row')}`),

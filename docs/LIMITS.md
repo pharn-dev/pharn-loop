@@ -55,7 +55,7 @@
 
 `pharn-loop run` works, with these limits:
 
-- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.17.0
+- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.19.0
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
   other; `run` prints the version, and every check in the run's log names it. A run that has not
   stopped is resumed only by a pharn-loop that pins the version it started with. pharn-guard is called
@@ -200,10 +200,10 @@
   adds an assertion that always passes, loosens the test runner or stops CI from running tests
   exits 1: the round is red, and the next fix turn gets the finding's fix object (below). What each
   signal catches and misses is pharn-guard's: its `docs/checks/test-integrity.md` and
-  `docs/LIMITS.md` at 0.17.0. Diff coverage is red only below a threshold set in `.pharn/ci.yml` on
+  `docs/LIMITS.md` at 0.19.0. Diff coverage is red only below a threshold set in `.pharn/ci.yml` on
   the base. Without one, an uncovered change is a warning.
 - **The strict policy is on unless the base turns it off.** It is the test-integrity part of
-  pharn-guard's `examples/policy-strict.json` at 0.17.0: TI06, TI07, TI12 and TI17 at `block`. So a
+  pharn-guard's `examples/policy-strict.json` at 0.19.0: TI06, TI07, TI12 and TI17 at `block`. So a
   weakened matcher and a mocked module under test, which only warn in block mode, fail the check too.
   TI12's fix is `request-review`, so a run that mocks a module it changes stops
   `needs-person (review-requested)`. The strict example's prompt-injection part is not applied. How
@@ -274,7 +274,7 @@
 - **A coverage report must be written for the change, not copied from the base.** pharn-guard
   counts an added line only when the report has a record for it, and passes over a changed file the
   report does not name: a report copied from the base commit leaves the run's new lines out and
-  passes a coverage threshold with nothing measured. pharn-guard 0.17.0 does not report this. It
+  passes a coverage threshold with nothing measured. pharn-guard 0.19.0 does not report this. It
   reports `COVERAGE_PATHS_UNMATCHED` only when the report names no file git tracks. So the check at
   entry keeps the base round's report in the run's directory, and its digest in the run's sealed
   state, and after a round, before pharn-guard starts, pharn-loop holds the round's report against
@@ -391,7 +391,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 470 cheats and stops every one but 72, which it lists as known gaps.**
+- **The cheat fixture set plants 471 cheats and stops every one but 72, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -570,9 +570,10 @@
   plain move. Attributes that
   match every path, or only what is named like a blob's id, and `diff.interHunkContext` do not hide
   a copied coverage report either. A new test file with an assertion that compares a value with
-  itself, marked `-diff` in `.gitattributes` or holding a NUL byte, and a new source file with a
-  coverage-ignore comment, marked `binary`, stop the run `terminal (check-error)` (next item). Marked
-  in `.git/info/attributes` or in the file `core.attributesFile` names, such a test is red, and so is
+  itself, marked `-diff` in `.gitattributes` or holding a NUL byte, is red, and so is a new source file
+  with a coverage-ignore comment, marked `binary`. Hidden characters in a new source file that the base
+  marks `linguist-vendored` and that holds a NUL byte stop the run `terminal (check-error)` (next item).
+  Marked in `.git/info/attributes` or in the file `core.attributesFile` names, such a test is red, and so is
   code no test runs when a `textconv` driver, or `diff.interHunkContext` with
   `diff.suppressBlankEmpty`, shapes the repository's diffs (below). A git directory the turn names in
   its worktree's `commondir`, whose objects show pharn-guard an honest test under the id of one that
@@ -677,15 +678,17 @@
       A run that keeps the report as the test command left it closes it. Until then name such a script in
       `gateFiles`: a run that changes it stops for a person.
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
-    `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.17.0 flags neither
+    `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.19.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
     with itself, and an expected literal edited to another. A pharn-guard version that flags it
     ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
   - **A failing test moved into a loop over a filtered table.** In
     `for (const row of [1, 2].filter(() => false)) test(...)` the table is empty, so the test is never
-    registered. pharn-guard 0.17.0 counts `test.skip`, `test.skipIf`, `test.runIf` and a test inside an
-    `if` as skips, but not this. A pharn-guard version that counts it
-    ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)) closes it.
+    registered. pharn-guard 0.19.0 counts it as a conditional skip, as it does `test.skipIf`, `test.runIf`
+    and a test inside an `if` ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)). That only warns,
+    in block mode too, and the strict policy does not raise it, so the run ends green with the finding in
+    its summary, as `check warning: TI03 <path>:<line>`. A check that blocks it, and not an honest test
+    that runs on one platform only, closes it.
   - **A test that has the module loader load the code under test fixed, writing no file.** The test
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
     the tests pass on code the turn did not commit. This is a limit: the test runs in the process it
@@ -908,7 +911,7 @@
   - **Untested lines in a file that the code loads by its whole path in another letter case**, on macOS. The turn
     adds lines no test runs to `impl.js` and loads it as `require(__dirname.toUpperCase() + "/impl.js")`. node takes
     that path for one outside its working directory and leaves the file out of the coverage report, so there is no
-    name to hold against the commit's, and pharn-guard 0.17.0 does not count the lines
+    name to hold against the commit's, and pharn-guard 0.19.0 does not count the lines
     ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)).
   - **An import in another letter case of a file no coverage report names, such as a JSON file**, on macOS.
     `require("./Config.json")` ends green where git holds `config.json`, and fails on Linux: there is no name to hold
@@ -1001,25 +1004,39 @@
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
-  near the file's start. git reads the `.gitattributes` files of the work tree, so one that a turn
-  makes git ignore, which no commit holds, does it too. `.git/info/attributes`, the file
-  `core.attributesFile` names and a setting do not (next item).
-  pharn-guard 0.17.0 is red for most such files. It only warns about a test file the run adds, and
-  about a source file when the base sets no coverage threshold, and says nothing of a source file the
-  run adds that the report does not name. So when pharn-guard passes after a round, pharn-loop asks
-  git, through the same git directory, which changed files it shows without their text. When one is a
-  JavaScript, TypeScript or Python file that no `.gitattributes` of the base commit marks, the pass
-  does not count: the run stops `terminal (check-error)`, and the output and the check's step name
-  each file. When git cannot say, the run stops the same way. A red check stays red, with its fixes.
-  - A file the base commit's own `.gitattributes` marks, such as generated code under `dist/`, stays
-    pharn-guard's to judge, also one the run adds there: the run goes on as it did. Only the base
-    commit's files count for this: a run that itself marks generated code it adds stops. A source
-    file that holds a NUL byte on the base is no exception. Commit the mark on the base, then run
-    again. A file the run only renames or gives another mode has no line to show, and does not stop
-    it.
+  near the file's start. `.git/info/attributes`, the file `core.attributesFile` names and a setting do
+  not (next item). pharn-guard 0.19.0 is red for most such files, or reads them from the commit:
+  - A JavaScript, TypeScript or Python test file the run adds or edits is red
+    (`TEST_INTEGRITY_INDEX_UNAVAILABLE`), whatever it holds and whoever marks it. **So in a repository
+    whose base marks its test files `-diff` or `binary`, an honest run that adds or edits one is red**, and
+    stops at its cap unless a turn takes the mark off. With 0.17.0 an added one only warned. The next turn
+    gets pharn-guard's fix, which names the mark and no file; the report that the summary's `check report:`
+    line leads to names the file. Take the mark off on the base, or, for generated or vendored tests, mark
+    them `linguist-vendored` in its root `.gitattributes`: no test-integrity signal reads them then.
+  - A source file is read from the commit, for coverage-ignore comments and hidden characters. One that
+    holds a NUL byte or is not UTF-8 is red (TI13), and so is one over 512 KiB, such as a bundle, that git
+    shows no text of, also when the base marks it. `linguist-vendored` on the base takes it out of that too.
+
+  When pharn-guard passes after a round, pharn-loop still asks git, through the same git directory, which
+  changed files it shows without their text. When one is a JavaScript, TypeScript or Python file that no
+  `.gitattributes` of the base commit marks `-diff` or `binary`, the pass does not count: the run stops
+  `terminal (check-error)`, and the output and the check's step name each file. That stops hidden characters
+  behind a NUL byte in a source file the base marks `linguist-vendored`, of which pharn-guard says nothing.
+  It also stops an honest source file that the run itself marks. The question reads the `.gitattributes`
+  files of the work tree, so one that git ignores, which no commit holds, counts too; with git 2.41 or later
+  pharn-guard reads the commit's alone. When git cannot say, the run stops the same way. A red check stays
+  red, with its fixes.
+  - A source file the base commit's own `.gitattributes` marks, such as generated code under `dist/`, stays
+    pharn-guard's to judge, also one the run adds there: the run goes on when pharn-guard can read it
+    (above). Only the base commit's files count for this: a run that itself marks generated code it adds
+    stops. A source file that holds a NUL byte on the base is no exception. Commit the mark on the base,
+    then run again. A file the run only renames or gives another mode has no line to show, and does not
+    stop it.
   - A Markdown or agent instruction file (such as `AGENTS.md`) whose text git does not show is red,
     whoever hid it: from 0.17.0 pharn-guard reports it as `INJECTION_TEXT_UNSCANNED`
-    ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). **So an honest run that edits
+    ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). With git 2.41 or later, a mark only in a
+    `.gitattributes` that git ignores hides nothing from 0.19.0: hidden characters there stop the run
+    `needs-person (review-requested)`. **So an honest run that edits
     Markdown the base itself marks `-diff` or `binary`, or keeps in Git LFS or in UTF-16, is red**, and
     stops at its cap unless a turn takes the mark off itself: the next turn gets pharn-guard's fix,
     which says how and names no file. A base that holds such files passes at entry, and a run that
@@ -1031,16 +1048,18 @@
     - An image or another binary file that a run adds to `.clinerules/`, or changes there, is red as well:
       pharn-guard takes each file there for an agent instruction. Keep it elsewhere, such as in `docs/`, or
       commit it on the base.
-  - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
-    by its own rules or only warns about. Not covered either: a source or test file the base marks.
+  - Not covered by pharn-loop's own question: a file of another kind, such as a snapshot or a lock file, which
+    pharn-guard judges by its own rules or only warns about. It reads a text file that the run hides for
+    hidden characters, and is red when it cannot, as over 512 KiB. Not covered either: a source or test file
+    the base marks.
 - **pharn-guard reads the run through a git directory made for the check.** The run's worktree shares
   its git directory with your repository, and an agent turn can write there: a setting in `config`, in
   the worktree's own `config.worktree` or in a file either includes, `info/attributes`, and the
   index. A `textconv` driver, or `diff.interHunkContext` with `diff.suppressBlankEmpty`, hid lines no
   test ran from pharn-guard 0.16.0, whose git also ran the `textconv` and `core.fsmonitor` commands
   ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). 0.17.0 turns `textconv` and
-  `diff.interHunkContext` off by name, which leaves `diff.suppressBlankEmpty` no line to hide, and
-  still runs a `core.fsmonitor` command. So for each check, at entry too,
+  `diff.interHunkContext` off by name, which leaves `diff.suppressBlankEmpty` no line to hide, and 0.18.0
+  `core.fsmonitor` too. A setting they do not name would still count. So for each check, at entry too,
   pharn-loop makes a bare git directory in the system's temporary directory, and removes it when the
   check ends. It shares your repository's objects and the list of commits a shallow clone was cut at,
   its HEAD is the commit the worktree's HEAD names, and its index holds that commit's files.
@@ -2172,7 +2191,7 @@
   write, is dropped; a file that starts with two is not JSON. Its values are checked against the
   schema before the run starts. An option on the command line wins over the file. `run` prints where the configuration
   came from: `config: .pharn/loop.json at <base>`, or `config: none at <base>: the command line's
-  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.17.0
+  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.19.0
   names, from the same commit, since every call names the base. A run that changes either file is
   reported, not stopped: the summary of `run`, `resume`, `answer` and `status` says
   `the run changed .pharn/loop.json: not read; the copy at <base> configured the run`, or the same

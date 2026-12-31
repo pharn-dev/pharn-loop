@@ -13,6 +13,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   that has not stopped and was started with 0.17.0 cannot be resumed. pharn-guard 0.18.0 and 0.19.0 see more ways to
   weaken or switch off tests, so a change that passed before can now be red
   ([release notes](https://github.com/pharn-dev/pharn-guard/releases)).
+  - A JavaScript, TypeScript or Python test file the run adds is red when git does not show its text: one marked `-diff` or
+    `binary`, or with a NUL byte. That also holds for an honest test where the starting commit marks its test files.
+    Take the mark off there, or mark generated or vendored tests `linguist-vendored`. Marked by the run itself, such a
+    test stopped the run `terminal (check-error)` before; now a fix turn follows while the iteration cap allows one
+    ([CORE-1949](https://linear.app/pharn-dev/issue/CORE-1949)).
+  - A test moved into a loop over a filtered table is listed in the summary, as `check warning: TI03`. It does not stop the
+    run ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)).
 
 ## [0.4.0] - 2026-12-31
 
