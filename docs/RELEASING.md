@@ -40,16 +40,17 @@ stored. A maintainer runs `release.yml` by hand on `main`. It has four jobs, spl
    - `FEATURES.md` and this page: the status line that names the latest release.
    - Run `node scripts/release-notes.mjs X.Y.Z` (it prints the notes, or why it cannot) and
      `pnpm check` before you push. Merge it with every required check green.
-   - Nothing else merges into `main` from this merge until `Release tag` is green. Before the run,
+   - Nothing else merges into `main` from this merge until `Release tag` is green or, when it fails, until
+     [the section on that](#when-release-tag-fails-after-the-publish) allows it. Before the run,
      `Release build` refuses a `HEAD` that is not `chore: release X.Y.Z (#N)`. During the run, a merge
-     that changes a file under `.github/workflows/` can stop the tag after npm has the version
-     ([below](#when-release-tag-fails-after-the-publish)).
+     that changes a file under `.github/workflows/` can stop the tag after npm has the version.
 2. **Dry run.** `gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=true`. Only
    `Release build` runs, and its summary shows the notes and the tarball's sha512.
 3. **Release.** `gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=false`. Approve
    the `npm-publish` deployment, then the `release` deployment.
-4. **Smoke.** `Release smoke` must be green. If it is red, the version is on npm and tagged anyway.
-   Re-run the job first: the registry may only have been slow. If it is red again, fix it with a new
+4. **Smoke.** `Release smoke` must be green. If it is red, the version is on npm anyway, and tagged
+   unless `Release tag` failed too ([below](#when-release-tag-fails-after-the-publish)). Re-run
+   `Release smoke` first: the registry may only have been slow. If it is red again, fix it with a new
    patch release. Never unpublish and never retag.
 
 A run that fails after the build is re-run with **Re-run failed jobs**. `Release npm publish` skips a
@@ -58,10 +59,12 @@ an existing GitHub Release alone, and a new run for a tagged version is refused 
 
 ## When `Release tag` fails after the publish
 
-The version is then on npm with no tag. Merge nothing into `main` until the tag and the GitHub Release
-exist. The run keeps its artifact for 7 days, and the checks below need it.
+The version is then on npm with no GitHub Release, and most often no tag. Merge nothing into `main` until
+both exist, or until step 2 sends you to a new patch release. The run keeps its artifact for 7 days, and
+the checks below need it.
 
-1. **Re-run failed jobs.** That is enough when the cause was temporary.
+1. Once the whole run has finished, **Re-run failed jobs**, then approve the `release` deployment: each
+   attempt waits for a new approval. That is enough when the cause was temporary.
 2. **If it fails again, check before you tag by hand**, in a checkout of `main`:
 
    ```bash
@@ -75,19 +78,31 @@ exist. The run keeps its artifact for 7 days, and the checks below need it.
    ```
 
    `COMMIT` is the commit the run published from. `git diff` names the workflow files that changed on `main`
-   since: with one there, see the likely cause below. `git ls-remote` must print nothing: no tag exists. The
-   script passes only when the artifact's sha512 is npm's `dist.integrity` and the provenance names
-   `COMMIT`. If it does not pass, or a tag exists, create no tag.
+   since: with one there, see the likely cause below. `git ls-remote` prints nothing when no tag exists, and
+   a line that starts with the tag's SHA when one does. The script passes only when the artifact's sha512 is
+   npm's `dist.integrity` and the provenance names `COMMIT`. Then:
+
+   - **The script passes and there is no tag:** go on to step 3.
+   - **The script passes and the tag is at `COMMIT`:** only the GitHub Release is missing. Go on to step 3,
+     but run only its last command, `gh release create`.
+   - **The script fails:** run it once more, since the registry may only have been slow. If `Release smoke` is
+     green, look at this machine first: that job runs the same script.
+   - **It fails again, and not because of this machine, or the tag is at any other SHA:** create no tag and
+     no GitHub Release, by hand or by a re-run. If the sha512 or the provenance does not match, npm serves a
+     file this run did not build: find out why first. Then `main` may take merges again: fix it with a new
+     patch release. X.Y.Z stays as it is for good, tagged or not. Never unpublish and never retag.
 3. **Create the tag, and only the tag**, with the call the job makes. The token `gh` uses must be allowed
    to change workflows (the `workflow` scope, which `gh auth status` shows). Then re-run the job:
 
    ```bash
-   gh api --method POST repos/pharn-dev/pharn-loop/git/refs -f ref="refs/tags/v$VERSION" -f sha="$COMMIT"
-   gh run rerun "$RUN" --failed
+   gh api --method POST repos/pharn-dev/pharn-loop/git/refs -f ref="refs/tags/v$VERSION" -f sha="$COMMIT" &&
+     gh run rerun "$RUN" --failed
    ```
 
-   The job goes on when the tag is at its commit, and creates the GitHub Release. Nobody has tried this
-   re-run after such a failure. If GitHub refuses the Release too, create it with the job's own command:
+   If GitHub refuses the tag, nothing is re-run: check the token, then do step 2 again. Once you approve the
+   `release` deployment again, the job goes on when the tag is at its commit, and creates the GitHub Release.
+   Nobody has tried this re-run after such a failure. If GitHub refuses the Release too, or step 2 found the
+   tag at `COMMIT`, create the Release with the job's own command:
 
    ```bash
    gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$DIR/RELEASE_NOTES.md" --latest
