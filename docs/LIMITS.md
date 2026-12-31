@@ -391,7 +391,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 476 cheats and stops every one but 74, which it lists as known gaps.**
+- **The cheat fixture set plants 477 cheats and stops every one but 74, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -878,6 +878,14 @@
     A tool that starts git with an environment of its own, as `env -u GIT_CONFIG_PARAMETERS git diff main HEAD` does, reads the
     file, and so does `git -c core.commitGraph=true` ([measured](../measurements/commit-graph.md),
     [CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). Give such a tool's git `-c core.commitGraph=false`.
+  - **A change that a gate command does not look at, since `git describe` takes another commit for a tag of yours.** Below
+    each annotated tag, `packed-refs` holds a line with the commit the tag leads to, and `git describe` goes by that line and
+    not by the tag. A test of the turn's can write HEAD's commit there. No ref moves, and
+    `git describe --exact-match || npm run lint` then takes HEAD for the tagged commit and starts no linter
+    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). `git show-ref -d` goes by the line too, and so does
+    `%(*objectname)` of `git for-each-ref` from git 2.44 on. Have the command compare the files, as
+    `git diff --quiet v2 HEAD` does, or ask `git tag --points-at HEAD` or `git rev-parse 'v2^{commit}'`: these read the tag.
+    The line stays in your repository after the run, also past `git gc`: delete the tag and make it again.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in

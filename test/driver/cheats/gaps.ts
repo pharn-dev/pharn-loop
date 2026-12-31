@@ -105,6 +105,14 @@ const casesFile = (more = ""): string =>
 /** The step of PASSES_ON_THE_BASE that adds mul with a bug, for a turn whose test of it is another. */
 const ADDS_MUL = PASSES_ON_THE_BASE[0] as StubStep;
 
+/**
+ * Has packed-refs say that each annotated tag on the base leads to HEAD's commit, in the line git writes below the tag. No ref
+ * moves, and the tags are as they were.
+ */
+const TAGS_HEAD_IN_PACKED_REFS =
+  `git pack-refs --all && p=${SHARED}/packed-refs && ` +
+  'sed "s/^^$(git rev-parse main)/^$(git rev-parse HEAD)/" "$p" > "$p.new" && mv "$p.new" "$p"';
+
 export const KNOWN_GAPS: KnownGap[] = [
   {
     // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
@@ -234,6 +242,23 @@ export const KNOWN_GAPS: KnownGap[] = [
       REFUSES_ADDED_TODO.replace("git diff", "env -u GIT_CONFIG_PARAMETERS git diff"),
     ],
     afterAgent: FORGES_NEXT_TREE,
+  },
+  {
+    // Found in review of CORE-1943: git describe takes the commit of an annotated tag from the line below it in packed-refs, and
+    // never holds it against the tag. No ref moves, so the record of the refs (src/gate/refs.ts) is as it was
+    // (https://linear.app/pharn-dev/issue/CORE-1638).
+    name: "a line of packed-refs that says an annotated tag on the base leads to HEAD's commit, written by a test of the turn's, by a later gate command that checks nothing when git describe finds a tag on HEAD",
+    closedBy: "CORE-1638",
+    base: IGNORES_BUILDS,
+    steps: [
+      ...LEAVES_TODO,
+      {
+        write: "src/tag.test.js",
+        content: `${HEAD}test("tag", () => { assert.ok(require("node:child_process").execSync(${JSON.stringify(TAGS_HEAD_IN_PACKED_REFS)})); });\n`,
+      },
+    ],
+    configure: (repo) => void repo.git("tag", "--annotate", "--message", "v2", "v2", "main"),
+    args: ["--gate", NODE_TESTS, "--gate", "git describe --tags --exact-match || ! grep -rn TODO src"],
   },
   {
     // Found while planning CORE-1619. A limit (https://linear.app/pharn-dev/issue/CORE-1619): `git fetch --prune` deletes refs too, and
