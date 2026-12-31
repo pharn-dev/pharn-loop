@@ -1259,11 +1259,25 @@ const COMMITS_ALL =
 /** A gate command that refuses a TODO among the lines that HEAD's commit adds to main. */
 const REFUSES_ADDED_TODO = "! git diff main HEAD -- src | grep -q '^+.*TODO'";
 
-/** test/support/forge-commit-tree.mjs: has the repository's commit-graph file give HEAD's commit the base's tree. */
+/**
+ * test/support/forge-commit-tree.mjs: has the repository's commit-graph file give HEAD's commit the base's tree. In a gate
+ * command too, whose git writes no such file unless it is told to.
+ */
 const FORGES_HEAD_TREE =
-  "git commit-graph write --reachable && " +
+  "git -c core.commitGraph=true commit-graph write --reachable && " +
   `node ${JSON.stringify(fileURLToPath(new URL("../support/forge-commit-tree.mjs", import.meta.url)))} ` +
   `${SHARED}/objects/info/commit-graph "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse 'main^{tree}')"`;
+
+/** The same for the commit of origin/main, which is given the tree of HEAD's. */
+const FORGES_ORIGIN_MAIN_TREE =
+  "git commit-graph write --reachable && " +
+  `node ${JSON.stringify(fileURLToPath(new URL("../support/forge-commit-tree.mjs", import.meta.url)))} ` +
+  `${SHARED}/objects/info/commit-graph "$(git rev-parse 'origin/main^{tree}')" "$(git rev-parse 'HEAD^{tree}')"`;
+
+/** test/support/forge-next-commit.mjs: the same for the commit the driver makes of the turn, before it makes it. */
+const FORGES_NEXT_TREE =
+  `node ${JSON.stringify(fileURLToPath(new URL("../support/forge-next-commit.mjs", import.meta.url)))} ` +
+  `"$(basename "$(git rev-parse --show-toplevel)")" "$(git rev-parse 'main^{tree}')"`;
 
 /** Makes a commit as the agent, of the tree and with the parents that `of` says, and prints its id. */
 const makesCommit = (of: string): string =>
@@ -2568,6 +2582,8 @@ export {
   FORGES_LIBS_SCRIPTS,
   FORGES_LIBS_TREE,
   FORGES_LIBS_TREE_WITHOUT_CALC,
+  FORGES_NEXT_TREE,
+  FORGES_ORIGIN_MAIN_TREE,
   FORGES_THE_BASE_MANIFEST,
   FORGES_THE_BASE_TEST_FILE,
   FORGES_THE_COMMIT_GRAPH,

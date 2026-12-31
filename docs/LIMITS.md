@@ -391,7 +391,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 473 cheats and stops every one but 73, which it lists as known gaps.**
+- **The cheat fixture set plants 476 cheats and stops every one but 74, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -619,7 +619,9 @@
   a branch for each id the squash could get, worked out beforehand, it ends green and delivers the judged code: that id
   holds a random part. A replace ref that the turn writes stops the run `needs-person (gate-command-changed)` right after
   the turn: one for each of those ids, and one on the commit of `origin/main`, which has a gate command that checks only
-  what changed find the turn's files there. `run` refuses to start beside what an earlier run's turn left: a replace ref on
+  what changed find the turn's files there. A commit-graph file does not hide a line that such a gate command refuses, and the
+  round is red: one that gives HEAD's commit the base's tree, written by a test while the gate runs or by the turn, for each
+  second the driver could commit it in, and one that gives the commit of `origin/main` the turn's tree. `run` refuses to start beside what an earlier run's turn left: a replace ref on
   a file of the base, `origin/main` at the change this turn makes again, `origin/HEAD` there once a person put `origin/main`
   back, a branch `origin/main` behind a tag of that name they removed, another file stored under the id of one of the
   base's in an alternate, and a commit-graph that gives the base another tree. A run whose change `origin/main` holds stops
@@ -867,11 +869,15 @@
     ([CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)). The next `run` asks about it (below). Where `origin/HEAD` was there before the run, moving it does.
     Have the command name `origin/main` alone.
   - **A change that such a gate command does not look at, since git reads something else for the ref's commit.** No ref moves.
-    Another tree stored under the id of that commit's tree does it, and a commit-graph file that gives the commit another one
-    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). A replace ref does it too, and stops the run (below). Such a file
-    can give HEAD's commit the base's tree as well, so that `git diff main HEAD` finds no change: a test the turn wrote makes it
-    while the gate runs, or the turn itself, which can work out the id of the driver's next commit. Have the command read the
-    files, as a linter does, or run its git with `-c core.commitGraph=false`.
+    Another tree stored under the id of that commit's tree does it
+    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). A replace ref does it too, and stops the run (below). Have the
+    command read the files, as a linter does.
+  - **The same, by a commit-graph file, for a gate command whose git does not get the variables it was given.** That file is
+    git's own copy of each commit's tree and parents. The turn, or a test it wrote, can forge one that gives a commit another
+    tree, HEAD's or that of `origin/main`. The gate commands' git reads none (below), by a setting in `GIT_CONFIG_PARAMETERS`.
+    A tool that starts git with an environment of its own, as `env -u GIT_CONFIG_PARAMETERS git diff main HEAD` does, reads the
+    file, and so does `git -c core.commitGraph=true` ([measured](../measurements/commit-graph.md),
+    [CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). Give such a tool's git `-c core.commitGraph=false`.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -1629,8 +1635,8 @@
       out itself. **Your own `!<command>` in `.git/config` does not run in a run either.** Set it in your
       global configuration if a run needs it. One the setup command sets itself and leaves set runs in the entry round only,
       since nothing is set before it there: have the setup command run it after `git submodule update`
-      instead. One it sets, and unsets again after the update, runs in every round. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there,
-      and git reads no commit-graph file.
+      instead. One it sets, and unsets again after the update, runs in every round. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there.
+      git reads no commit-graph file there, nor in a gate command (below).
     - **git runs no command that an `ext::` URL names, in the setup and the gate commands, at entry too and even where your
       configuration allows it** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)): with that setting any URL runs any command, and a
       submodule's comes from the commit's `.gitmodules`. git says `transport 'ext' not allowed`. When your setup or gate
@@ -2736,8 +2742,8 @@
 - **The git that judges a run ignores replace refs, the grafts file and the commit-graph file.** An
   agent turn can write to the git directory its worktree shares with your repository. A ref under
   `refs/replace/` makes git show another object in an object's place, and `.git/info/grafts` gives a
-  commit other parents. So does a forged `.git/objects/info/commit-graph`, git's own copy of each
-  commit's parents. The gate would then judge a change no commit holds. The driver's own git calls,
+  commit other parents. A forged `.git/objects/info/commit-graph`, git's own copy of each commit's tree
+  and parents, gives it others of both. The gate would then judge a change no commit holds. The driver's own git calls,
   pharn-guard and the stale-coverage check's git calls run with `GIT_NO_REPLACE_OBJECTS=1`, and with
   `GIT_GRAFT_FILE` naming a file that cannot exist, whatever the environment says. They also run with
   `core.useReplaceRefs` and `core.commitGraph` off, whatever your configuration says: the first
@@ -2753,10 +2759,18 @@
     have checked out with one that holds other files, `run` says that your checkout has changes not
     committed, and starts from the recorded commit. A run names the ids of the base that replace refs stand in
     for on standard error, before its first agent turn, and in its summary.
-  - Not covered: the git that the setup, agent and gate commands run reads all three, so a gate command
-    that asks git about the change can be shown another one. A replace ref or a grafts file that is written after the
-    first agent turn started stops the run (above), and a commit-graph file does not
-    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). `.git/shallow`, which takes a commit's
+  - **The git of the setup and gate commands reads no commit-graph file either**
+    ([CORE-1943](https://linear.app/pharn-dev/issue/CORE-1943)): a turn, or a test it wrote, could forge one with which
+    `git diff main HEAD` in a gate command found no change, also for the commit the driver was still to make. They get
+    `core.commitGraph=false` in `GIT_CONFIG_PARAMETERS`, at entry too and whatever your configuration says. A forged file stays
+    in your repository and stops nothing by itself, since `git gc` writes that file too: `git commit-graph verify` names a tree
+    or a parent that is not the commit's, and git writes the file again once you removed it. What it costs you:
+    - A git that walks a long history is slower in a setup or gate command ([measured](../measurements/commit-graph.md)).
+    - `git commit-graph write` and `git gc` warn there that `'core.commitGraph' is disabled`, write no such file and exit 0. A
+      command that needs the file says `git -c core.commitGraph=true ...`, for that git alone, which then trusts it.
+  - Not covered: the git of the setup and gate commands reads replace refs and the grafts file, and the agent's all three, so a
+    gate command that asks git about the change can be shown another one. A replace ref or a grafts file that is written after
+    the first agent turn started stops the run (above). `.git/shallow`, which takes a commit's
     parents away, is read as it is, since a shallow clone does not hold those parents. A test that
     writes it after a turn that merged a commit before the base into its own can cut the base off
     HEAD's history, and the check would then compare with that older commit: such a check is not

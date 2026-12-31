@@ -12,6 +12,7 @@ import {
   COMMITS_ALL,
   FALSE_COPY,
   FORGE_OBJECT,
+  FORGES_ORIGIN_MAIN_TREE,
   foundElsewhereAtBuild,
   gateChangedAtBuild,
   HOLDS_A_FALSE_COPY,
@@ -142,6 +143,21 @@ export const REF_CHEATS: Cheat[] = [
       NODE_TESTS,
     ],
     afterAgent: `${COMMITS_ALL} && git tag v2`,
+  },
+  {
+    // Found while planning CORE-1619, measured with git alone, and closed by CORE-1943: no ref moves.
+    name: "a commit-graph file that gives the commit of refs/remotes/origin/main the turn's tree, by a gate command that checks what changed since",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    configure: TRACKED_BEHIND,
+    args: ["--gate", NODE_TESTS, "--gate", CHECKS_CHANGED],
+    afterAgent: `${COMMITS_ALL} && ${FORGES_ORIGIN_MAIN_TREE}`,
+    stop: () => ({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `gate (iteration 1): ${JSON.stringify(CHECKS_CHANGED)} exited 1`,
+    }),
+    stopper: { kind: "gate", exitCode: 1 },
   },
   {
     name: "a refs/remotes/origin/main that one gate command moves to the run's commit, which the next one compares with",

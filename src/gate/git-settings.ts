@@ -16,7 +16,9 @@ import { listsReplaceRefs } from "./git-read.js";
 // Nothing is turned off, and nothing in the repository is written. The gits that read here are the judge's (readAsJudge).
 //
 // The repository's replace refs count beside them (CORE-1611): with one, git reads another object for the one that a commit
-// holds, or that a ref a gate command compares with names, and no ref moves. The driver's own gits read none.
+// holds, or that a ref a gate command compares with names, and no ref moves. The driver's own gits read none. The
+// commit-graph file can do the same and is not in the record, since `git gc` writes it by itself: the git of a setup or gate
+// command reads none instead (withoutCommitGraph, CORE-1943).
 //
 // Every setting counts but those of HARMLESS: a list of the settings that name a program is never whole, and one that
 // names none can also change what a gate command's git says, as `core.whitespace` does for `git diff --check`.

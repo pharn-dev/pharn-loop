@@ -687,6 +687,8 @@ describe("the test command on the base", () => {
       }
       for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"]) expect(seen.has(name), name).toBe(false);
       expect(seen.get("GIT_AUTHOR_NAME")).toBe("it's\na name");
+      // Named here: `gate` above is what the same function gives (CORE-1943).
+      expect(seen.get("GIT_CONFIG_PARAMETERS")).toContain("'core.commitGraph'='false'");
       expect(seen.get("RUNNER_TEMP")).toBe("/the/runner's");
       // What pharn-guard adds for pytest reaches it.
       expect(seen.get("PYTHONPATH")).toBe("/added");
