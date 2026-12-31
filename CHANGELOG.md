@@ -8,6 +8,15 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
+- What pharn-guard 0.19.0 judges otherwise than 0.17.0 in a run, for files git shows without their text (marked `-diff` or
+  `binary` in a `.gitattributes`, or with a NUL byte) and for skips:
+  - A test file the run adds there makes the round red, and the next fix turn gets it; so does a coverage-ignore comment
+    in such a source file. Before, the run stopped `terminal (check-error)`.
+  - A test file the run adds is red also where the starting commit's own `.gitattributes` marks it. Mark generated tests
+    `linguist-vendored` there too. A source file marked there is red when it holds a coverage-ignore comment or is over
+    512 KiB.
+  - A test moved into a loop over a filtered table is listed in the summary as a skip that only warned (`TI03`). The run
+    still ends green.
 - The gate is `pharn-guard` 0.19.0, pinned to that exact version, in place of 0.17.0
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)). `run` and `status` print `gate: pharn-guard 0.19.0`. A run
   that has not stopped and was started with 0.17.0 cannot be resumed. pharn-guard 0.18.0 and 0.19.0 see more ways to

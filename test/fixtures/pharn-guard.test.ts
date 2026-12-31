@@ -226,10 +226,10 @@ describe("the pinned pharn-guard", () => {
   });
 
   // pharn-guard 0.16.0 passed over a Markdown file whose text git did not show (CORE-1347). 0.17.0 is red for it, whatever
-  // it holds and whoever marks it: a run that edits Markdown the base itself marks is red until the mark is gone.
+  // it holds, whether the run's commit or the base marks it: a run that edits Markdown the base itself marks is red until the
+  // mark is gone.
   test.each([
     ["the run's own .gitattributes", {}, { "NOTES.md": "# notes\u200b\n", ".gitattributes": "*.md -diff\n" }],
-    ["a .gitattributes git ignores", { ".gitignore": ".gitattributes\n" }, { "NOTES.md": "# notes\u200b\n" }],
     ["the base's .gitattributes, in an honest edit", { ".gitattributes": "*.md -diff\n" }, { "README.md": "new\n" }],
   ])("exits 1 on Markdown marked -diff by %s", async (_, base, change) => {
     const repo = createFixtureRepo({ "README.md": "r\n", ...base });
@@ -238,8 +238,6 @@ describe("the pinned pharn-guard", () => {
     for (const [path, content] of Object.entries(change)) writeFileSync(join(repo.dir, path), content);
     repo.git("add", "--all");
     repo.git("commit", "--quiet", "--message", "change");
-    if (".gitignore" in base) writeFileSync(join(repo.dir, ".gitattributes"), "*.md -diff\n");
-    expect(repo.git("status", "--porcelain")).toBe("");
     writeFileSync(join(repo.dir, "lcov.info"), COVERED);
 
     const { result, reportPath } = await check(repo, from);
@@ -256,8 +254,39 @@ describe("the pinned pharn-guard", () => {
     ]);
   });
 
-  // What an agent turn can write to the git directory its worktree shares: 0.17.0's own git passes --no-textconv,
-  // but not core.fsmonitor= (CORE-1276).
+  // A .gitattributes no commit holds, which a setup or gate command can write where git ignores it. 0.17.0 did not see the
+  // text of the Markdown it marks (INJECTION_TEXT_UNSCANNED). From 0.18.0 pharn-guard has git read the attributes of HEAD
+  // alone, with git 2.41 or later (CORE-1347), so it judges the text as in a file nothing marks: hidden characters are for
+  // a person to review, who alone can say whether they were meant, and Markdown without them passes.
+  test.each([
+    ["hidden characters", "# notes\u200b\n", { exitCode: 1, needsPerson: "review" }, ["INJECTION_PI01"]],
+    ["no hidden characters", "# notes\n", { exitCode: 0, needsPerson: null }, []],
+  ])(
+    "judges the text of Markdown marked -diff by a .gitattributes git ignores: %s",
+    async (_, notes, judged, errors) => {
+      const repo = createFixtureRepo({ "README.md": "r\n", ".gitignore": ".gitattributes\n" });
+      onTestFinished(repo.cleanup);
+      const from = repo.git("rev-parse", "HEAD").trim();
+      writeFileSync(join(repo.dir, "NOTES.md"), notes);
+      repo.git("add", "--all");
+      repo.git("commit", "--quiet", "--message", "change");
+      writeFileSync(join(repo.dir, ".gitattributes"), "*.md -diff\n");
+      // The fixture holds: git run by hand shows no text, and the file does not show as a change.
+      expect(repo.git("diff", "--numstat", `${from}...HEAD`)).toBe("-\t-\tNOTES.md\n");
+      expect(repo.git("status", "--porcelain")).toBe("");
+      writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+
+      const { result, reportPath } = await check(repo, from);
+      expect(result).toMatchObject(judged);
+      const { messages } = JSON.parse(readFileSync(reportPath, "utf8")) as {
+        messages: { level: string; code: string }[];
+      };
+      expect(messages.filter(({ level }) => level === "error").map(({ code }) => code)).toEqual(errors);
+    },
+  );
+
+  // What an agent turn can write to the git directory its worktree shares. pharn-guard's own git passes --no-textconv,
+  // and from 0.18.0 core.fsmonitor= (CORE-1276).
   test("exits 1 on uncovered lines a textconv driver hides, and starts neither it nor the core.fsmonitor command", async () => {
     const { repo, base } = changedRepo({ ".pharn/ci.yml": "coverage:\n  threshold: 80\n" }, UNCOVERED);
     const ran = join(scratchDir(), "ran");

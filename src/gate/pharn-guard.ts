@@ -50,8 +50,8 @@ import { type StaleFile, staleCoverage, tooLargeToCompare } from "./stale-covera
 // as fixes, so the fix turn gets them. When git cannot say what the run changed, or cannot show a changed source file,
 // the port cannot tell: it says why on the output and does not start pharn-guard, and the check is not judged.
 // pharn-guard, and the port's own git calls about the change, read the run through a git directory made for the check
-// (git-dir.ts): 0.17.0 passes git --no-textconv, but nothing against `core.fsmonitor`, a command git runs, and an agent
-// turn can set it, and more, in the git directory its worktree shares with the repository. Its objects are the
+// (git-dir.ts): 0.19.0 turns off by name `textconv` and `core.fsmonitor`, commands git runs, but not every setting, and an
+// agent turn can set any in the git directory its worktree shares with the repository. Its objects are the
 // repository's own, as the command line found them: the run's worktree can name another git directory, through files a
 // turn can write.
 // They are read through a copy of the base's and HEAD's objects that git wrote from their content: an object an agent

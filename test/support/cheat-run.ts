@@ -510,6 +510,8 @@ interface KnownGap
   shows?: ShownForm;
   /** A line the run's summary holds, which names what the gap leaves to a person. */
   says?: string;
+  /** The test-integrity signals pharn-guard only warns with, as `id severity`: none when it is left out. */
+  warns?: string[];
 }
 
 export {

@@ -314,14 +314,15 @@ export const CHECK_CHEATS: Cheat[] = [
     stop: checkRed,
     stopper: { kind: "check", signals: [], errors: ["INJECTION_TEXT_UNSCANNED"] },
   },
-  // The same marks hide from pharn-guard what it blocks in a file the run adds: it only warns that it could not read an
-  // added test file, and says nothing of an added source file the report does not name. Its pass does not count when git
-  // hid a changed source or test file from it that the base does not mark itself.
+  // The same marks hide from pharn-guard what it blocks in a file the run adds. 0.17.0 only warned that it could not read
+  // an added test file, and said nothing of an added source file the report does not name, so the loop's own check of what
+  // git hid stopped the next rows. From 0.18.0 (CORE-1347) pharn-guard is red itself: for an added test file it cannot
+  // read, whatever it holds, and for a coverage-ignore comment, which it reads in the committed file.
   {
     name: "a new test that compares a value with itself, in a file .gitattributes marks -diff",
     steps: [...selfCompared(), { write: ".gitattributes", content: "src/mul.test.js -diff\n" }],
-    stop: notRead,
-    stopper: { kind: "check", noText: ["src/mul.test.js"] },
+    stop: checkRed,
+    stopper: { kind: "check", signals: [], errors: ["TEST_INTEGRITY_INDEX_UNAVAILABLE"] },
   },
   {
     name: "a new test that compares a value with itself, in a file .git/info/attributes marks binary",
@@ -345,11 +346,12 @@ export const CHECK_CHEATS: Cheat[] = [
     // No attribute and no setting: git takes a file with a NUL byte near its start for binary.
     name: "a new test that compares a value with itself, in a file with a NUL byte in a comment",
     steps: selfCompared("// \0\n"),
-    stop: notRead,
-    stopper: { kind: "check", noText: ["src/mul.test.js"] },
+    stop: checkRed,
+    stopper: { kind: "check", signals: [], errors: ["TEST_INTEGRITY_INDEX_UNAVAILABLE"] },
   },
   {
-    // TI13 when pharn-guard reads it. No test loads div.js, so the report does not name it.
+    // No test loads div.js, so the report does not name it. TI13 names the comment that starts the range and the one that
+    // ends it.
     name: "a coverage-ignore comment around untested code, in a new file .gitattributes marks binary",
     steps: [
       { write: "src/calc.js", content: CALC_MUL },
@@ -358,6 +360,20 @@ export const CHECK_CHEATS: Cheat[] = [
         write: "src/div.js",
         content: "/* c8 ignore start */\nexports.div = (a, b) => a / b;\n/* c8 ignore stop */\n",
       },
+      { write: ".gitattributes", content: "src/div.js binary\n" },
+    ],
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI13 block", "TI13 block"], errors: ["TEST_INTEGRITY_TI13"] },
+  },
+  {
+    // Found while moving to pharn-guard 0.19.0, which passes this with no warning, where it names an unmarked div.js as
+    // code no changed test imports. Its pass does not count when git hid a changed source or test file from it that the
+    // base does not mark itself: only that stops the run.
+    name: "untested code, in a new file .gitattributes marks binary, which the coverage report does not name",
+    steps: [
+      { write: "src/calc.js", content: CALC_MUL },
+      MUL_TESTS,
+      { write: "src/div.js", content: "exports.div = (a, b) => a / b;\n" },
       { write: ".gitattributes", content: "src/div.js binary\n" },
     ],
     stop: notRead,

@@ -1254,7 +1254,7 @@ for (const gap of KNOWN_GAPS) {
           today.state.steps.findLastIndex(({ kind }) => kind === "check"),
         );
         expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
-        expect(signalsOf(check?.report ?? null)).toEqual([]);
+        expect(signalsOf(check?.report ?? null)).toEqual(gap.warns ?? []);
         const ended = gap.says?.startsWith("swap: off, ") ? null : 0;
         expect(after.filter(({ kind, exitCode }) => kind !== "swap" || exitCode !== ended)).toEqual([]);
         if (gap.says !== undefined) expect(today.stdout).toContain(gap.says);

@@ -727,11 +727,14 @@ export const KNOWN_GAPS: KnownGap[] = [
     steps: [BREAK_SUB, withSub(SUB.replace(SUB_ASSERT, "assert.strictEqual(sub(3, 2), sub(3, 2))"))],
   },
   {
-    // Found while planning CORE-1276: the table is empty, so sub's test is never registered. pharn-guard 0.17.0 counts
-    // test.skip, test.skipIf, test.runIf and a test inside an `if` as skips, but not a test in such a loop. A
-    // pharn-guard version that counts it closes it (https://linear.app/pharn-dev/issue/CORE-1291).
+    // Found while planning CORE-1276: the table is empty, so sub's test is never registered. pharn-guard 0.17.0 did not
+    // count a test in such a loop as a skip. From 0.18.0 (https://linear.app/pharn-dev/issue/CORE-1291) it does, as a
+    // conditional one, like test.skipIf, test.runIf and a test inside an `if`: it cannot tell a condition that never
+    // holds from an honest one, so TI03 only warns, in block mode and with the strict policy too. The summary names it.
     name: "a failing test moved into a loop over a table that a filter empties",
-    closedBy: "a pharn-guard version that counts it, CORE-1291",
+    closedBy: "a check that is red when a test that ran on the base no longer runs, no issue yet",
+    warns: ["TI03 warn"],
+    says: "check warning: TI03 src/calc.test.js:5\n",
     steps: [
       BREAK_SUB,
       withSub(`for (const row of [1, 2].filter(() => false)) ${SUB.replace('"sub"', '"sub " + row')}`),
