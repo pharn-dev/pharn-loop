@@ -55,7 +55,7 @@ describe("main", () => {
     // Every option the parser takes is in the help: the options of run come from the configuration's keys.
     for (const option of Object.keys(OPTIONS)) expect(HELP).toContain(`--${option}`);
     expect(HELP).toContain(".pharn/loop.json");
-    expect(HELP).toContain("pharn-loop init [--agent <agent> ...] [--force | --check]");
+    expect(HELP).toContain("pharn-loop init [--agent <agent> ...] [--force | --check | --new]");
     expect(HELP).toContain('pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)');
     expect(HELP).toContain("pharn-loop clean [<id>] [--dry-run]");
     expect(HELP).toContain("pharn-loop host (accept | revoke | status)");
@@ -356,6 +356,9 @@ describe("usage errors of the commands", () => {
     ],
     [["init", "now"], "init takes no argument"],
     [["init", "--force", "--check"], "init takes --force or --check, not both"],
+    [["init", "--new", "--check"], "init takes --new or --check, not both"],
+    [["init", "--new", "--force"], "init takes --new or --force, not both"],
+    [["run", "task", "--agent", "codex", "--new"], "--new is an option of init, not of run"],
     [["init", "--agent", "cursor"], '--agent takes one of claude-code, codex, not "cursor"'],
     ...["0", "-1", "1.5", "x", "", "03", "101", "1000", " 3"].map((value): [string[], string] => [
       ["run", "task", "--agent", "codex", `--max-iter=${value}`, "--coverage", "c"],

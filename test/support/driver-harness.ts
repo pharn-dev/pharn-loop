@@ -405,12 +405,23 @@ export function whereLines(state: RunState): string {
   }
   return (
     lines +
+    baseRedLine(state) +
     testIntegrityLines(state) +
     gateSandboxLine(state) +
     configLines(state) +
     testFirstLines(state) +
     swapLines(state)
   );
+}
+
+/** The line that says what to do about a red base that holds code, as the command line writes it (CORE-1925). */
+function baseRedLine(state: RunState): string {
+  if (state.stop?.cause !== "base-red") return "";
+  const packages =
+    state.setup === null
+      ? `; a run's worktree has no installed packages: setup in ${CONFIG_PATH}, such as "npm ci", installs them`
+      : "";
+  return `next: make the gate pass on the commit you start from, commit that, and start the run again${packages}\n`;
 }
 
 /** The line of a run's summary about the sandbox its gate commands run in, as the command line writes it. */

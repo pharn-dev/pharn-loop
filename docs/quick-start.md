@@ -1,10 +1,38 @@
 # Quick start
 
 You need a repository with a test command that writes a coverage report. This page takes a Node
-project from no setup to a finished run.
+project from no setup to a finished run. With no project yet, [start a new one](#start-a-new-project).
 
 These pages describe the code on `main`. **Unreleased** in the [changelog](../CHANGELOG.md#unreleased)
 lists what the version on npm does not have yet.
+
+## Start a new project
+
+From an empty directory to a first finished run, with [what you need](#what-you-need) installed. For
+Codex CLI, write `--agent codex`.
+
+```bash
+mkdir my-project && cd my-project
+git init
+npx pharn-loop init --new --agent claude-code
+npm install
+git add --all && git commit --message "Start the project"
+npx pharn-loop host accept
+npx pharn-loop run "Add a function slugify(text) in src/slugify.js: lower case, words joined by single hyphens"
+```
+
+`init --new` writes a small Node project: `package.json`, `.gitignore`, one source file, one passing
+test with vitest, and a `.pharn/loop.json` with nothing to fill in. Replace the source file and its test
+with your own. In a repository that has code it writes nothing. Before `host accept`, read
+[what you accept](#2-accept-that-it-runs-on-your-machine).
+
+- **TypeScript, a linter or a formatter:** add it yourself and commit it, before a run. A run that adds
+  or changes such a file, or `.gitignore`, [stops for you](./stops.md#needs-person), because the gate
+  depends on it.
+- **Another language:** commit a test command that passes and writes an lcov or Cobertura report. Then go
+  on with [step 1](#1-set-it-up), and name the command in [`gate`](./configuration.md).
+
+Then [look at the result](#4-look-at-the-result). The steps below are for a project you have already.
 
 ## 1. Set it up
 

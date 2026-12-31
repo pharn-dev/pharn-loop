@@ -1239,11 +1239,15 @@ describe("gate commands from package.json", () => {
   });
 
   test.each([
-    ["no package.json", { "README.md": "r\n" }, "there is none"],
-    ["a package.json with no scripts", { "package.json": '{"name":"p"}' }, "it has no scripts"],
-    ["a package.json with none of the scripts", { "package.json": '{"scripts":{"dev":"x"}}' }, "it has none of"],
+    ["no package.json", { "README.md": "r\n" }, "there is none: commit a test command that passes and writes"],
+    ["a package.json with no scripts", { "package.json": '{"name":"p"}' }, "it has no scripts: add a test script"],
+    [
+      "a package.json with none of the scripts",
+      { "package.json": '{"scripts":{"dev":"x"}}' },
+      "it has none of the scripts test:coverage, test, lint, typecheck, format:check: add a test script that writes",
+    ],
   ])(
-    "a run without --gate in a repository with %s is a usage error that asks for --gate",
+    "a run without --gate in a repository with %s is refused in one line that asks for --gate and says what to do",
     async (_name, files, why) => {
       const repo = newRepo(files);
       const base = repo.git("rev-parse", "HEAD").trim();
@@ -1253,6 +1257,8 @@ describe("gate commands from package.json", () => {
       expect(result.stderr).toContain(
         `pharn-loop: run needs --gate, or gate in .pharn/loop.json: no gate command found in package.json at ${base}: ${why}`,
       );
+      // One line, without the help.
+      expect(result.stderr.split("\n")).toHaveLength(2);
       expect(existsSync(join(fixtureRunsDir(repo)))).toBe(false);
       // Nothing was made for the run: no lock either.
       expect(existsSync(join(repo.dir, ".git", "pharn-loop"))).toBe(false);

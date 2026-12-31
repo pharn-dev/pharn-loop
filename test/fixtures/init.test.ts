@@ -191,6 +191,96 @@ describe("init a second time", () => {
   });
 });
 
+describe("init --new", () => {
+  const SKELETON = ["package.json", ".gitignore", "src/index.js", "test/index.test.js"];
+  const listed = (repo: FixtureRepo) => repo.git("status", "--porcelain", "--untracked-files=all");
+  const OFFER = "no code here yet: pharn-loop init --new --agent codex writes a Node project";
+
+  test("in a repository with no commit writes a project and names each file, and init --check then finds nothing", async () => {
+    const repo = repoWith({});
+    repo.git("update-ref", "-d", "HEAD");
+    const result = await runCli(["init", "--new", "--agent", "claude-code"], repo);
+    expect(result).toMatchObject({ code: EXIT_OK, stderr: "" });
+    for (const path of [...SKELETON, CONFIG_PATH, CLAUDE_SKILL]) {
+      expect(result.stdout).toContain(`wrote ${path}\n`);
+      expect(existsSync(join(repo.dir, path)), path).toBe(true);
+    }
+    expect(result.stdout).toContain("\nnext: run npm install, commit the files with package-lock.json, then npx");
+    expect(result.stdout).not.toContain("fill in:");
+    expect(result.stdout).not.toContain(OFFER);
+    expect(JSON.parse(read(repo, "package.json")).devDependencies["pharn-loop"]).toBe(version);
+    expect((await runCli(["init", "--check"], repo)).code).toBe(EXIT_OK);
+  });
+
+  test("keeps a readme, a license and the lines of a .gitignore", async () => {
+    const files = { "README.md": "# app\n", LICENSE: "MIT\n", ".gitignore": "dist\n" };
+    const repo = repoWith(files);
+    const result = await runCli(["init", "--new", "--agent", "codex"], repo);
+    expect(result.code).toBe(EXIT_OK);
+    expect(result.stdout).toContain("updated .gitignore\n");
+    expect(read(repo, ".gitignore")).toBe("dist\nnode_modules\ncoverage\nreports\n");
+    expect(read(repo, "README.md")).toBe(files["README.md"]);
+    expect(read(repo, "LICENSE")).toBe(files.LICENSE);
+  });
+
+  test.each([
+    ["a Node project", { "package.json": NODE_MANIFEST, "src/a.js": "a\n" }, '"package.json", "src"'],
+    ["a project in another language", { "go.mod": "module a\n" }, '"go.mod"'],
+    ["one file init does not know", { "README.md": "r\n", "notes.txt": "n\n" }, '"notes.txt"'],
+  ])("in %s writes no file at all and says what it found", async (_name, files, found) => {
+    const repo = repoWith(files);
+    const result = await runCli(["init", "--new", "--agent", "claude-code"], repo);
+    expect(result).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: init --new writes a project only where there is no code, and found ${found}: run init without --new\n`,
+    });
+    expect(listed(repo)).toBe("");
+  });
+
+  test("init without --new writes no skeleton file, with code and without", async () => {
+    for (const files of [{ "go.mod": "module a\n" }, { "README.md": "r\n" }]) {
+      const repo = repoWith(files);
+      expect((await runCli(["init", "--agent", "codex"], repo)).code).toBe(EXIT_OK);
+      for (const path of SKELETON) expect(existsSync(join(repo.dir, path)), path).toBe(false);
+    }
+  });
+
+  test("is offered by init where there is no code, and can follow it: each skill then suits a Node project", async () => {
+    const repo = repoWith();
+    expect((await runCli(["init", "--agent", "codex"], repo)).stdout).toContain(OFFER);
+    const result = await runCli(["init", "--new", "--agent", "claude-code"], repo);
+    expect(result.code).toBe(EXIT_OK);
+    expect(result.stdout).toContain(`replaced ${CONFIG_PATH}\n`);
+    expect(result.stdout).toContain(`updated ${CODEX_SKILL}\n`);
+    expect(JSON.parse(read(repo, CONFIG_PATH)).agent).toBe("claude-code");
+    expect((await runCli(["init", "--check"], repo)).code).toBe(EXIT_OK);
+  });
+
+  test("is not offered where there is code, or once the configuration is filled in", async () => {
+    const code = repoWith({ "go.mod": "module a\n" });
+    expect((await runCli(["init", "--agent", "codex"], code)).stdout).not.toContain("no code here yet");
+    const filled = repoWith({ [CONFIG_PATH]: '{ "agent": "codex", "gate": ["make test"], "coverage": "c.info" }\n' });
+    expect((await runCli(["init", "--agent", "codex"], filled)).stdout).not.toContain("no code here yet");
+  });
+
+  test("stops at a configuration a person edited, and at a .gitignore that is a link, before it writes a file", async () => {
+    const edited = repoWith({ [CONFIG_PATH]: '{ "agent": "codex" }\n' });
+    const refused = await runCli(["init", "--new", "--agent", "codex"], edited);
+    expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(refused.stderr).toContain(`${CONFIG_PATH} is yours to edit`);
+    expect(listed(edited)).toBe("");
+
+    const linked = repoWith();
+    symlinkSync("README.md", join(linked.dir, ".gitignore"));
+    const before = listed(linked);
+    const link = await runCli(["init", "--new", "--agent", "codex"], linked);
+    expect(link).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(link.stderr).toContain(".gitignore is a symbolic link");
+    expect(listed(linked)).toBe(before);
+  });
+});
+
 describe("a command file that is /pharn-loop already", () => {
   const COMMAND = ".claude/commands/pharn-loop.md";
 

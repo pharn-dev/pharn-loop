@@ -39,6 +39,8 @@ npx pharn-loop host accept   # the agent will run on this machine, as your user
 npx pharn-loop run "Add a rate limit to the login route"
 ```
 
+No project yet? [Start a new one](./docs/quick-start.md#start-a-new-project) from an empty directory.
+
 ## Good to know
 
 - A passing run leaves one commit on a local branch. You review it, push it and open the pull request.

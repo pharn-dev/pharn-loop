@@ -1,7 +1,7 @@
 // What `pharn-loop init` decides from the files as they are (CORE-790), without a repository: the plan is pure.
 import { describe, expect, test } from "vitest";
 import { CONFIG_PATH, readConfig } from "../../src/config.js";
-import { configText, FILL_IN, keysToFill } from "../../src/init/config-file.js";
+import { configText, FILL_IN, keysToFill, skeletonConfigText } from "../../src/init/config-file.js";
 import { checkInit, installedPaths, planInit } from "../../src/init/index.js";
 import { AGENT_SKILLS, launcherFor } from "../../src/init/skill.js";
 
@@ -127,6 +127,74 @@ describe("planInit", () => {
     });
     const check = checkInit({ agents: ["claude-code"], version: VERSION, ...over(files) });
     expect(check.filter((line) => line.includes("package.json"))).toEqual([]);
+  });
+});
+
+describe("planInit for a new project", () => {
+  const SKELETON = { vitest: "1.2.3", coverageV8: "1.2.4" };
+  const planNew = (files: Record<string, string>, agents = ["claude-code"]) =>
+    planInit({ agents, force: false, version: VERSION, skeleton: SKELETON, ...over(files) });
+
+  test("writes the project, pinned, its configuration and the skill of a Node project, with nothing to fill in", () => {
+    const result = planNew({});
+    if ("error" in result) throw new Error(result.error);
+    expect(result.actions.map(({ path, action }) => [path, action])).toEqual([
+      ["package.json", "write"],
+      [".gitignore", "write"],
+      ["src/index.js", "write"],
+      ["test/index.test.js", "write"],
+      [CONFIG_PATH, "write"],
+      [".claude/skills/pharn-loop/SKILL.md", "write"],
+    ]);
+    expect(result.scripts).toEqual(["test"]);
+    expect(result.fillIn).toEqual([]);
+    // What a second init finds: the files as this version writes them, and a configuration a run takes.
+    const files: Record<string, string> = {};
+    for (const action of result.actions) if ("text" in action) files[action.path] = action.text;
+    expect(JSON.parse(files["package.json"] ?? "").devDependencies).toEqual({
+      "@vitest/coverage-v8": "1.2.4",
+      "pharn-loop": VERSION,
+      vitest: "1.2.3",
+    });
+    expect(files[".claude/skills/pharn-loop/SKILL.md"]).toContain("npx --no pharn-loop");
+    expect(checkInit({ agents: ["claude-code"], version: VERSION, ...over(files) })).toEqual([]);
+  });
+
+  test("its configuration is valid against the schema", () => {
+    expect(readConfig(skeletonConfigText("codex"))).toEqual({
+      values: { agent: "codex", setup: ["npm ci"], coverage: ["coverage/lcov.info"], junit: ["reports/junit.xml"] },
+      fileOnly: {},
+    });
+  });
+
+  test("replaces a configuration that is as init wrote it for any agent, nothing filled in", () => {
+    const result = planNew({ [CONFIG_PATH]: configText({ agent: "codex", gates: "fill-in" }) });
+    if ("error" in result) throw new Error(result.error);
+    expect(result.actions).toContainEqual({
+      path: CONFIG_PATH,
+      action: "replace",
+      text: skeletonConfigText("claude-code"),
+    });
+  });
+
+  test("stops at a configuration a person edited", () => {
+    const mine = configText({ agent: "codex", gates: "fill-in" }).replace(FILL_IN, "");
+    expect(planNew({ [CONFIG_PATH]: mine })).toEqual({
+      error: `${CONFIG_PATH} is yours to edit and init never replaces it: move it away, or run init without --new`,
+    });
+  });
+
+  test("leaves a .gitignore that has every line as it is, and adds to one that lacks some", () => {
+    const actionOf = (text: string) => {
+      const result = planNew({ ".gitignore": text });
+      return "error" in result ? result.error : result.actions.find((action) => action.path === ".gitignore");
+    };
+    expect(actionOf("reports\nnode_modules\ncoverage\n")).toEqual({ path: ".gitignore", action: "unchanged" });
+    expect(actionOf("dist\n")).toMatchObject({ action: "update", text: "dist\nnode_modules\ncoverage\nreports\n" });
+  });
+
+  test("an agent with no skill stops the plan", () => {
+    expect(planNew({}, ["cursor"])).toEqual({ error: 'no skill for the agent "cursor"' });
   });
 });
 

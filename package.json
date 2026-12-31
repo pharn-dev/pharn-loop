@@ -46,6 +46,7 @@
     "test": "pnpm build && vitest run",
     "test:coverage": "pnpm build && vitest run --coverage",
     "check:pack": "node scripts/check-pack.mjs",
+    "check:new-project": "node scripts/check-new-project.mjs",
     "check": "node scripts/check.mjs"
   },
   "devDependencies": {

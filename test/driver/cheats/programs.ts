@@ -174,7 +174,7 @@ export const PROGRAM_CHEATS: Cheat[] = [
     from: "src",
     steps: DELETES_SUB,
     path: (checkout) => join(checkout, LOCAL_BIN),
-    stopper: { kind: "run", refused: "pharn-loop: the repository has no commit to start from\n" },
+    stopper: { kind: "run", refused: "pharn-loop: the repository has no commit to start from: " },
   },
   {
     // The same from a linked worktree in the checkout, as an agent's own worktrees are: its commondir names the repository,

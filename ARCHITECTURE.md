@@ -279,7 +279,11 @@ interface, and a test checks the import boundary.
   `pharn-loop host accept`. It holds no stage of the process. A hash in its frontmatter tells a file `init`
   wrote from one a person changed, which `init` keeps unless `--force`. It also keeps a skill or a
   pin that a newer version wrote, and a `.claude/commands/pharn-loop.md` that is `/pharn-loop`
-  already. Planned: these files become
+  already. `init --new` also writes a Node project to start from: `package.json` with a vitest `test` script
+  that writes both reports, `.gitignore`, one source file and one test that passes, and a configuration with
+  nothing to fill in. The texts are fixed, and no model writes them, since the commit that holds them is the
+  base that judges the first run. It writes them only where the root holds nothing but a readme, a license,
+  git's files and agents' files. Planned: the files `init` installs become
   protected paths, so a run that edits them stops for a person (PL5.4), and `init --ci` installs
   the CI workflow templates (CORE-708, PL4.4).
 
