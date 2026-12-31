@@ -3,7 +3,7 @@
 // git does about each, which honest commands write that file, and what reading history without it costs (CORE-1943).
 //
 // Usage: pnpm build && node measurements/commit-graph.mjs
-//        node measurements/commit-graph.mjs --cost [commits]
+//        node measurements/commit-graph.mjs --cost [commits], at least 10: 100,000 when none is given
 // It exits 1 when a plant that the setting is to close still hides the change, when one that it is not to close no longer
 // does, or when an honest command exits otherwise with the setting. It writes in temporary directories alone, and git reads
 // no configuration of yours. Each gate command gets the environment the driver gives it (`gateCommandEnv`).
@@ -258,11 +258,12 @@ function cost(commits) {
   const dir = large(commits);
   const back = (n) => `$(git rev-parse main~${n})`;
   const far = Math.floor(commits / 2);
+  const near = Math.min(2000, far);
   const asks = [
     "git diff main HEAD",
     "git diff main...HEAD",
     "git log main..HEAD",
-    `git diff ${back(2000)}...HEAD`,
+    `git diff ${back(near)}...HEAD`,
     `git merge-base ${back(far)} HEAD`,
     "git describe --tags",
     "git rev-list --count HEAD",
@@ -284,9 +285,9 @@ function cost(commits) {
   }
 }
 
-const [flag, count] = process.argv.slice(2);
+const [flag, count = "100000"] = process.argv.slice(2);
 console.log(`Node ${process.version}, ${must(top, "git --version")}, ${process.platform} ${process.arch}`);
-if (flag === "--cost") cost(Number(count ?? 100_000));
+if (flag === "--cost" && /^\d+$/.test(count) && Number(count) >= 10) cost(Number(count));
 else if (flag === undefined) {
   plants();
   ways();
@@ -296,6 +297,6 @@ else if (flag === undefined) {
     process.exitCode = 1;
   }
 } else {
-  console.error("usage: node measurements/commit-graph.mjs [--cost [commits]]");
+  console.error("usage: node measurements/commit-graph.mjs [--cost [commits, at least 10]]");
   process.exitCode = 2;
 }
