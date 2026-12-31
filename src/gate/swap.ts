@@ -22,6 +22,7 @@ import { removeSwap, swapPath } from "../work-tree-files.js";
 import { foldsLetterCase } from "../worktree-path.js";
 import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
 import { nulFields, readGit } from "./git-read.js";
+import { putBackJunit } from "./junit.js";
 import { namedObjects } from "./pharn-guard.js";
 import { type Sandboxed, sandboxed, sandboxName } from "./sandbox.js";
 import { shellWord, simpleWords } from "./shell.js";
@@ -29,10 +30,11 @@ import { shellWord, simpleWords } from "./shell.js";
 // The swap check (CORE-685): after the run's last green check, the tests the run added or changed run on the base code.
 // The check is pharn-guard's (`pharn-guard test --swap-check`), the one definition of its four results; the loop calls it
 // and maps its result to a stop. It is called in its base-only mode (`--swap-head-junit`): the loop's gate has just run
-// the tests on the head and written their JUnit reports, so pharn-guard reads the head's results from them and runs the
-// test command once, in a temporary worktree at the run's base with the changed test and support files laid over it, with
-// only those files appended. Its command is built from the run's base, JUnit paths, report path and the words of the test
-// command only: no task text and no agent output reaches it.
+// the tests on the head and written their JUnit reports, which the port puts back as the test command left them
+// (junit.ts). So pharn-guard reads the head's results from them and runs the test command once, in a temporary worktree
+// at the run's base with the changed test and support files laid over it, with only those files appended. Its command
+// is built from the run's base, JUnit paths, report path and the words of the test command only: no task text and no
+// agent output reaches it.
 // pharn-guard runs the test command without a shell and appends the files as words, and it finds the runner by the words'
 // names. So the test command goes to it as the words sh would run, only when it is one simple command (`simpleWords`): a
 // command that is not, such as `a && b`, is never handed on as `sh -c`, where pharn-guard could take a word for a runner
@@ -91,21 +93,28 @@ export function swapSeconds(baseTimeoutMs: number): number {
 /**
  * The arguments of `pharn-guard test` for the swap check in its base-only mode: each JUnit file as the base run's report
  * and as the head's results, the run's base, the report's path and the base run's limit, then `--` and the test
- * command's words, to which pharn-guard appends the changed test files.
+ * command's words, to which pharn-guard appends the changed test files. The reports that were kept come first, for the
+ * head and for the base run: pharn-guard reads only so many bytes in all, and a test or a gate command could fill them
+ * with another report.
  */
 export function swapArgs(
-  request: Pick<SwapRequest, "base" | "junit" | "reportPath" | "baseTimeoutMs">,
+  request: Pick<SwapRequest, "base" | "junit" | "kept" | "reportPath" | "baseTimeoutMs">,
   words: readonly string[],
 ): string[] {
+  const isKept = (index: number): boolean => (request.kept[index] ?? null) !== null;
+  const ordered = [
+    ...request.junit.filter((_, index) => isKept(index)),
+    ...request.junit.filter((_, index) => !isKept(index)),
+  ];
   return [
     "test",
-    ...request.junit.flatMap((path) => ["--junit", path]),
+    ...ordered.flatMap((path) => ["--junit", path]),
     "--swap-check",
     "--swap-base",
     request.base,
     "--swap-report",
     request.reportPath,
-    ...request.junit.flatMap((path) => ["--swap-head-junit", path]),
+    ...ordered.flatMap((path) => ["--swap-head-junit", path]),
     "--swap-timeout",
     String(swapSeconds(request.baseTimeoutMs)),
     "--",
@@ -235,6 +244,8 @@ export function createSwapPort(
         return { why, failed: { what: why } };
       }
       if (changesFiltered(copied.git, request.cwd, request.base, filters)) return { off: "filtered-file" };
+      const notPutBack = putBackJunit(request);
+      if (notPutBack !== null) return { why: notPutBack, failed: { what: notPutBack } };
       const env = { ...copied.git.env, RUNNER_TEMP: realpathSync.native(dir) };
       const script = join(env.RUNNER_TEMP, BASE_RUN);
       // The sandbox pins the run's worktree, as for the gate commands; pharn-guard itself makes and removes the base tree,

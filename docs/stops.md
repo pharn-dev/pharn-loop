@@ -67,7 +67,7 @@ No agent has started yet.
 | `gate-error`             | A check could not start, or it left a process running that may be yours. | Check that the command exists and that `setup` installs it. When the stop names a process, have the check stop it. |
 | `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check), or a process was left running there. | Read what it printed. After the swap check, the stop's line says why too.     |
 | `git-error`              | A Git step failed, or left something the driver does not trust.   | Read the stop's line. It names the step and says why.                         |
-| `report-error`           | A report could not be kept or removed.                            | Check the disk and the permissions.                                           |
+| `report-error`           | A report could not be kept or removed.                            | Read the stop's line: it names the report and says why. Check the disk and the permissions. When the report is not there or is too large, have the test command write it each time, or the tests print less. |
 | `interrupted-agent-turn` | The driver was killed while the agent worked.                     | Start a new run. The work it left is in the worktree.                         |
 
 ## The driver was killed

@@ -444,6 +444,7 @@ describe("the store", () => {
     expect(() => runs.transcriptPath(id, 2)).toThrow(linked);
     expect(() => runs.reportPath(id, 2)).toThrow(linked);
     expect(() => runs.baseCoveragePath(id)).toThrow(linked);
+    expect(() => runs.junitPath(id, 0)).toThrow(linked);
     expect(() => runs.remove(id)).toThrow(linked);
     expect(readdirSync(away)).toEqual(["state.json"]);
     // The runs' directory as a link, with the run's own directory back in it: refused the same way.

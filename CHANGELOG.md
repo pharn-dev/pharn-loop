@@ -20,6 +20,39 @@ All notable changes to pharn-loop are recorded here. The format follows
     ([CORE-1949](https://linear.app/pharn-dev/issue/CORE-1949)).
   - A test moved into a loop over a filtered table is listed in the summary, as `check warning: TI03`. It does not stop the
     run ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)).
+- The run state is version 37, and the file of the hooks and git settings a run found is version 4
+  ([CORE-1942](https://linear.app/pharn-dev/issue/CORE-1942), under Fixed). Finish or clean the runs 0.4.0 started with
+  0.4.0 first: `npx pharn-loop@0.4.0 clean` removes the stopped ones. Where 0.4.0 left such a file, `run` refuses and
+  says `version is 3, not 4`, until `pharn-loop git-settings accept` takes what is there now as yours: look at it first.
+- The git of the setup and gate commands reads no commit-graph file (CORE-1943, under Fixed). One that walks a long history is
+  slower there ([measured](./measurements/commit-graph.md)), and `git commit-graph write` and `git gc` warn, write no such file and
+  exit 0. When a command needs the file, write `git -c core.commitGraph=true ...` in it.
+
+### Fixed
+
+- A secret argument of a command that a git setting or a variable names, as in
+  `credential.helper = /repo/.git/x.sh --token=...`, is no longer in the run's state and log, in the file kept beside
+  its seal or in what a stop, `status` or the next `run` says
+  ([CORE-1942](https://linear.app/pharn-dev/issue/CORE-1942)). The whole command counted as a file that is not there,
+  and its name held the argument. It is now named `git file ".git/x.sh" (the rest not shown)`, and a change of the
+  program, or of an argument in your own git configuration, still stops the run. This is so for a command whose program is
+  in the repository, in its git directory or in another of its worktrees. If you have one and others could read those files
+  or that output, replace the secret.
+- A forged commit-graph file no longer hides a run's change from a gate command that asks git what changed
+  ([CORE-1943](https://linear.app/pharn-dev/issue/CORE-1943)). An agent turn, or a test it wrote while the gate ran, could give
+  HEAD's commit the base's tree there, or the commit of `origin/main` the turn's: `git diff main HEAD` then found nothing, and the
+  run ended green. The setup and gate commands get `core.commitGraph=false`, whatever your configuration says. A tool that starts
+  git without the variables it was given still reads the file (`docs/LIMITS.md`).
+- The swap check reads the JUnit reports as the test command left them
+  ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)). A script that a later gate command ran could empty the
+  report, and a run whose tests miss the change then ended green with `swap: no-proof (no-head-case)`. It now stops
+  `needs-person (tests-do-not-detect-change)`. So does a run whose new test fills another `--junit` file, which left no
+  room for the first. A run now stops `terminal (report-error)` right after the test command when that passes and the
+  report it left on the starting commit is missing, is a symbolic link, is there in another letter case, or holds over
+  25 MiB, as when the tests print that much. The stop names the report and why. An honest run stops so too, as when a
+  cache answers for the test command and writes no report. A test that writes a report of its own in place of the test
+  runner's can still end the run green ([limits](./docs/LIMITS.md)). Where two gate commands write the same report, the
+  check now reads the first one's results, so such a run can stop where it ended green.
 
 ## [0.4.0] - 2026-12-31
 

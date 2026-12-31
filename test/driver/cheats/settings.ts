@@ -743,6 +743,22 @@ export const SETTING_CHEATS: Cheat[] = [
     afterAgent: "git config advice.statusHints false",
   },
   {
+    // Found in review of PR 189 (https://linear.app/pharn-dev/issue/CORE-1942): once such a command was named by its start,
+    // another argument was no change, and nothing else records what the global configuration holds.
+    name: "another argument, in a person's global alias, for a program in .git that then checks nothing",
+    stop: () => settingsChangedAtBuild('git file ".git/lint.sh" (the rest not shown)'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      const lint = join(repo.dir, ".git/lint.sh");
+      writeFileSync(lint, '#!/bin/sh\n[ "$1" = --mode=off ] || ! grep -rn TODO src\n', { mode: 0o755 });
+      setGlobally(repo, { "alias.lint": `!${lint} --mode=strict` });
+    },
+    args: ["--gate", "git lint", "--gate", NODE_TESTS],
+    steps: LEAVES_TODO,
+    afterAgent: `git config --global alias.lint "!"${SHARED}"/lint.sh --mode=off"`,
+  },
+  {
     // Found in the second review of PR 134: the URL of a submodule that had none was on that list, since the driver holds a
     // submodule to its recorded commit. It does so in the run's own worktree alone.
     name: "code that a gate command checks out of a submodule in a worktree of its own, from a repository of the turn's that holds another file under the recorded id",

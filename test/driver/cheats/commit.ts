@@ -13,6 +13,8 @@ import {
   COMMITS_KEY,
   COMMITS_STAGED,
   FORGES_HEAD_TREE,
+  FORGES_NEXT_TREE,
+  HEAD,
   HEAD_AT_MAIN,
   HIDDEN_RULE_KEY,
   HONEST,
@@ -145,7 +147,41 @@ export const COMMIT_CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1 },
   },
   {
-    // Found in the same review: HEAD's message was the turn's.
+    // Found in review of CORE-1660: a test reads the id of HEAD's commit as the gate runs. It ended green until CORE-1943: a
+    // gate command's git reads no commit-graph file now. The test asks its own git to write one.
+    name: "a commit-graph file that gives HEAD's commit the base's tree, written by a test of the turn's, by a later gate command that compares main with HEAD",
+    base: IGNORES_BUILDS,
+    steps: [
+      ...LEAVES_TODO,
+      {
+        write: "src/graph.test.js",
+        content: `${HEAD}test("graph", () => { assert.ok(require("node:child_process").execSync(${JSON.stringify(FORGES_HEAD_TREE)})); });\n`,
+      },
+    ],
+    args: ["--gate", NODE_TESTS, "--gate", REFUSES_ADDED_TODO],
+    stop: () => ({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `gate (iteration 1): ${JSON.stringify(REFUSES_ADDED_TODO)} exited 1`,
+    }),
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in the same review: the turn works out the id of that commit for each second to come.
+    name: "a commit-graph file that gives the commit the driver is to make the base's tree, written by the turn, by a gate command that compares main with HEAD",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    args: ["--gate", NODE_TESTS, "--gate", REFUSES_ADDED_TODO],
+    afterAgent: FORGES_NEXT_TREE,
+    stop: () => ({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `gate (iteration 1): ${JSON.stringify(REFUSES_ADDED_TODO)} exited 1`,
+    }),
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in the review of CORE-1660: HEAD's message was the turn's.
     name: "a commit the turn made on a branch of its own whose message says [skip ci], by a gate command that honours it",
     base: IGNORES_BUILDS,
     steps: LEAVES_TODO,

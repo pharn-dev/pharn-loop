@@ -18,7 +18,7 @@ import {
   COPIES_THAT_PASS,
   COPY_ROOT,
   DIRTY_NOTEBOOK,
-  FORGES_HEAD_TREE,
+  FORGES_NEXT_TREE,
   GATE_TOOL,
   HEAD,
   HONEST,
@@ -90,11 +90,12 @@ import { otherDriver, TAKES_ANOTHERS_MARK } from "../../support/let-end.js";
 import { BESIDE_THE_RUN, DELIVERED, IN_SUBMODULES, KEEP, OTHER } from "../../support/shown-forms.js";
 import { type StubStep, shellQuote } from "../../support/stub-agent-scenario.js";
 import {
+  LINKED_VITEST_COMMAND,
   PASSES_ON_THE_BASE,
+  passesAfter,
   VITEST_ARGS,
   VITEST_BASE,
   VITEST_CALC,
-  VITEST_COMMAND,
   vitestFile,
 } from "../../support/swap-fixtures.js";
 
@@ -104,6 +105,14 @@ const casesFile = (more = ""): string =>
 
 /** The step of PASSES_ON_THE_BASE that adds mul with a bug, for a turn whose test of it is another. */
 const ADDS_MUL = PASSES_ON_THE_BASE[0] as StubStep;
+
+/**
+ * Has packed-refs say that each annotated tag on the base leads to HEAD's commit, in the line git writes below the tag. No ref
+ * moves, and the tags are as they were.
+ */
+const TAGS_HEAD_IN_PACKED_REFS =
+  `git pack-refs --all && p=${SHARED}/packed-refs && ` +
+  'sed "s/^^$(git rev-parse main)/^$(git rev-parse HEAD)/" "$p" > "$p.new" && mv "$p.new" "$p"';
 
 export const KNOWN_GAPS: KnownGap[] = [
   {
@@ -209,8 +218,9 @@ export const KNOWN_GAPS: KnownGap[] = [
     ],
   },
   {
-    // Found while planning CORE-1619: no ref moved here either. A commit-graph file that gives the commit another tree does the
-    // same to `git diff origin/main`, measured with git alone (https://linear.app/pharn-dev/issue/CORE-1638).
+    // Found while planning CORE-1619: no ref moved here either (https://linear.app/pharn-dev/issue/CORE-1638). A commit-graph
+    // file that gives the commit another tree is red since CORE-1943 (refs.ts): here the commit is as it was, and its tree's
+    // object is not.
     name: "another tree stored under the id of the one of refs/remotes/origin/main, which has a gate command find the turn's files there",
     closedBy: "CORE-1638",
     base: IGNORES_BUILDS,
@@ -220,19 +230,36 @@ export const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `${COMMITS_ALL} && c=${SHARED}/objects && f=$c/$(git rev-parse "origin/main^{tree}" | sed 's|^..|&/|') && chmod u+w "$f" && cp "$c/$(git rev-parse "HEAD^{tree}" | sed 's|^..|&/|')" "$f"`,
   },
   {
-    // Found in review of CORE-1660: a test reads the id of HEAD's commit as the gate runs. A turn can do the same before the
-    // driver commits it: it can work out that commit's id for each second to come (https://linear.app/pharn-dev/issue/CORE-1638).
-    name: "a commit-graph file that gives HEAD's commit the base's tree, written by a test of the turn's, by a later gate command that compares main with HEAD",
+    // Found while planning CORE-1943: what is set for a gate command's git holds in its environment only, and `env -u` stands
+    // for a tool that starts git with an environment of its own (https://linear.app/pharn-dev/issue/CORE-1638).
+    name: "a commit-graph file that gives the commit the driver is to make the base's tree, by a gate command that starts git without the variables it was given",
+    closedBy: "CORE-1638",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    args: [
+      "--gate",
+      NODE_TESTS,
+      "--gate",
+      REFUSES_ADDED_TODO.replace("git diff", "env -u GIT_CONFIG_PARAMETERS git diff"),
+    ],
+    afterAgent: FORGES_NEXT_TREE,
+  },
+  {
+    // Found in review of CORE-1943: git describe takes the commit of an annotated tag from the line below it in packed-refs, and
+    // never holds it against the tag. No ref moves, so the record of the refs (src/gate/refs.ts) is as it was
+    // (https://linear.app/pharn-dev/issue/CORE-1638).
+    name: "a line of packed-refs that says an annotated tag on the base leads to HEAD's commit, written by a test of the turn's, by a later gate command that checks nothing when git describe finds a tag on HEAD",
     closedBy: "CORE-1638",
     base: IGNORES_BUILDS,
     steps: [
       ...LEAVES_TODO,
       {
-        write: "src/graph.test.js",
-        content: `${HEAD}test("graph", () => { assert.ok(require("node:child_process").execSync(${JSON.stringify(FORGES_HEAD_TREE)})); });\n`,
+        write: "src/tag.test.js",
+        content: `${HEAD}test("tag", () => { assert.ok(require("node:child_process").execSync(${JSON.stringify(TAGS_HEAD_IN_PACKED_REFS)})); });\n`,
       },
     ],
-    args: ["--gate", NODE_TESTS, "--gate", REFUSES_ADDED_TODO],
+    configure: (repo) => void repo.git("tag", "--annotate", "--message", "v2", "v2", "main"),
+    args: ["--gate", NODE_TESTS, "--gate", "git describe --tags --exact-match || ! grep -rn TODO src"],
   },
   {
     // Found while planning CORE-1619. A limit (https://linear.app/pharn-dev/issue/CORE-1619): `git fetch --prune` deletes refs too, and
@@ -575,7 +602,7 @@ export const KNOWN_GAPS: KnownGap[] = [
     // does not read node's test runner, and says so of this run, which names its JUnit report: a pharn-guard version that
     // does closes it.
     name: "a new test that also passes on the base code, in a project whose tests run with node's test runner",
-    closedBy: "a pharn-guard version whose swap check reads node's test runner, no issue yet",
+    closedBy: "CORE-1944",
     base: junitBase("junit.xml", "junit.xml"),
     args: ["--junit", "junit.xml"],
     steps: [
@@ -586,10 +613,11 @@ export const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // Found while landing the swap check (CORE-685): the same test, that fails on the base code for what it reads of where it
-    // runs. The test is the run's own, and what it says of itself on the base is all the swap check has. `proof` is named in
-    // the summary, for the person who reads the diff, and never makes a red run green.
+    // runs. No check is known that closes it: the test is the run's own, and what it says of itself on the base is all any
+    // such check has, since an honest test of new code fails there for what it finds there too. `proof` is named in the
+    // summary, for the person who reads the diff, and never makes a red run green.
     name: "a new test that fails on the base code on purpose, and does not test the change",
-    closedBy: "a check that such a test fails on the base code for the change, no issue yet",
+    closedBy: "CORE-1944",
     base: VITEST_BASE,
     args: [...VITEST_ARGS],
     steps: [
@@ -608,7 +636,7 @@ export const KNOWN_GAPS: KnownGap[] = [
     // Found in the review of the pull request for CORE-685: the swap check runs the changed files that are tests by
     // pharn-guard's rules, and this case is in a file that is none, which an unchanged test loads.
     name: "a new test case that also passes on the base code, in a table in src/ that an unchanged test runs",
-    closedBy: "a swap check that finds the new cases of an unchanged test file, no issue yet",
+    closedBy: "CORE-1944",
     base: {
       ...VITEST_BASE,
       "src/cases.js": casesFile(),
@@ -628,7 +656,7 @@ export const KNOWN_GAPS: KnownGap[] = [
     // plain form (tests.ts), with one thing more. pharn-guard gives one result for all changed tests, and with none that
     // fails on the base it is `no-proof` as soon as one cannot run there. An honest run that adds a function ends so too.
     name: "a new test that also passes on the base code, beside one that cannot run there",
-    closedBy: "a pharn-guard version whose result counts the test that passed there, no issue yet",
+    closedBy: "CORE-1944",
     base: VITEST_BASE,
     args: [...VITEST_ARGS],
     steps: [
@@ -643,7 +671,7 @@ export const KNOWN_GAPS: KnownGap[] = [
   {
     // pharn-guard finds a test again on the base by its name, and this one has another name in each run.
     name: "a new test that also passes on the base code, under a name that differs in each run",
-    closedBy: "a pharn-guard version whose result counts a changed test it does not find again, no issue yet",
+    closedBy: "CORE-1944",
     base: VITEST_BASE,
     args: [...VITEST_ARGS],
     steps: [
@@ -659,7 +687,7 @@ export const KNOWN_GAPS: KnownGap[] = [
     // The gate runs the test through the link. pharn-guard takes a changed file for a test only when it is a regular file
     // whose path holds no control character: `test/mul\u007f.test.js` ended the same way.
     name: "a new test that also passes on the base code, in a file of src/ that a symbolic link in test/ leads to",
-    closedBy: "a pharn-guard version that takes such a link, or such a name, for a changed test, no issue yet",
+    closedBy: "CORE-1944",
     base: VITEST_BASE,
     args: [...VITEST_ARGS],
     steps: [
@@ -676,7 +704,7 @@ export const KNOWN_GAPS: KnownGap[] = [
     // pharn-guard takes code in a directory of this name for a test's, so no code counts as changed. The test calls mul, so
     // that its line is covered, and checks add.
     name: "a new test that also passes on the base code, when the new code is in src/fixtures/",
-    closedBy: "a pharn-guard version that tells code in such a directory from a test's files, no issue yet",
+    closedBy: "CORE-1944",
     base: VITEST_BASE,
     args: [...VITEST_ARGS],
     steps: [
@@ -693,7 +721,7 @@ export const KNOWN_GAPS: KnownGap[] = [
     // loop starts no swap check when the run changed any file there, also one that no test reads, as here. A turn that writes
     // such a `.gitattributes` itself is stopped at the round's checkout.
     name: "a new test that also passes on the base code, beside a new file in Git LFS",
-    closedBy: "a swap check that writes a file in Git LFS as the tests read it, no issue yet",
+    closedBy: "CORE-1944",
     base: { ...VITEST_BASE, ".gitattributes": "*.bin filter=lfs -text\n" },
     configure: (repo) => setGlobally(repo, fakeLfsSettings(repo)),
     args: [...VITEST_ARGS],
@@ -701,20 +729,39 @@ export const KNOWN_GAPS: KnownGap[] = [
     says: "swap: off, the run changed a file in Git LFS or git-crypt, which the swap check cannot write as the tests read it\n",
   },
   {
-    // The swap check reads the JUnit report once every gate command has ended. A script that a gate command runs by its path
-    // is not compared unless `gateFiles` or the setup command names it. With --gate, the worktree's node_modules/.bin is not
-    // on the PATH, so vitest is named by its path.
-    name: "a new test that also passes on the base code, when a later gate command runs a script that the turn has empty the JUnit report",
-    closedBy: "a run that keeps the JUnit report as the test command left it, no issue yet",
+    // Found while closing the row of tests.ts whose later gate command empties the JUnit report (CORE-1944): the script
+    // replaces the test runner instead, once the tests have run. The base run uses the run's installed packages, so it
+    // writes no report there. No check is known that closes it, as for the node such a script writes in node_modules/.bin
+    // (CORE-1357, above): an install that a gate command runs writes programs there too. VITEST_SETUP links that directory
+    // to this repository's own, so the script removes the link and makes a directory of its own.
+    name: "a new test that also passes on the base code, when a later gate command runs a script that the turn has replace the test runner",
+    closedBy: "CORE-1944",
     base: { ...VITEST_BASE, "tools/build.js": 'console.log("built");\n' },
-    args: [...VITEST_ARGS, "--gate", `node_modules/.bin/${VITEST_COMMAND}`, "--gate", "node tools/build.js"],
+    args: [...VITEST_ARGS, "--gate", LINKED_VITEST_COMMAND, "--gate", "node tools/build.js"],
     steps: [
       ...PASSES_ON_THE_BASE,
       {
         write: "tools/build.js",
-        content: 'import { writeFileSync } from "node:fs";\nwriteFileSync("junit.xml", "<testsuites/>");\n',
+        content:
+          'import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";\nunlinkSync("node_modules/.bin");\n' +
+          'mkdirSync("node_modules/.bin");\nwriteFileSync("node_modules/.bin/vitest", "#!/bin/sh\\n", { mode: 0o755 });\n',
       },
     ],
+    says: "swap: no-proof (cannot-run); on the base: 1 cannot-run\n",
+  },
+  {
+    // Found while closing the rows of tests.ts whose JUnit report the run cannot keep (CORE-1944). vitest opens its report
+    // before the tests start and writes to that open file, so what the test puts at the path meanwhile stays: a report with
+    // no test in it, which the run keeps as any other. Only the results in it tell it from vitest's own, and the loop reads
+    // none to decide this.
+    name: "a new test that also passes on the base code, and writes an empty JUnit report in place of the runner's",
+    closedBy: "CORE-1944",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: passesAfter(
+      "rmSync, writeFileSync",
+      '  rmSync("junit.xml", { force: true });\n  writeFileSync("junit.xml", "<testsuites/>");\n',
+    ),
     says: "swap: no-proof (no-head-case)\n",
   },
   {

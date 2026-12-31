@@ -76,7 +76,8 @@ A run ends green with any of these, so a green run alone does not say that its t
 
 It needs a JUnit report that [`junit`](./configuration.md) names, and a test command that is vitest, jest or
 pytest, written as one command: `vitest run --coverage`, not `npm run build && vitest run`. Only the first
-check that writes a JUnit report runs on the old code, so the tests of a second suite do not.
+check that writes a JUnit report runs on the old code, so the tests of a second suite do not. The run keeps
+that report as the check left it, so a script that a later check runs cannot change it.
 
 The old code runs with the run's packages. When a fix only upgrades a package and adds a test of it, that test
 passes there too, and the run stops for you. `swap dependencies:` in the summary says when a lockfile changed and

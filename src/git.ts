@@ -231,8 +231,8 @@ const AS_RECORDED = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(devNull,
 
 /**
  * The same, as settings. Git 2.36 to 2.41 reads `core.useReplaceRefs` after GIT_NO_REPLACE_OBJECTS, so a turn that sets
- * it in the repository turns the refs on again there. The commit-graph file holds a copy of each commit's parents, which
- * git reads in the commit's place without comparing the two.
+ * it in the repository turns the refs on again there. The commit-graph file holds a copy of each commit's tree and parents,
+ * which git reads in the commit's place without comparing the two.
  */
 const AS_RECORDED_SETTINGS = [
   ["core.useReplaceRefs", "false"],
@@ -498,7 +498,7 @@ export function useRecordedGit(env: NodeJS.ProcessEnv, git: string | null): () =
  * up in the run's worktree: not git (gitProgram), nor one that git or pharn-guard starts. The driver's own calls still
  * read the repository's attributes and configuration, but a round's checkout and every tree id run no filter but those a run
  * recorded (filtersOff): pharn-guard and the check's own git calls read neither (src/gate/git-dir.ts). The setup and
- * gate commands get what stepEnv makes of `env`, and the agent what agentEnv does.
+ * gate commands get what gateCommandEnv makes of `env` (src/command-ports.ts), and the agent what agentEnv does.
  */
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = withSettings({ ...env, ...AS_RECORDED }, AS_RECORDED_SETTINGS);
@@ -1508,10 +1508,14 @@ function programListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly s
 }
 
 /**
- * What the setup command's git reads each commit with: a clone it makes of a repository on this machine gets the
- * commit-graph file of that one, which can give a commit another tree, and no round has made that clone again (CORE-1375).
+ * `env` in which git reads each commit from its object, and none of a repository's commit-graph files: git's own copy of
+ * each commit's tree, parents and changed paths, which it compares with nothing. A turn can write one, and a test it wrote
+ * can as the gate runs (CORE-1943); a clone the setup command makes of a repository on this machine gets that one's, and no
+ * round has made that clone again (CORE-1375). The files are not compared after a step: `git gc` writes them too.
  */
-const CLONED_AS_RECORDED = [["core.commitGraph", "false"]] as const;
+export function withoutCommitGraph(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return withSettings(env, [["core.commitGraph", "false"]]);
+}
 
 /** The settings that name a program `git submodule update` starts in the superproject, or a git directory it runs in. */
 const SETUP_PROGRAMS = "^(submodule\\..*\\.(update|gitdir)|core\\.fsmonitor)$";
@@ -1533,7 +1537,7 @@ export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.Pro
     const own = ["rev-parse", "--absolute-git-dir"];
     return join(outputOf(own, spawnGit(cwd, own, { env: judged })).replace(/\n$/, ""), "modules");
   };
-  return withSettings(env, [...CLONED_AS_RECORDED, ...setupSettings(listed, modules)]);
+  return withSettings(withoutCommitGraph(env), setupSettings(listed, modules));
 }
 
 /**

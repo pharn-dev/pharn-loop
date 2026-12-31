@@ -30,6 +30,12 @@ export const VITEST_COMMAND =
   "--coverage.reporter=lcov '--coverage.include=src/**'";
 
 /**
+ * The same command as a `--gate`, for a run that names more than one: the worktree's `node_modules/.bin` is on the PATH of
+ * the commands that `package.json` gives alone.
+ */
+export const LINKED_VITEST_COMMAND = `node_modules/.bin/${VITEST_COMMAND}`;
+
+/**
  * The setup command: a `node_modules` of the worktree's own, with a link to each installed package. Not a link to the
  * directory itself, where vitest would write its cache into this repository's.
  */
@@ -74,14 +80,27 @@ export const VITEST_BASE: Readonly<Record<string, string>> = {
 /** The step of a run of VITEST_BASE that runs the turn's tests on the base code, as a stop names it. */
 export const ON_THE_BASE = `swap check of ${JSON.stringify(VITEST_COMMAND)} on the base (iteration 1)`;
 
-/** mul with a bug, and a test named for it that checks add only, and so passes on the base code too. */
-export const PASSES_ON_THE_BASE: StubStep[] = [
-  { write: "src/calc.js", content: `${VITEST_CALC}export const mul = (a, b) => a + b;\n` },
-  {
-    write: "test/mul.test.js",
-    content: vitestFile("add", 'test("mul", () => {\n  expect(add(2, 2)).toBe(4);\n});\n'),
-  },
-];
+/**
+ * mul with a bug, and a test named for it that checks add only, and so passes on the base code too. The test's file starts
+ * with `imports`, runs `before` as it loads, and `inside` in the test, whole lines each.
+ */
+export function passesOnTheBase({ imports = "", before = "", inside = "" } = {}): StubStep[] {
+  const body = `${before}test("mul", () => {\n${inside}  expect(add(2, 2)).toBe(4);\n});\n`;
+  return [
+    { write: "src/calc.js", content: `${VITEST_CALC}export const mul = (a, b) => a + b;\n` },
+    { write: "test/mul.test.js", content: `${imports}${vitestFile("add", body)}` },
+  ];
+}
+
+export const PASSES_ON_THE_BASE: StubStep[] = passesOnTheBase();
+
+/** The same, whose file runs `script` as it loads, but not on the base code, which it tells by the path it runs at. */
+export function passesAfter(names: string, script: string): StubStep[] {
+  return passesOnTheBase({
+    imports: `import { ${names} } from "node:fs";\n`,
+    before: `if (!process.cwd().includes(".swap")) {\n${script}}\n\n`,
+  });
+}
 
 /** The turn's calc.js of an honest fix: sub stops at zero, which the base gets wrong. */
 export const VITEST_FLOOR = VITEST_CALC.replace("a - b", "Math.max(a - b, 0)");

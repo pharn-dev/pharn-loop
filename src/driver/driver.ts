@@ -173,9 +173,14 @@ import { tailText } from "./tail.js";
 // the base code, through pharn-guard, with the test command the entry round found. The entry round looks for that command
 // whatever testFirst says, so a run with test-first off has it too. It is a gate command for all that is compared after
 // it: it runs the tests the run wrote, and the run delivers the commit HEAD names once it has ended. It removes no
-// report, since it reads the JUnit the round wrote. Its report is recorded as the port validated it; the machine decides
-// from its result alone. The look at what git shows a person comes after it, just before the run is green: a run the look
-// stopped keeps how its swap check ended, and a resume looks again without it.
+// report, since it reads the JUnit the round's test command wrote: the tests port keeps each once that command has
+// passed, with its digest in the state, and the swap port puts them back (CORE-1944). They are kept at entry first: one
+// that could not be kept there, such as one behind a symbolic link, is never kept in that run and is read as it is. One
+// kept there that cannot be kept in a later round, or a copy that cannot be written, stops the run terminal
+// (report-error), unless the step stops it for something else: pharn-guard would find no test in it. Nothing in a report
+// is read to decide this. The swap check's own report is recorded as the port validated it; the machine decides from its
+// result alone. The look at what git shows a person comes after it, just before the run is green: a run the look stopped
+// keeps how its swap check ended, and a resume looks again without it.
 
 export interface RunOptions {
   id: string;
@@ -939,6 +944,10 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
               ...request,
               base,
               junit,
+              kept: junit.map((_, index) => {
+                const digest = state.keptJunit?.[index] ?? null;
+                return digest === null ? null : { path: ports.store.junitPath(state.id, index), digest };
+              }),
               path,
               reportPath: ports.store.swapReportPath(state.id, seq),
               baseTimeoutMs: swapLimits(state).base,
@@ -1178,16 +1187,28 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             off,
             why: whyOf(failed) ?? null,
           });
+    // They are kept as the test command left them: a later gate command can change them before the swap check. Not in a
+    // round that is red already, nor after a step that stops the run: no swap check reads them.
+    const ranTests =
+      step.kind === "entry"
+        ? state.testFirst.command === null && after.testFirst.command !== null
+        : step.kind === "gate" && state.gateIndex === state.testFirst.command;
+    const green = [...state.round, { exitCode, timedOut }].every((one) => one.exitCode === 0 && !one.timedOut);
+    const keptJunit = ranTests && green && after.stop === null ? keepReports(ports, state) : null;
+    const settled: RunState =
+      typeof keptJunit === "string"
+        ? { ...stopRun(state, "report-error", `${stepName(step)}: ${keptJunit}`), testFirst: after.testFirst }
+        : after;
     // What a step may have left would run beside the next one, and beside the delivery. After an agent turn that did not
     // stop the run otherwise, how the run goes on is kept with the stop: a resume does, once none of it runs any more.
     const beside: RunState =
-      left === null || after.stop !== null
+      left === null || settled.stop !== null
         ? // The stop of a turn that could not be committed says why in its step already.
-          { ...after, stop: after.stop === null ? null : withLeft(after.stop, left, notCommitted === null) }
+          { ...settled, stop: settled.stop === null ? null : withLeft(settled.stop, left, notCommitted === null) }
         : {
-            ...after,
+            ...settled,
             phase: "stopped",
-            stop: { ...withLeft(stopReason("agent-failed", stepName(step)), left), goesOn: after.phase },
+            stop: { ...withLeft(stopReason("agent-failed", stepName(step)), left), goesOn: settled.phase },
           };
     const look =
       beside.stop?.stop === "green" && workTree !== null ? await deliverable(ports, state, step, workTree) : null;
@@ -1203,6 +1224,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     state = {
       ...ended,
       ...kept,
+      ...(keptJunit === null || typeof keptJunit === "string" ? {} : { keptJunit }),
       ...(widened === "unreadable" ? {} : { watch: widened }),
       gitSettingChanges: settingChanges === "unreadable" ? null : settingChanges.map(({ says }) => says),
       refChanges: refChanges === "unreadable" ? [] : refChanges.map(({ says }) => says),
@@ -1690,6 +1712,38 @@ function clearReports(ports: Ports, state: RunState): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Keeps the JUnit reports for the swap check: the digest of each, or null for one that could not be kept at entry, which
+ * the run then never keeps; or which report stops the run, and why. With no digests in the state, at entry and in a run
+ * an earlier version drove past it, no report is expected, and only a copy that cannot be written stops the run.
+ */
+function keepReports(ports: Ports, state: RunState): (string | null)[] | string {
+  const digests: (string | null)[] = [];
+  let bytes = 0;
+  for (const [index, path] of state.junit.entries()) {
+    const due = state.keptJunit?.[index];
+    if (due === null) {
+      digests.push(null);
+      continue;
+    }
+    const named = `the JUnit report ${JSON.stringify(path)} cannot be kept`;
+    try {
+      const to = ports.store.junitPath(state.id, index);
+      const kept = ports.tests.keep({ cwd: state.root, path, to, bytes });
+      if ("not" in kept) {
+        if (due !== undefined) return `${named}: ${kept.not}`;
+        digests.push(null);
+      } else {
+        digests.push(kept.digest);
+        bytes = kept.bytes;
+      }
+    } catch (error) {
+      return `${named}: its copy cannot be written: ${errorCode(error) ?? message(error)}`;
+    }
+  }
+  return digests;
 }
 
 /**

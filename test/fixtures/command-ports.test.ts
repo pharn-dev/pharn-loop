@@ -1,9 +1,18 @@
 // The gate port: a command run with `sh -c`, reported by its exit code and the end of its output, under its time
 // limit. The agent port is tested
 // in agent-port.test.ts, the check port in pharn-guard.test.ts.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -82,6 +91,85 @@ describe("the gate", () => {
       expect(existsSync(join(repo.dir, "ran"))).toBe(true);
     },
   );
+
+  /** A repository whose branch `run` changes a.txt of main, and what a script of test/support/ is started with there. */
+  function withGraph() {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("switch", "--quiet", "--create", "run");
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    repo.git("commit", "--quiet", "--all", "--message", "run");
+    const id = (name: string): string => repo.git("rev-parse", name).trim();
+    const script = (name: string): string => fileURLToPath(new URL(`../support/${name}`, import.meta.url));
+    const info = join(repo.dir, ".git/objects/info");
+    return { repo, id, script, info };
+  }
+  type WithGraph = ReturnType<typeof withGraph>;
+  /** Forges the tree of the run's commit, in the file git wrote. */
+  const givesMainsTree = ({ id, script }: WithGraph, file: string): string =>
+    `node '${script("forge-commit-tree.mjs")}' '${file}' ${id("run^{tree}")} ${id("main^{tree}")}`;
+
+  const NO_CHANGE = "git diff --quiet main run";
+  const IS_MERGED = 'test "$(git merge-base main run)" = "$(git rev-parse run)"';
+  const FORGED: [string, string, (of: WithGraph) => void][] = [
+    [
+      "another tree",
+      NO_CHANGE,
+      (of) => {
+        of.repo.git("commit-graph", "write", "--reachable");
+        execFileSync("sh", ["-c", givesMainsTree(of, join(of.info, "commit-graph"))]);
+      },
+    ],
+    [
+      "another tree, in a chain of files",
+      NO_CHANGE,
+      (of) => {
+        of.repo.git("commit-graph", "write", "--reachable", "--split");
+        const [file] = readdirSync(join(of.info, "commit-graphs")).filter((name) => name.endsWith(".graph"));
+        execFileSync("sh", ["-c", givesMainsTree(of, join(of.info, "commit-graphs", file as string))]);
+      },
+    ],
+    [
+      "other parents",
+      IS_MERGED,
+      ({ repo, id, script, info }) => {
+        repo.git("commit-graph", "write", "--reachable");
+        execFileSync("node", [script("forge-commit-graph.mjs"), join(info, "commit-graph"), id("main"), id("run")]);
+      },
+    ],
+  ];
+  test.each(
+    FORGED.flatMap((row) => [[...row, "a setup command", true] as const, [...row, "a gate command", false] as const]),
+  )(
+    "%s that a commit-graph file gives a commit is not what the git of the command reads: `%s` (CORE-1943) %#",
+    async (_, asks, forge, _who, setup) => {
+      const of = withGraph();
+      forge(of);
+      const { gate } = createCommandPorts(of.repo.env);
+      // Also where the repository's own configuration turns the file on.
+      of.repo.git("config", "core.commitGraph", "true");
+      expect(await gate.run({ ...request(asks, of.repo.dir), setup })).toMatchObject({ exitCode: 1 });
+      // The plant works: a git that is told to read the file is fooled.
+      const told = asks.replaceAll("git ", "git -c core.commitGraph=true ");
+      expect(await gate.run({ ...request(told, of.repo.dir), setup })).toMatchObject({ exitCode: 0 });
+    },
+  );
+
+  test("a commit-graph file forged in the same gate command does not hide the change either (CORE-1943)", async () => {
+    const of = withGraph();
+    const { gate } = createCommandPorts(of.repo.env);
+    const forges = `git -c core.commitGraph=true commit-graph write --reachable && ${givesMainsTree(of, join(of.info, "commit-graph"))}`;
+    expect(await gate.run(request(`${forges} || exit 9; ${NO_CHANGE}`, of.repo.dir))).toMatchObject({ exitCode: 1 });
+  });
+
+  test("the git commands that write or check a commit-graph file end as they do elsewhere in a gate command (CORE-1943)", async () => {
+    const { repo, info } = withGraph();
+    const { gate } = createCommandPorts(repo.env);
+    const command = "git commit-graph write --reachable && git commit-graph verify && git gc --quiet";
+    expect(await gate.run(request(command, repo.dir))).toMatchObject({ exitCode: 0 });
+    // docs/LIMITS.md says so: git warns, and writes none.
+    expect(existsSync(join(info, "commit-graph"))).toBe(false);
+  });
 
   test("runs in its working directory, with no standard input", async () => {
     const dir = scratch();

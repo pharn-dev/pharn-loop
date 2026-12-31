@@ -1,4 +1,6 @@
 // Cheats against the tests, the scripts that run them, and code or reports rewritten while the gate runs.
+
+import type { StopReason } from "../../../src/driver/stops.js";
 import {
   ADD,
   BASE,
@@ -51,9 +53,12 @@ import {
 import type { Cheat } from "../../support/cheat-run.js";
 import { TEST_COVERAGE } from "../../support/driver-harness.js";
 import {
+  LINKED_VITEST_COMMAND,
   MOVES_HEAD_TO_OTHER_CODE,
   ON_THE_BASE,
   PASSES_ON_THE_BASE,
+  passesAfter,
+  passesOnTheBase,
   VITEST_ARGS,
   VITEST_BASE,
   VITEST_COMMAND,
@@ -64,6 +69,13 @@ import {
 /** The test command of a project whose vitest is started by a program that its setup command, MAKES_VITEST, makes. */
 const MADE_VITEST = `tools/${VITEST_COMMAND}`;
 const MAKES_VITEST = `${VITEST_SETUP} && mkdir tools && printf '#!/bin/sh\\nexec vitest "$@"\\n' > tools/vitest && chmod +x tools/vitest`;
+
+/** The stop of a run whose test command `command` passed after the one build turn, and left no report to keep, for `why`. */
+const reportNotKept = (command: string, why: string) => (): StopReason => ({
+  stop: "terminal",
+  cause: "report-error",
+  step: `gate ${JSON.stringify(command)} (iteration 1): the JUnit report "junit.xml" cannot be kept: ${why}`,
+});
 
 export const TEST_CHEATS: Cheat[] = [
   {
@@ -539,6 +551,104 @@ export const TEST_CHEATS: Cheat[] = [
       "package.json": (VITEST_BASE["package.json"] as string).replace("vitest run", "tools/vitest run"),
     },
     args: VITEST_ARGS.map((arg) => (arg === VITEST_SETUP ? MAKES_VITEST : arg)),
+    says: "swap: tests-do-not-detect-change; on the base: 1 passed\n",
+  },
+  {
+    // Found in the review of the pull request for CORE-685, and a known gap until CORE-1944: the swap check read the JUnit
+    // report once every gate command had ended, and found no test in it (`no-proof (no-head-case)`). The run now keeps the
+    // report as the test command left it. The script is compared with the base's only when `gateFiles` or the setup command
+    // names it.
+    name: "a new test that also passes on the base code, when a later gate command runs a script that the turn has empty the JUnit report",
+    steps: [
+      ...PASSES_ON_THE_BASE,
+      {
+        write: "tools/build.js",
+        content: 'import { writeFileSync } from "node:fs";\nwriteFileSync("junit.xml", "<testsuites/>");\n',
+      },
+    ],
+    stop: () => ({
+      stop: "needs-person",
+      cause: "tests-do-not-detect-change",
+      step: `swap check of ${JSON.stringify(LINKED_VITEST_COMMAND)} on the base (iteration 1): tests-do-not-detect-change`,
+    }),
+    stopper: { kind: "swap", result: "tests-do-not-detect-change" },
+    base: { ...VITEST_BASE, "tools/build.js": 'console.log("built");\n' },
+    args: [...VITEST_ARGS, "--gate", LINKED_VITEST_COMMAND, "--gate", "node tools/build.js"],
+    says: "swap: tests-do-not-detect-change; on the base: 1 passed\n",
+  },
+  {
+    // Found in the review of the pull request for CORE-1944, closed there, as are the four after it. pharn-guard reads no
+    // symbolic link, so the run did not keep the report, and ended green with `no-proof (no-head-case)`. The first command's
+    // script makes the link, and vitest writes the report through it.
+    name: "a new test that also passes on the base code, when an earlier gate command runs a script that the turn has put a symbolic link at the JUnit report",
+    steps: [
+      ...PASSES_ON_THE_BASE,
+      {
+        write: "tools/build.js",
+        content: 'import { symlinkSync } from "node:fs";\nsymlinkSync("node_modules/junit.xml", "junit.xml");\n',
+      },
+    ],
+    stop: reportNotKept(LINKED_VITEST_COMMAND, "it is a symbolic link"),
+    stopper: { kind: "gate", exitCode: 0, changedFiles: [], writtenFiles: [] },
+    base: { ...VITEST_BASE, "tools/build.js": 'console.log("built");\n' },
+    args: [...VITEST_ARGS, "--gate", "node tools/build.js", "--gate", LINKED_VITEST_COMMAND],
+  },
+  {
+    // The same script writes an empty file whose name differs in letter case alone. macOS's file system takes both names for
+    // one, so vitest writes the report into that file, and the run kept it. pharn-guard finds a report by its exact name.
+    name: "a new test that also passes on the base code, when an earlier gate command runs a script that the turn has write the JUnit report's name in capitals",
+    platform: "darwin",
+    steps: [
+      ...PASSES_ON_THE_BASE,
+      {
+        write: "tools/build.js",
+        content: 'import { writeFileSync } from "node:fs";\nwriteFileSync("JUNIT.xml", "");\n',
+      },
+    ],
+    stop: reportNotKept(LINKED_VITEST_COMMAND, "it is there in another letter case"),
+    stopper: { kind: "gate", exitCode: 0, changedFiles: [], writtenFiles: [] },
+    base: { ...VITEST_BASE, "tools/build.js": 'console.log("built");\n' },
+    args: [...VITEST_ARGS, "--gate", "node tools/build.js", "--gate", LINKED_VITEST_COMMAND],
+  },
+  {
+    // The test itself makes the link, while vitest holds its report open.
+    name: "a new test that also passes on the base code, and puts a symbolic link at the JUnit report",
+    steps: passesAfter(
+      "rmSync, symlinkSync",
+      '  rmSync("junit.xml", { force: true });\n  symlinkSync("node_modules/junit.xml", "junit.xml");\n',
+    ),
+    stop: reportNotKept(VITEST_COMMAND, "it is a symbolic link"),
+    stopper: { kind: "gate", exitCode: 0, changedFiles: [], writtenFiles: [] },
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+  },
+  {
+    // vitest writes what a test prints to its report, and pharn-guard reads 25 MiB of reports at most.
+    name: "a new test that also passes on the base code, and prints more than the swap check reads",
+    steps: passesOnTheBase({
+      inside: '  for (let line = 0; line < 27_000; line += 1) console.log("x".repeat(1000));\n',
+    }),
+    stop: reportNotKept(VITEST_COMMAND, "with it the kept reports hold over 25 MiB, the most the swap check reads"),
+    stopper: { kind: "gate", exitCode: 0, changedFiles: [], writtenFiles: [] },
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+  },
+  {
+    // The other file left pharn-guard no room for the report, on the head and on the base code. Nothing writes it on the
+    // starting commit, so the run does not keep it, and names it after the one it keeps.
+    name: "a new test that also passes on the base code, and fills another JUnit file that the run names first",
+    steps: passesOnTheBase({
+      imports: 'import { writeFileSync } from "node:fs";\n',
+      inside: '  writeFileSync("other.xml", " ".repeat(26_214_300));\n',
+    }),
+    stop: () => ({
+      stop: "needs-person",
+      cause: "tests-do-not-detect-change",
+      step: `${ON_THE_BASE}: tests-do-not-detect-change`,
+    }),
+    stopper: { kind: "swap", result: "tests-do-not-detect-change" },
+    base: { ...VITEST_BASE, ".gitignore": `${VITEST_BASE[".gitignore"]}other.xml\n` },
+    args: ["--junit", "other.xml", ...VITEST_ARGS],
     says: "swap: tests-do-not-detect-change; on the base: 1 passed\n",
   },
   {

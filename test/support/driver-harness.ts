@@ -23,7 +23,7 @@ import {
   SWAP_OUTCOMES,
 } from "../../src/driver/state.js";
 import { gitSettings, settingChanges } from "../../src/gate/git-settings.js";
-import { clearJunit, readJunit } from "../../src/gate/junit.js";
+import { clearJunit, keepJunit, readJunit } from "../../src/gate/junit.js";
 import {
   checkCommand,
   createCheckPort,
@@ -240,7 +240,7 @@ export function fixturePorts(
   const { gate } = createCommandPorts(env);
   return {
     agent: createAgentPort(env),
-    tests: { clear: clearJunit, read: readJunit },
+    tests: { clear: clearJunit, read: readJunit, keep: keepJunit },
     nonTestFiles: (request) => nonTestFiles(git, request),
     changedFiles: (request) => changedFiles(git, request),
     fileStats: (request) => fileStats(git, request),

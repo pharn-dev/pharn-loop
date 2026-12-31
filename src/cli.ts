@@ -40,7 +40,7 @@ import {
 } from "./driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
 import { gitSettings, type SettingChange, settingChanges, worktreesIn } from "./gate/git-settings.js";
-import { clearJunit, readJunit } from "./gate/junit.js";
+import { clearJunit, keepJunit, readJunit } from "./gate/junit.js";
 import {
   checkCommand,
   clearCoverage,
@@ -2771,7 +2771,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   const foundRefs = leftRefs(kept, io.stderr);
   return {
     agent: createAgentPort(env),
-    tests: { clear: clearJunit, read: readJunit },
+    tests: { clear: clearJunit, read: readJunit, keep: keepJunit },
     nonTestFiles: (request) => nonTestFiles(git, request),
     changedFiles: (request) => changedFiles(git, request),
     fileStats: (request) => fileStats(git, request),

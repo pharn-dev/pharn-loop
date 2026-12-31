@@ -23,6 +23,7 @@ import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
+import type { JunitKeeping, SwapRequest } from "../../src/driver/ports.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import { FILTERED_FILE, NOT_ONE_COMMAND } from "../../src/gate/swap.js";
 import { removeSwap, swapPath } from "../../src/work-tree-files.js";
@@ -97,8 +98,9 @@ function newRepo(more: Readonly<Record<string, string>> = {}): FixtureRepo {
 }
 
 /**
- * Runs TASK with test-first off and the build turn BUILDS, with the fake pharn-guard playing `swap`, and the test command
- * `test` (TEST_COMMAND by default) as the first gate command. `junit` false names no JUnit report: no test command.
+ * Runs TASK with test-first off and the build turn BUILDS, with the fake pharn-guard playing `swap`, and the test
+ * command `test` (TEST_COMMAND by default) as the first gate command, after `first` when given, and `last`, when given,
+ * as the last. `junit` false names no JUnit report: no test command.
  */
 async function start(
   repo: FixtureRepo,
@@ -107,7 +109,9 @@ async function start(
     test = TEST_COMMAND,
     junit = true,
     afterAgent = "true",
-  }: { test?: string; junit?: boolean; afterAgent?: string } = {},
+    first = null,
+    last = null,
+  }: { test?: string; junit?: boolean; afterAgent?: string; first?: string | null; last?: string | null } = {},
 ) {
   const stub = writeScenario({ turns: [BUILDS] });
   onTestFinished(stub.cleanup);
@@ -119,10 +123,12 @@ async function start(
     TASK,
     "--agent-command",
     `${stubAgentCommand(stub.path)} && ${afterAgent}`,
+    ...(first === null ? [] : ["--gate", first]),
     "--gate",
     test,
     "--gate",
     WRITES_COVERAGE,
+    ...(last === null ? [] : ["--gate", last]),
     "--test-first",
     "never",
     ...(junit ? ["--junit", JUNIT] : []),
@@ -332,7 +338,11 @@ describe("the swap check", () => {
     let whole = "";
     const ports = fixturePorts(repo, {
       // The entry command reports a test, so the run has a swap check.
-      tests: { clear: () => {}, read: () => ({ tests: 1, failed: 0, assertion: 0, missing: 0 }) },
+      tests: {
+        clear: () => {},
+        read: () => ({ tests: 1, failed: 0, assertion: 0, missing: 0 }),
+        keep: () => ({ not: "it is not there" }),
+      },
       swap: {
         // As the port gives what removeSwap throws, for a mount that Linux's list names: a test cannot mount without root.
         run: async ({ cwd }) => {
@@ -427,6 +437,27 @@ describe("the swap check", () => {
     expect(ran.stdout).not.toContain("refs/heads/fresh");
   });
 
+  test("a later gate command that rewrites the report kept in the run's directory stops the run, and nothing is started", async () => {
+    const repo = newRepo({ "tools/after.sh": "true\n" });
+    // The run's own worktree is the only one: the script finds the run's directory by git's.
+    const rewrites =
+      'for at in "$(git rev-parse --path-format=absolute --git-common-dir)"/pharn-loop/runs/*/junit-0.xml; do\n' +
+      `  if [ -f "$at" ]; then echo '<testsuites/>' > "$at"; fi\ndone\n`;
+    const { ran, state, swapCalls } = await start(
+      repo,
+      {},
+      { afterAgent: `printf %s ${shellQuote(rewrites)} > tools/after.sh`, last: "sh tools/after.sh" },
+    );
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(state.stop).toMatchObject({
+      stop: "terminal",
+      cause: "check-error",
+      why: expect.stringContaining("a JUnit report kept after the test command is not the one that was kept"),
+    });
+    expect(state.squash).toBeNull();
+    expect(swapCalls).toEqual([]);
+  });
+
   test("leaves no directory of its own behind, and the run's work tree as the check before it left it", async () => {
     const repo = newRepo();
     const { state } = await start(repo, { report: report(head(repo)) });
@@ -439,6 +470,155 @@ describe("the swap check", () => {
       .split("\n")
       .filter((line) => line.startsWith("worktree "));
     expect(worktrees).toEqual([`worktree ${repo.dir}`, `worktree ${state.root}`]);
+  });
+});
+
+describe("the JUnit reports the run keeps for it (CORE-1944)", () => {
+  /** The ports of a run in `repo`, with what the tests port kept, in order, and what the swap port was asked to put back. */
+  function watched(repo: FixtureRepo) {
+    const ports = fixturePorts(repo);
+    const kept: JunitKeeping[] = [];
+    const asked: SwapRequest["kept"][] = [];
+    const watching: typeof ports = {
+      ...ports,
+      tests: {
+        ...ports.tests,
+        keep: (request) => {
+          const keeping = ports.tests.keep(request);
+          kept.push(keeping);
+          return keeping;
+        },
+      },
+      swap: {
+        run: (request) => {
+          asked.push(request.kept);
+          return ports.swap.run(request);
+        },
+      },
+    };
+    return { ports: watching, kept, asked };
+  }
+
+  // The script finds the run's directory by git's: the run's own is the only one. At entry nothing is there yet, and after
+  // it the copy of the entry round is.
+  const TAKES_THE_PLACE =
+    'for run in "$(git rev-parse --path-format=absolute --git-common-dir)"/pharn-loop/runs/*; do\n' +
+    '  rm -rf "$run/junit-0.xml" && mkdir -p "$run/junit-0.xml/x"\ndone\n';
+
+  test.each([
+    ["at entry", TAKES_THE_PLACE, "true", `entry gate ${JSON.stringify(TEST_COMMAND)}`, "entry"],
+    [
+      "in a round",
+      "true\n",
+      `printf %s ${shellQuote(TAKES_THE_PLACE)} > tools/before.sh`,
+      `gate ${JSON.stringify(TEST_COMMAND)} (iteration 1)`,
+      "gate",
+    ],
+  ])(
+    "a directory where the copy goes, %s, stops the run with its cause, and a resume reads the stop",
+    async (...row) => {
+      const [, script, afterAgent, step, kind] = row;
+      const repo = newRepo({ "tools/before.sh": script });
+      const { ran, id, state, status, swapCalls, fake } = await start(
+        repo,
+        {},
+        { first: "sh tools/before.sh", afterAgent },
+      );
+      expect(ran.code, ran.stderr).toBe(EXIT_STOPPED);
+      expect(state.stop).toEqual({
+        stop: "terminal",
+        cause: "report-error",
+        step: `${step}: the JUnit report "junit.xml" cannot be kept: its copy cannot be written: ERR_FS_EISDIR`,
+      });
+      expect(state.steps.at(-1)).toMatchObject({ kind, command: TEST_COMMAND, exitCode: 0 });
+      expect(state.inFlight).toBeNull();
+      expect(state.squash).toBeNull();
+      expect(swapCalls).toEqual([]);
+      expect(status).toContain(`stop: terminal (report-error): ${state.stop?.step}\n`);
+      const resumed = await runCli(["resume", id], repo, repo.env, fake.argv);
+      expect(resumed.stderr + resumed.stdout).toContain("had already stopped");
+      expect(readRunState(repo, id)).toEqual(state);
+    },
+  );
+
+  test("a report behind a link that the setup command makes is not kept at entry, never after, and stops no run", async () => {
+    const repo = newRepo({ ".gitignore": `${TEST_COVERAGE}\nout\nreports\n` });
+    const { ports, kept, asked } = watched(repo);
+    const run = fixtureRun(repo, {
+      setup: "mkdir out && ln -s out reports",
+      gates: [`${shellQuote(process.execPath)} ${shellQuote(RUNNER)} reports/junit.xml`],
+      junit: ["reports/junit.xml"],
+      testFirst: "never",
+    });
+    const state = await startRun(run, ports);
+    expect(state.stop, ports.collected()).toMatchObject({ stop: "green" });
+    expect(state.testFirst.command).toBe(0);
+    expect(state.keptJunit).toEqual([null]);
+    expect(kept).toEqual([{ not: "a directory above it is a symbolic link" }]);
+    expect(asked).toEqual([[null]]);
+  });
+
+  /** A test file that ends the test command with `code` before it writes its report. */
+  const ends = (code: number): StubStep => ({ write: "test/slug.test.mjs", content: `process.exit(${code});\n` });
+  const RED = { write: "tools/before.sh", content: "exit 1\n" };
+  const GREEN = { write: "tools/before.sh", content: "true\n" };
+
+  test.each<[string, StubStep[]]>([
+    ["the test command is red", [ends(1)]],
+    ["a command before the test command is red", [ends(0), RED]],
+  ])(
+    "a report that is not there in a round where %s stops nothing: a fix turn follows, and the next round keeps it",
+    async (_when, broken) => {
+      const repo = newRepo({ "tools/before.sh": "true\n" });
+      const stub = writeScenario({
+        turns: [{ steps: broken }, { steps: [...BUILDS.steps, GREEN] }],
+      });
+      onTestFinished(stub.cleanup);
+      const { ports, kept } = watched(repo);
+      const run = fixtureRun(repo, {
+        agent: stubAgentCommand(stub.path),
+        gates: ["sh tools/before.sh", TEST_COMMAND],
+        junit: [JUNIT],
+        testFirst: "never",
+      });
+      const state = await startRun(run, ports);
+      expect(state.stop, ports.collected()).toMatchObject({ stop: "green", step: "gate (iteration 2)" });
+      expect(state.steps.map(({ kind }) => kind)).toContain("fix");
+      // At entry and in the last round alone.
+      expect(kept).toEqual([
+        { digest: expect.any(String), bytes: expect.any(Number) },
+        { digest: state.keptJunit?.[0], bytes: expect.any(Number) },
+      ]);
+    },
+  );
+
+  test("a report that is not there does not take the place of another stop of the same step", async () => {
+    const repo = newRepo();
+    const { ports, kept } = watched(repo);
+    const stub = writeScenario({
+      steps: [
+        {
+          write: "test/slug.test.mjs",
+          content:
+            'import { writeFileSync } from "node:fs";\nwriteFileSync("src/slug.mjs", "export const slug = 1;\\n");\nprocess.exit(0);\n',
+        },
+      ],
+    });
+    onTestFinished(stub.cleanup);
+    const run = fixtureRun(repo, {
+      agent: stubAgentCommand(stub.path),
+      gates: [TEST_COMMAND],
+      junit: [JUNIT],
+      testFirst: "never",
+    });
+    const state = await startRun(run, ports);
+    expect(state.stop, ports.collected()).toEqual({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: `gate ${JSON.stringify(TEST_COMMAND)} (iteration 1): "src/slug.mjs" changed by the command`,
+    });
+    // At entry alone.
+    expect(kept).toHaveLength(1);
   });
 });
 

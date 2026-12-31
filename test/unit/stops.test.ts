@@ -168,6 +168,12 @@ describe("validateState", () => {
     expect(validateState(kept)).toEqual(kept);
   });
 
+  test("accepts the digests of the JUnit reports kept for the swap check, and a run that kept none (CORE-1944)", () => {
+    const kept = sampleState({ junit: ["a.xml", "b.xml"], keptJunit: ["0123456789abcdef".repeat(4), null] });
+    expect(validateState(kept)).toEqual(kept);
+    expect(sampleState()).not.toHaveProperty("keptJunit");
+  });
+
   test("accepts a run started with no PATH, whose state names no git", () => {
     const pathless = sampleState({ git: null });
     expect(validateState(pathless)).toEqual(pathless);
@@ -262,6 +268,11 @@ describe("validateState", () => {
     ["version 33, from before a run recorded what info/exclude names", { version: 33 }, notNow(33)],
     ["version 34, from before a run kept where an earlier run found the refs", { version: 34 }, notNow(34)],
     ["version 35, from before a run ran the swap check", { version: 35 }, notNow(35)],
+    [
+      "version 36, which can hold a secret argument of a command that a setting names, and says what to do with the run",
+      { version: 36 },
+      notNow(36, LEFT_TO_DO),
+    ],
     ["no mark of its steps", { stepMark: undefined }, /stepMark is not a whole number/],
     ["a mark that is no whole number", { stepMark: 6.5 }, /stepMark is not a whole number/],
     ["a list of processes a step left with none", left({ left: [] }), /stop\.left is not a list of processes/],
@@ -404,6 +415,11 @@ describe("validateState", () => {
     [
       "a git setting of which a round removes what no run knows",
       { gitSettings: { x: { hash: "ab12", shows: "", passes: null, goes: "all" } } },
+      /gitSettings has an entry that is not a setting: "x"/,
+    ],
+    [
+      "a git setting whose whole name is empty",
+      { gitSettings: { x: { hash: "ab12", shows: "", passes: null, goes: null, whole: "" } } },
       /gitSettings has an entry that is not a setting: "x"/,
     ],
     ["no record of the submodules' settings", { submoduleSettings: undefined }, /submoduleSettings is not an object/],
@@ -633,6 +649,21 @@ describe("validateState", () => {
       "a kept coverage digest that is not hex",
       { baseCoverage: "g".repeat(64) },
       /baseCoverage is not null or a SHA-256/,
+    ],
+    [
+      "kept JUnit digests that are no list",
+      { junit: ["a.xml"], keptJunit: "ab" },
+      /keptJunit is not a list as long as/,
+    ],
+    [
+      "fewer kept JUnit digests than reports",
+      { junit: ["a.xml"], keptJunit: [] },
+      /keptJunit is not a list as long as/,
+    ],
+    [
+      "a kept JUnit digest too short",
+      { junit: ["a.xml"], keptJunit: ["ab"] },
+      /keptJunit\[0\] is not null or a SHA-256 digest/,
     ],
     ["a cap of 0", { cap: 0 }, /cap is not an integer >= 1/],
     ["an agent time limit of 0", { agentTimeoutMs: 0 }, /agentTimeoutMs is not an integer >= 1/],
@@ -983,6 +1014,13 @@ describe("validateState", () => {
       gitSettings: {
         'git setting "core.pager"': { hash: "ab12", shows: '"less" in ".git/config"', passes: null, goes: null },
         'git file ".git/more"': { hash: "cd34", shows: "", passes: "added or removed", goes: "file" },
+        [`git file ".git/my" (the rest not shown) #${"e".repeat(64)}`]: {
+          hash: "ef56",
+          shows: "",
+          passes: null,
+          goes: null,
+          whole: 'git file ".git/my tool"',
+        },
       },
       submoduleSettings: {
         iteration: 1,
@@ -1188,6 +1226,28 @@ describe("validateState", () => {
       );
     },
   );
+
+  /** The run's test command is "test", the second gate command. */
+  const RAN_TESTS = { testFirst: { mode: "never", command: 1, entryTests: 1, result: null } } as const;
+
+  test.each([
+    ["at entry", sampleStep({ kind: "entry", command: "test" })],
+    ["in a round", sampleStep({ kind: "gate", iteration: 1, command: "test" })],
+  ])("accepts a run stopped report-error after its test command %s, which passed (CORE-1944)", (_when, step) => {
+    const state = reportError([step], RAN_TESTS);
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test.each([
+    ["another gate command", sampleStep({ kind: "gate", iteration: 1, command: "lint" })],
+    ["a red test command", sampleStep({ kind: "gate", iteration: 1, command: "test", exitCode: 1 })],
+    ["a killed test command", sampleStep({ kind: "gate", iteration: 1, command: "test", timedOut: true })],
+    ["the test command after the test turn", sampleStep({ kind: "test-run", iteration: 1, command: "test" })],
+  ])("refuses a run stopped report-error after %s", (_which, step) => {
+    expect(() => validateState(reportError([step], RAN_TESTS))).toThrow(
+      /the run stopped report-error, and its last step is not .*, nor the run's test command itself, passed/,
+    );
+  });
 
   test("refuses a run stopped report-error with a step in flight", () => {
     const inFlight = {

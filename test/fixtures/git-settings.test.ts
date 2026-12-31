@@ -1374,6 +1374,310 @@ describe("what a stop says of a change", () => {
       expect(JSON.stringify(await record())).not.toContain(held);
     }),
   );
+
+  // The whole command counts as a file, for a program that no shell starts, and its name held the argument (CORE-1942).
+  describe("no secret argument of a command that a setting or a variable names", () => {
+    const CUT = 'git file ".git/named/x.sh" (the rest not shown)';
+    const x = (): string => join(git, "named/x.sh");
+    // Made as the test runs, so that no scanner takes it for a secret of this repository.
+    const held = Buffer.from("hi:hi").toString("base64");
+    const command = (): string => `${x()} --token=${held}`;
+    const OUTSIDE = "not there, named in git's configuration outside the repository (value not shown)";
+    /** What `recorded` shows of each file that is named `name`: its key holds more. */
+    const showsOf = (recorded: Record<string, GitSetting>, name: string): string[] =>
+      Object.entries(recorded)
+        .filter(([key]) => key.startsWith(`${name} #`))
+        .map(([, { shows }]) => shows);
+    /** The ways a command holds a secret. All but the URL and the first option are values that a stop would show. */
+    const WAYS: Record<string, (at: string, secret: string) => string> = {
+      "an option": (at, secret) => `${at} --token=${secret}`,
+      "an option that nothing tells for one of a secret": (at, secret) => `${at} --pat ${secret}`,
+      "an option in double quotes": (at, secret) => `${at} "--pat=${secret}"`,
+      "an option in single quotes": (at, secret) => `${at} '--pat=${secret}'`,
+      "an option after a backslash": (at, secret) => `${at} \\--pat=${secret}`,
+      "a word": (at, secret) => `${at} ${secret}`,
+      "a name and a value": (at, secret) => `${at} pin=${secret}`,
+      "an assignment before the command": (at, secret) => `PIN=${secret} ${at}`,
+      "a command for another shell": (at, secret) => `sh -c '${at} ${secret}'`,
+      "the user of a URL": (at, secret) => `${at} https://me:${secret}@h.invalid/x`,
+      "a header": (at, secret) => `${at} -H 'X-Pin: ${secret}'`,
+      "a query": (at, secret) => `${at}?${secret}`,
+    };
+    /** A secret for `name`, short, since a long value is not shown and would hide a leak. Made as the test runs. */
+    const secretFor = (secrets: Map<string, string>, name: string): string => {
+      const secret = Buffer.from(`hi:${secrets.size}`).toString("base64url");
+      secrets.set(name, secret);
+      return secret;
+    };
+    /** The names of those of `secrets` that the record, the one that worktrees share or a person's list holds now. */
+    const leaked = async (secrets: ReadonlyMap<string, string>): Promise<string[]> => {
+      const kept = [await record(), await gitSettings(git, env, { shared: true })];
+      for (const reading of kept) {
+        expect(Object.keys(reading).some((key) => key.startsWith('git file ".git/named/x.sh"'))).toBe(true);
+      }
+      const all = JSON.stringify([...kept, await gitSettings(git, env, { shared: true, record: true, list: true })]);
+      return [...secrets].filter(([, secret]) => all.includes(secret)).map(([name]) => name);
+    };
+
+    test.each<[string, () => void, string]>([
+      ["the whole command", () => set("credential.helper", command()), "not there"],
+      ["a word in quotes", () => set("credential.helper", `!sh -c '${command()}'`), "not there"],
+      [
+        "a variable, whose option nothing tells for one of a secret",
+        () => {
+          env.GIT_SSH_COMMAND = `${x()} --pat=${held}`;
+        },
+        "not there",
+      ],
+      ["the global configuration", () => globally(`[credential]\n\thelper = ${command()}\n`), OUTSIDE],
+    ])("%s", async (_, sets, absent) => {
+      await inRepository(async () => {
+        harmless(x());
+        sets();
+        const recorded = await record();
+        expect(JSON.stringify(recorded)).not.toContain(held);
+        expect(showsOf(recorded, CUT)).toEqual([absent]);
+        expect(await since(recorded)).toEqual([]);
+
+        plant(x());
+        expect(await since(recorded)).toEqual(['git file ".git/named/x.sh"']);
+        harmless(x());
+        for (const option of ["token", "pat"]) harmless(`${x()} --${option}=${held}`);
+        const made = await changes(recorded);
+        expect(made.map(({ says }) => says)).toEqual([
+          expect.stringContaining(`${CUT}: was ${absent}; is a file of 17 bytes, `),
+        ]);
+        expect(JSON.stringify(made)).not.toContain(held);
+        for (const option of ["token", "pat"]) rmSync(`${x()} --${option}=${held}`);
+
+        // Root searches the directory all the same.
+        if (process.getuid?.() === 0) return;
+        chmodSync(join(git, "named"), 0o600);
+        try {
+          const closed = await changes(recorded);
+          expect(closed.map(({ says }) => says)).toContain(`${CUT}: was ${absent}; is not readable (EACCES)`);
+          expect(JSON.stringify(closed)).not.toContain(held);
+          const why = await record().then(String, (error: Error) => error.message);
+          expect(why).toContain("is not readable (EACCES), so no change of it would show");
+          expect(why).not.toContain(held);
+        } finally {
+          chmodSync(join(git, "named"), 0o755);
+        }
+      })();
+    });
+
+    // What follows a command counts where a file has that name.
+    test(
+      "nor in a word after a command",
+      inRepository(async () => {
+        harmless(command());
+        set("credential.helper", `!sh -c '"$(git rev-parse --git-common-dir)/named/x.sh --token=${held}"'`);
+        const recorded = await record();
+        plant(command());
+        const made = await changes(recorded);
+        expect(made.map(({ name }) => name)).toEqual([CUT]);
+        expect(JSON.stringify([recorded, made])).not.toContain(held);
+      }),
+    );
+
+    test(
+      "nor where the path leads through a link",
+      inRepository(async () => {
+        harmless(x());
+        symlinkSync("named", join(git, "link"));
+        set("credential.helper", `${join(git, "link/x.sh")} --token=${held}`);
+        const recorded = await record();
+        harmless(`${x()} --token=${held}`);
+        const made = await changes(recorded);
+        expect(made.map(({ says }) => says)).toEqual([
+          expect.stringMatching(
+            /^git file "\.git\/link\/x\.sh" \(the rest not shown\): .* at ".*\/named\/x\.sh" \(the rest not shown\)$/,
+          ),
+        ]);
+        expect(JSON.stringify([recorded, made])).not.toContain(held);
+      }),
+    );
+
+    test.skipIf(process.getuid?.() === 0)(
+      "nor where a file of that name keeps the record from being made",
+      inRepository(async () => {
+        set("credential.helper", command());
+        chmodSync(harmless(command()), 0o311);
+        const why = await record().then(String, (error: Error) => error.message);
+        expect(why).toMatch(
+          /^git file ".*\/named\/x\.sh" \(the rest not shown\) is not readable \(EACCES\), so no change/,
+        );
+      }),
+    );
+
+    test(
+      "but a program with a space in its name is still named, and so is one that takes the place of another",
+      inRepository(async () => {
+        const [one, two] = [join(git, "named/my tool.sh"), join(git, "named/my other.sh")];
+        const cut = 'git file ".git/named/my" (the rest not shown)';
+        set("credential.helper", `!'${harmless(one)}' --token=${held}; '${two}'`);
+        const recorded = await record();
+        plant(one);
+        expect(await since(recorded)).toEqual([cut]);
+        harmless(one);
+        expect(await since(recorded)).toEqual([]);
+        renameSync(one, two);
+        expect(await since(recorded)).toEqual([cut]);
+        // Each a link to one program: where they lead says nothing of which is there.
+        harmless(x());
+        symlinkSync("x.sh", one);
+        rmSync(two);
+        const linked = await record();
+        renameSync(one, two);
+        expect(await since(linked)).toEqual([cut]);
+      }),
+    );
+
+    test(
+      "and another argument of a variable changes nothing, and one of a setting or the global configuration is named",
+      inRepository(async () => {
+        const helper = (value: string): void => globally(`[credential]\n\thelper = ${value}\n`);
+        harmless(x());
+        env.GIT_SSH_COMMAND = command();
+        helper(command());
+        const recorded = await record();
+        env.GIT_SSH_COMMAND = `${x()} --token=other`;
+        expect(await since(recorded)).toEqual([]);
+        helper(`${x()} --token=other`);
+        const made = await changes(recorded);
+        expect(made.map(({ says }) => says)).toEqual([`${CUT}: was ${OUTSIDE}; is ${OUTSIDE}`]);
+        expect(JSON.stringify(made)).not.toContain(held);
+
+        delete env.GIT_SSH_COMMAND;
+        const both = ['git file ".git/named/x.sh"', CUT];
+        const withIt = await record();
+        globally("");
+        expect(await since(withIt)).toEqual(both);
+        const without = await record();
+        helper(command());
+        expect(await since(without)).toEqual(both);
+
+        globally("");
+        set("credential.helper", command());
+        const own = await record();
+        set("credential.helper", `${x()} --token=other`);
+        expect(await since(own)).toEqual(['git setting "credential.helper"']);
+      }),
+    );
+
+    test(
+      "nor of one that a person's own configuration holds, however it is written, nor in a URL or a header there",
+      inRepository(async () => {
+        harmless(x());
+        const secrets = new Map<string, string>();
+        const keys = ["core.sshCommand", "core.askPass", "core.editor", "core.pager", "alias.x"];
+        const lines = keys.flatMap((key) =>
+          Object.entries(WAYS).map(([way, written]) => {
+            const [section, name] = key.split(".");
+            const value = `${section === "alias" ? "!" : ""}${written(x(), secretFor(secrets, `${key}: ${way}`))}`;
+            return `[${section}]\n\t${name} = "${value.replace(/["\\]/g, "\\$&")}"\n`;
+          }),
+        );
+        lines.push(
+          `[url "https://me:${secretFor(secrets, "a global url.*.insteadOf")}@h.invalid/"]\n\tinsteadOf = https://h.invalid/\n`,
+          `[http]\n\textraHeader = "X-Pin: ${secretFor(secrets, "a global http.extraHeader")}"\n`,
+        );
+        globally(lines.join(""));
+        set(`url.https://me:${secretFor(secrets, "url.*.insteadOf")}@h.invalid/.insteadOf`, "https://h.invalid/");
+        set("url.https://h.invalid/.insteadOf", `https://me:${secretFor(secrets, "its value")}@h.invalid/`);
+        set("http.extraHeader", `X-Pin: ${secretFor(secrets, "http.extraHeader")}`);
+        expect(await leaked(secrets)).toEqual([]);
+      }),
+    );
+
+    test(
+      "nor of one that a variable holds, however it is written",
+      inRepository(async () => {
+        harmless(x());
+        for (const [way, written] of Object.entries(WAYS)) {
+          const secrets = new Map<string, string>();
+          for (const name of ["GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_EDITOR", "PAGER"]) {
+            env[name] = written(x(), secretFor(secrets, `${name}: ${way}`));
+          }
+          expect(await leaked(secrets)).toEqual([]);
+        }
+      }),
+    );
+
+    test(
+      "but a file that was there is named whole, by the name it had then, and one command in three places is no change",
+      inRepository(async () => {
+        const tool = join(git, "named/my tool.sh");
+        const WHOLE = 'git file ".git/named/my tool.sh"';
+        env.GIT_EDITOR = `'${tool}'`;
+        const without = await record();
+        harmless(tool);
+        expect(await since(without)).toEqual(['git file ".git/named/my" (the rest not shown)']);
+        const recorded = await record();
+        rmSync(tool);
+        expect(await since(recorded)).toEqual([WHOLE]);
+        plant(tool);
+        expect(await since(recorded)).toEqual([WHOLE]);
+        delete env.GIT_EDITOR;
+        expect(await since(recorded)).toEqual([]);
+
+        env.GIT_EDITOR = `${x()} pin`;
+        set("core.editor", env.GIT_EDITOR);
+        globally(`[core]\n\teditor = ${env.GIT_EDITOR}\n`);
+        expect(await since(await record())).toEqual([]);
+      }),
+    );
+
+    // Root searches the directory all the same.
+    test.skipIf(process.getuid?.() === 0)(
+      "nor in the record that worktrees share, where a directory that nobody may search hides whether a file is there",
+      inRepository(async () => {
+        harmless(x());
+        env.GIT_EDITOR = `${x()} ${held}`;
+        chmodSync(join(git, "named"), 0o600);
+        try {
+          expect(JSON.stringify(await gitSettings(git, env, { shared: true }))).not.toContain(held);
+        } finally {
+          chmodSync(join(git, "named"), 0o755);
+        }
+      }),
+    );
+
+    test(
+      "and two files whose paths start the same each count alone: in any order, and gone with the variable that names one",
+      inRepository(async () => {
+        const [one, two] = ["a", "b"].map((name) => `'${harmless(join(git, `named/my ${name}.sh`))}' --token=${held}`);
+        const plain = env;
+        env = { ...plain, GIT_SSH_COMMAND: one, GIT_EDITOR: two };
+        const recorded = await record();
+        env = { ...plain, GIT_EDITOR: two, GIT_SSH_COMMAND: one };
+        expect(await record()).toEqual(recorded);
+        delete env.GIT_EDITOR;
+        expect(await since(recorded)).toEqual([]);
+        plant(join(git, "named/my a.sh"));
+        expect(await since(recorded)).toEqual(['git file ".git/named/my" (the rest not shown)']);
+      }),
+    );
+
+    test(
+      "nor where a link leads nowhere, which counts and is shown by where it leads",
+      inRepository(async () => {
+        const tool = join(git, "my tool.sh");
+        symlinkSync("../later", tool);
+        symlinkSync("../later", join(git, "gone"));
+        set("credential.helper", `!'${tool}' --token=${held}`);
+        env.GIT_SSH_COMMAND = `${join(git, "gone")}/x.sh ${held}`;
+        const recorded = await record();
+        expect(JSON.stringify(recorded)).not.toContain(held);
+        rmSync(tool);
+        symlinkSync("../other", tool);
+        const at = `not there at ${JSON.stringify(join(git, "my"))} (the rest not shown) ->`;
+        expect((await changes(recorded)).map(({ says }) => says)).toEqual([
+          `git file ".git/my" (the rest not shown): was ${at} "../later"; is ${at} "../other"`,
+        ]);
+      }),
+    );
+  });
 });
 
 describe("what stops no run", () => {

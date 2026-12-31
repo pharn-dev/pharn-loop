@@ -178,7 +178,7 @@ export interface GateRequest extends ProcessRequest {
   tailBytes: number;
   /**
    * True for the setup command: the port turns off, in its environment alone, the programs that only the repository's own
-   * configuration has `git submodule update` start, and has git read no commit-graph file (CORE-1375).
+   * configuration has `git submodule update` start (CORE-1375).
    */
   setup?: boolean;
   /**
@@ -279,6 +279,18 @@ export interface CheckPort {
 }
 
 /**
+ * What the tests port did with a JUnit report it was asked to keep: the SHA-256 digest of its copy, as hex, and the bytes
+ * of the reports kept so far, this one included; or, in words that name no path, why it is not one to keep.
+ */
+export type JunitKeeping = { digest: string; bytes: number } | { not: string };
+
+/** A JUnit report kept in the run's directory: where the copy is, and its SHA-256 digest, as hex, by the run's state. */
+export interface KeptReport {
+  path: string;
+  digest: string;
+}
+
+/**
  * The swap check after the run's last green check: the tests the run added or changed, run on the base code. The port
  * that the command line builds knows the tool and builds its command from these fields: no other text of the run reaches
  * it. `command` is the test command, as the gate runs it.
@@ -288,6 +300,11 @@ export interface SwapRequest extends ProcessRequest {
   base: string;
   /** The JUnit XML files the test command writes, relative to `cwd`: the head's results, and where the base run writes. */
   junit: readonly string[];
+  /**
+   * For each of `junit`, the copy of it that was kept once the round's test command had passed, which the check reads
+   * in place of what a later gate command left there; null for one that could not be kept at entry, read as it is.
+   */
+  kept: readonly (KeptReport | null)[];
   /** Directories, relative to `cwd`, put first on the test command's PATH, as for the gate commands. */
   path: readonly string[];
   /** Where the check's report goes. */
@@ -348,6 +365,12 @@ export interface TestsPort {
    * failed; null when none of them is there.
    */
   read: (request: { cwd: string; junit: readonly string[] }) => TestCounts | null;
+  /**
+   * Keeps the report at `path`, relative to `cwd`, at `to`, for the swap check, once the run's test command has passed.
+   * `bytes` is what the reports kept before it hold: the swap check reads only so many in all. No result in it is read.
+   * Throws when the copy cannot be written.
+   */
+  keep: (request: { cwd: string; path: string; to: string; bytes: number }) => JunitKeeping;
 }
 
 /**

@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 36;
+export const STATE_VERSION = 37;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -473,6 +473,11 @@ export interface GitSetting {
    * all it sets. null for what stays.
    */
   goes: "hook" | "file" | null;
+  /**
+   * The whole name of a file whose key holds only the start of its path (src/gate/git-settings.ts): one that was there, and
+   * whose path nothing tells for a command with a secret argument. None for any other.
+   */
+  whole?: string;
 }
 
 export interface RunState {
@@ -546,9 +551,9 @@ export interface RunState {
    */
   ignoredGateFiles: Record<string, string> | null;
   /**
-   * The repository's hooks and git settings, each by its name, as the `gitSettings` port gave them just before the run's
-   * first agent turn; null until then. Each agent turn, each later setup command and each gate command is held against it
-   * (CORE-1577).
+   * The repository's hooks and git settings, each by a key that `settingChanges` makes a name of, as the `gitSettings` port
+   * gave them just before the run's first agent turn; null until then. Each agent turn, each later setup command and each
+   * gate command is held against it (CORE-1577).
    */
   gitSettings: Record<string, GitSetting> | null;
   /**
@@ -635,6 +640,13 @@ export interface RunState {
    * directory, which an agent turn can write: a check whose kept report is gone or another is not judged (CORE-1367).
    */
   baseCoverage: string | null;
+  /**
+   * For each of `junit`, the SHA-256 digest, as hex, of the report as the test command last left it when it passed, at
+   * entry first, which is kept in the run's directory for the swap check (CORE-1944); null for one that could not be kept
+   * at entry, which the run never keeps. Absent until the entry round found that command, and in a run that an earlier
+   * version drove that far.
+   */
+  keptJunit?: (string | null)[];
   checker: Checker;
   /** The time limit of each gate command at entry, before any duration is measured. */
   entryTimeoutMs: number;
@@ -709,7 +721,8 @@ const CHANGED_FILES_STOPS: readonly (readonly [string, ReadonlySet<string>, stri
 /**
  * The kinds of step a run stopped report-error may have last recorded: the reports are removed before the first command
  * of a round, which comes after the setup command, a build or fix turn, or no step at all, and before the test command,
- * which comes after the test turn.
+ * which comes after the test turn. The run's test command, once it passed, is the one other step: a JUnit report could not
+ * be kept after it.
  */
 const REPORT_CLEARED_AFTER: ReadonlySet<string> = new Set(["setup", "test", "build", "fix"]);
 
@@ -834,6 +847,16 @@ export function validateState(value: unknown): RunState {
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
   if (state.baseCoverage !== null && !isDigest(state.baseCoverage)) {
     throw new StateError("baseCoverage is not null or a SHA-256 digest");
+  }
+  if (state.keptJunit !== undefined) {
+    if (!Array.isArray(state.keptJunit) || state.keptJunit.length !== state.junit.length) {
+      throw new StateError("keptJunit is not a list as long as junit");
+    }
+    for (const [index, digest] of state.keptJunit.entries()) {
+      if (digest !== null && !isDigest(digest)) {
+        throw new StateError(`keptJunit[${index}] is not null or a SHA-256 digest`);
+      }
+    }
   }
   if (!Array.isArray(state.gatePath)) throw new StateError("gatePath is not a list");
   for (const [index, dir] of state.gatePath.entries()) text(dir, `gatePath[${index}]`);
@@ -1008,13 +1031,20 @@ export function validateState(value: unknown): RunState {
     // Only the steps the driver removes the reports after: no step when the entry round's first command is a gate
     // command, not the setup command; a test turn that runs the test command, not one that said it cannot test; a turn
     // that did not ask questions, which stops the run task-unclear instead.
-    const ok =
+    const cleared =
       last === undefined
         ? state.setup === null
         : REPORT_CLEARED_AFTER.has(last.kind as string) && last.untestable !== true && last.questions === null;
-    if (!ok) {
+    // Or the test command itself, at entry or in a round, whose report the driver then keeps when it passed.
+    const kept =
+      tests.command !== null &&
+      (last?.kind === "entry" || last?.kind === "gate") &&
+      last.command === (state.gates as string[])[tests.command] &&
+      last.exitCode === 0 &&
+      last.timedOut === false;
+    if (!cleared && !kept) {
       throw new StateError(
-        "the run stopped report-error, and its last step is not one the first command of a round or the test command follows",
+        "the run stopped report-error, and its last step is not one the first command of a round or the test command follows, nor the run's test command itself, passed",
       );
     }
     if (state.inFlight !== null) throw new StateError("the run stopped report-error, and a step is in flight");
@@ -1192,10 +1222,11 @@ function swapSummary(value: unknown, name: string): void {
 /** Checks `value`, what the `gitSettings` port gave. */
 export function checkSettings(value: unknown, field: string): void {
   for (const [name, entry] of Object.entries(record(value, field))) {
-    const { hash, shows, passes, goes } = record(entry, `${field}[${JSON.stringify(name)}]`);
+    const { hash, shows, passes, goes, whole } = record(entry, `${field}[${JSON.stringify(name)}]`);
     const known =
       [null, "removed", "added or removed"].some((one) => one === passes) &&
-      [null, "hook", "file"].some((one) => one === goes);
+      [null, "hook", "file"].some((one) => one === goes) &&
+      (whole === undefined || (typeof whole === "string" && whole !== ""));
     if (name === "" || typeof hash !== "string" || hash === "" || typeof shows !== "string" || !known) {
       throw new StateError(`${field} has an entry that is not a setting: ${JSON.stringify(name)}`);
     }

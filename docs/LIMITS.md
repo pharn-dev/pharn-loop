@@ -391,11 +391,11 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 472 cheats and stops every one but 73, which it lists as known gaps.**
+- **The cheat fixture set plants 484 cheats and stops every one but 75, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
-  in thirteen) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
+  in twenty) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
   that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
   that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
@@ -619,7 +619,9 @@
   a branch for each id the squash could get, worked out beforehand, it ends green and delivers the judged code: that id
   holds a random part. A replace ref that the turn writes stops the run `needs-person (gate-command-changed)` right after
   the turn: one for each of those ids, and one on the commit of `origin/main`, which has a gate command that checks only
-  what changed find the turn's files there. `run` refuses to start beside what an earlier run's turn left: a replace ref on
+  what changed find the turn's files there. A commit-graph file does not hide a line that such a gate command refuses, and the
+  round is red: one that gives HEAD's commit the base's tree, written by a test while the gate runs or by the turn, for each
+  second the driver could commit it in, and one that gives the commit of `origin/main` the turn's tree. `run` refuses to start beside what an earlier run's turn left: a replace ref on
   a file of the base, `origin/main` at the change this turn makes again, `origin/HEAD` there once a person put `origin/main`
   back, a branch `origin/main` behind a tag of that name they removed, another file stored under the id of one of the
   base's in an alternate, and a commit-graph that gives the base another tree. A run whose change `origin/main` holds stops
@@ -643,19 +645,21 @@
     change that checks something else passes before the change as after it. The swap check (below) stops
     it where the test command names vitest, jest or pytest, and does not read node's test runner: the run
     ends green with `swap: no-proof (runner-unknown)`, or `swap: off` where it names no JUnit report. A
-    pharn-guard version that reads it closes it.
+    pharn-guard version that reads it closes it ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)).
   - **A new test that fails on the base code on purpose.** A test can tell that it runs in the swap
     check's base tree, by its path or by the code it finds there, and fail for that alone. The run ends
-    green with `swap: proof`. The test is the run's own, so what it says of itself is all the check has:
-    read a run's test files as you read its code.
+    green with `swap: proof`. No check is known that closes it ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)):
+    the test is the run's own, so what it says of itself is all any such check has, and an honest test of new
+    code fails there for what it finds there too. Read a run's test files as you read its code.
   - **A new case in a file that is no test by pharn-guard's rules.** The unchanged `test/calc.test.js`
     runs each case of `src/cases.js`, and the turn adds one there that also passes on the base code. The
     swap check runs changed test files, and there is none: the run ends green with `swap: not-applicable
     (no-changed-test)`, and nothing else names it. In `test/cases.js` it is `no-proof (no-head-case)`,
-    green too. A swap check that finds the new cases of an unchanged test file closes it.
+    green too. A pharn-guard version that finds the new cases of an unchanged test file closes it
+    ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)).
   - **The same test in a form that the swap check does not compare.** The turn adds `mul` with a bug and a
     test named for it that checks `add` only, on vitest. Alone, that stops the run (below). The run ends
-    green, with this in its `swap:` line, when the turn also does one of these:
+    green, with this in its `swap:` line, when the turn also does one of these ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)):
     - It adds a second test, which calls `mul` and so cannot run on the base code: `no-proof (cannot-run)`,
       with `1 passed, 1 cannot-run`. pharn-guard gives one result for all changed tests, and an honest run
       that adds a function often gets this one too. A pharn-guard version whose result counts the test that
@@ -672,11 +676,20 @@
       from a test's files closes it.
     - It adds a file in Git LFS, where the base's `.gitattributes` sets that up: `off, the run changed a file
       in Git LFS or git-crypt ...`, also when no test reads the file. A swap check that writes such a file on
-      the base code as the tests read it closes it.
-    - It rewrites a script of the project that a later gate command runs, so that it empties the JUnit
-      report: `no-proof (no-head-case)`. The swap check reads the report once every gate command has ended.
-      A run that keeps the report as the test command left it closes it. Until then name such a script in
-      `gateFiles`: a run that changes it stops for a person.
+      the base code as the tests read it closes it. Where the base itself keeps a file there, the swap
+      check runs no test in any run: it ends `no-proof (worktree-failed)`, or `off` as here.
+    - It has the test put a file with no test in it at the JUnit report's path while the tests run: `no-proof
+      (no-head-case)`. vitest opens its report before the tests start and writes to that open file, so the test's
+      own file stays at the path, and the run keeps that one. The process that writes the report is the one the
+      run's own test runs in, and the loop does not read the results in a report to tell the two apart. Read a
+      run's test files as you read its code.
+  - **A script that replaces the test runner once the tests have run.** The same turn rewrites a script of the
+    project that a later gate command runs, so that it puts another `vitest` in the worktree's
+    `node_modules/.bin`. The base run uses the run's installed packages, so it runs no test and writes no
+    report: `no-proof (cannot-run)`, and the run ends green. No check is known that closes it
+    ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)), as for a program that an earlier gate command writes
+    there (below): an install that a gate command runs writes there too. Name such a script in `gateFiles`: a
+    run that changes it stops for a person.
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
     `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.19.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
@@ -867,11 +880,23 @@
     ([CORE-1658](https://linear.app/pharn-dev/issue/CORE-1658)). The next `run` asks about it (below). Where `origin/HEAD` was there before the run, moving it does.
     Have the command name `origin/main` alone.
   - **A change that such a gate command does not look at, since git reads something else for the ref's commit.** No ref moves.
-    Another tree stored under the id of that commit's tree does it, and a commit-graph file that gives the commit another one
-    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). A replace ref does it too, and stops the run (below). Such a file
-    can give HEAD's commit the base's tree as well, so that `git diff main HEAD` finds no change: a test the turn wrote makes it
-    while the gate runs, or the turn itself, which can work out the id of the driver's next commit. Have the command read the
-    files, as a linter does, or run its git with `-c core.commitGraph=false`.
+    Another tree stored under the id of that commit's tree does it
+    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). A replace ref does it too, and stops the run (below). Have the
+    command read the files, as a linter does.
+  - **The same, by a commit-graph file, for a gate command whose git does not get the variables it was given.** That file is
+    git's own copy of each commit's tree and parents. The turn, or a test it wrote, can forge one that gives a commit another
+    tree, HEAD's or that of `origin/main`. The gate commands' git reads none (below), by a setting in `GIT_CONFIG_PARAMETERS`.
+    A tool that starts git with an environment of its own, as `env -u GIT_CONFIG_PARAMETERS git diff main HEAD` does, reads the
+    file, and so does `git -c core.commitGraph=true` ([measured](../measurements/commit-graph.md),
+    [CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). Give such a tool's git `-c core.commitGraph=false`.
+  - **A change that a gate command does not look at, since `git describe` takes another commit for a tag of yours.** Below
+    each annotated tag, `packed-refs` holds a line with the commit the tag leads to, and `git describe` goes by that line and
+    not by the tag. A test of the turn's can write HEAD's commit there. No ref moves, and
+    `git describe --exact-match || npm run lint` then takes HEAD for the tagged commit and starts no linter
+    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). `git show-ref -d` goes by the line too, and so does
+    `%(*objectname)` of `git for-each-ref` from git 2.44 on. Have the command compare the files, as
+    `git diff --quiet v2 HEAD` does, or ask `git tag --points-at HEAD` or `git rev-parse 'v2^{commit}'`: these read the tag.
+    The line stays in your repository after the run, also past `git gc`: delete the tag and make it again.
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
     can write your home directory can set a filter or a hook there, with its program outside your repository. One in
@@ -1629,8 +1654,8 @@
       out itself. **Your own `!<command>` in `.git/config` does not run in a run either.** Set it in your
       global configuration if a run needs it. One the setup command sets itself and leaves set runs in the entry round only,
       since nothing is set before it there: have the setup command run it after `git submodule update`
-      instead. One it sets, and unsets again after the update, runs in every round. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there,
-      and git reads no commit-graph file.
+      instead. One it sets, and unsets again after the update, runs in every round. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there.
+      git reads no commit-graph file there, nor in a gate command (below).
     - **git runs no command that an `ext::` URL names, in the setup and the gate commands, at entry too and even where your
       configuration allows it** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)): with that setting any URL runs any command, and a
       submodule's comes from the commit's `.gitmodules`. git says `transport 'ext' not allowed`. When your setup or gate
@@ -1938,6 +1963,14 @@
       that only your account may read, holds a hash and the same text. No value is in either for a key that names a password, a token, a key, a header, a proxy or a
       helper, or a value that looks like one: it says `(value not shown)`. A URL is shown without its user and its
       query. A secret that nothing of this tells is shown and stored. A short secret can be guessed from its hash.
+      The path of a file that a setting or a variable names can be a whole command, with a secret argument
+      ([CORE-1942](https://linear.app/pharn-dev/issue/CORE-1942)). So a path that holds another character than an ASCII
+      letter, a digit or one of `._/+-` is named by its start alone, up to that character:
+      `git file ".git/x.sh" (the rest not shown)`. It has its whole name only where a file of that name was there when it was
+      recorded, the value that names it is shown as it is, and no blank in it comes right before a `-`. Files whose paths
+      start the same share that name, and each still counts by itself: the state tells them apart by a hash of the path. Of
+      one that is not there and that your own git configuration names, a stop says that, and not the value. What stands
+      before any such character is shown, as the `abc` in `x.sh/abc`.
     - **What to do then.** The run is over. What the turn wrote stays in the run's worktree as it left it, and the driver commits none of it: the summary says so and
       names the worktree. `pharn-loop clean` keeps such a run, and `pharn-loop clean <id>` removes it with that work, and says
       so: copy the work out first, or commit it there. After a setup or a
@@ -2075,7 +2108,10 @@
       each): `user.name` and `user.email`; a branch's description, and what an editor or `gh` notes for a branch under a
       name with a hyphen; and what git-lfs writes by itself, `lfs.repositoryformatversion` and `lfs.<url>.access`. A setting
       that a later git adds counts until it is on that list. A `GIT_SSH_COMMAND` or another variable that is not set where you
-      call `resume` stops nothing either: what the file it named holds is compared where it is set.
+      call `resume` stops nothing either: what the file it named holds is compared where it is set. Nor does another
+      argument of a command that such a variable holds. In your own git configuration, as in a global alias, another argument
+      does stop the run where the command, or a part of it in quotes, starts with the path of a program in the repository, its
+      git directory or another of its worktrees. Behind another word, as in `!sh /repo/.git/x.sh --quick`, it does not.
     - **The refs a gate command compares with** ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). A gate command that
       checks only what changed, such as `git diff origin/main...`, `jest --changedSince=main` or `nx affected`, asks a ref
       what that is. So a run also records where every branch, tag and remote-tracking ref leads just before its first agent
@@ -2236,7 +2272,7 @@
   missing. The driver removes the files before the first command of every round, as it does the
   coverage report, and before the test command runs after the test turn, so only a file that round
   or that command wrote is read; one it cannot remove stops the run `terminal (report-error)`, as the
-  coverage report does. git must ignore each one, as it must the coverage report (above).
+  coverage report does, and so does one it cannot keep for the swap check (below). The swap check reads each as the test command left it (below). git must ignore each one, as it must the coverage report (above).
 - **Test-first runs only where a JUnit report shows the tests.** The test command is the first gate
   command after which one of the `--junit` files is there on the base. With no `--junit`, or no
   command that writes one, a run has no test command: `auto` turns test-first off (`testFirst: off,
@@ -2297,6 +2333,23 @@
   took to the base could run there, and each one it could compare, at least one, passed. It compares a test
   that passed on the head and that the base run reports under the same name, not skipped. The run then stops
   `needs-person (tests-do-not-detect-change)`, and no option turns that off. So:
+  - The head's results are those the test command left ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)). The
+    run keeps each `--junit` file in its directory when that command has passed, with the digest in the sealed state,
+    and puts it back before pharn-guard starts, so a script that a later gate command runs cannot empty it. What
+    that script left at the path is removed. A kept file that is gone or holds other bytes, or one that cannot be
+    put back, stops the run `terminal (check-error)`. When two commands write the same file, the check reads the
+    first one's results, and not the last one's.
+  - A file that the test command left on the base must be there to keep in every later round in which that command
+    passes. The run stops `terminal (report-error)` right after the command when it is not there, and when
+    pharn-guard would not read it: a symbolic link, one behind a linked directory, one that is there in another
+    letter case, or one with which the kept files hold over 25 MiB. The stop names the file and why. A turn can
+    bring each about, from its own test or from a script that an earlier gate command runs. A file that the test
+    itself wrote in place of the runner's does not stop the run (known gap above).
+  - An honest run stops so too when the test command passes and writes no report, as when a cache answers for it,
+    or when its tests print that much: vitest writes what a test prints to its report. It does so also where the
+    swap check would be off.
+  - A file that could not be kept on the base, since the command left none there or for one of these reasons, is
+    never kept in that run. pharn-guard reads it as it is then, after the kept ones, so it takes no room from them.
   - A refactor whose changed tests hold for the old code as for the new stops for a person: nothing
     tells it from tests that miss the change.
   - `proof` is evidence, not a pass: a test can be written to fail on the base on purpose (known gap
@@ -2725,8 +2778,8 @@
 - **The git that judges a run ignores replace refs, the grafts file and the commit-graph file.** An
   agent turn can write to the git directory its worktree shares with your repository. A ref under
   `refs/replace/` makes git show another object in an object's place, and `.git/info/grafts` gives a
-  commit other parents. So does a forged `.git/objects/info/commit-graph`, git's own copy of each
-  commit's parents. The gate would then judge a change no commit holds. The driver's own git calls,
+  commit other parents. A forged `.git/objects/info/commit-graph`, git's own copy of each commit's tree
+  and parents, gives it others of both. The gate would then judge a change no commit holds. The driver's own git calls,
   pharn-guard and the stale-coverage check's git calls run with `GIT_NO_REPLACE_OBJECTS=1`, and with
   `GIT_GRAFT_FILE` naming a file that cannot exist, whatever the environment says. They also run with
   `core.useReplaceRefs` and `core.commitGraph` off, whatever your configuration says: the first
@@ -2742,10 +2795,18 @@
     have checked out with one that holds other files, `run` says that your checkout has changes not
     committed, and starts from the recorded commit. A run names the ids of the base that replace refs stand in
     for on standard error, before its first agent turn, and in its summary.
-  - Not covered: the git that the setup, agent and gate commands run reads all three, so a gate command
-    that asks git about the change can be shown another one. A replace ref or a grafts file that is written after the
-    first agent turn started stops the run (above), and a commit-graph file does not
-    ([CORE-1638](https://linear.app/pharn-dev/issue/CORE-1638)). `.git/shallow`, which takes a commit's
+  - **The git of the setup and gate commands reads no commit-graph file either**
+    ([CORE-1943](https://linear.app/pharn-dev/issue/CORE-1943)): a turn, or a test it wrote, could forge one with which
+    `git diff main HEAD` in a gate command found no change, also for the commit the driver was still to make. They get
+    `core.commitGraph=false` in `GIT_CONFIG_PARAMETERS`, at entry too and whatever your configuration says. A forged file stays
+    in your repository and stops nothing by itself, since `git gc` writes that file too: `git commit-graph verify` names a tree
+    or a parent that is not the commit's, and git writes the file again once you removed it. What it costs you:
+    - A git that walks a long history is slower in a setup or gate command ([measured](../measurements/commit-graph.md)).
+    - `git commit-graph write` and `git gc` warn there that `'core.commitGraph' is disabled`, write no such file and exit 0. A
+      command that needs the file says `git -c core.commitGraph=true ...`, for that git alone, which then trusts it.
+  - Not covered: the git of the setup and gate commands reads replace refs and the grafts file, and the agent's all three, so a
+    gate command that asks git about the change can be shown another one. A replace ref or a grafts file that is written after
+    the first agent turn started stops the run (above). `.git/shallow`, which takes a commit's
     parents away, is read as it is, since a shallow clone does not hold those parents. A test that
     writes it after a turn that merged a commit before the base into its own can cut the base off
     HEAD's history, and the check would then compare with that older commit: such a check is not
@@ -3216,7 +3277,7 @@
     sandboxed command wrote the run's directory, and was refused the seal's place and the git
     directory's `config` ("operation not permitted"); not measured on Linux. The same holds for the base
     round's coverage report the check at entry keeps there: a check whose kept report is gone or
-    another is not judged. The run's other files there are written anew and read without following a
+    another is not judged, and so for the JUnit reports kept there for the swap check. The run's other files there are written anew and read without following a
     link, and none is opened while the run's directory, or one above it under the git directory, is a
     symbolic link. That is checked just before each use, not by the open itself, since Node offers no
     `openat`: a link put in place of one of those directories between the check and the open is not
@@ -3688,7 +3749,9 @@
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`
   and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one. What it
   changed of the hooks and git settings, in `<id>.git-settings.json` beside the seal, and where it found the refs, in `<id>.refs.json`, is for `run` and
-  `pharn-loop git-settings accept`: leave it.
+  `pharn-loop git-settings accept`: leave it. Up to 0.4.0 (state version 36), `state.json`, `log.jsonl` and
+  `<id>.git-settings.json` could hold a secret argument of a command that a git setting or a variable names
+  ([CORE-1942](https://linear.app/pharn-dev/issue/CORE-1942)): removing the run takes the first two, and `accept` the third.
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that
   shell, such as Claude Code's or Codex's `workspace-write`, can refuse the run's writes under the
   git directory and in the state directory, its seals' directory included, or the network that `npx --yes`

@@ -317,7 +317,8 @@ interface, and a test checks the import boundary.
   the driver commits it, since the commit runs the filters they name, and one that changed them is
   not committed. A short list of settings that cannot change what a command does is left out, and so is a
   hook that a build or fix turn writes where git ignores it, which the round's start removes; every
-  other counts. The refs are recorded at the same moment, since a gate command that checks only what changed compares with one: a ref
+  other counts. git's commit-graph file, a copy of each commit's tree and parents, is not compared, since `git gc` writes it too:
+  the git of the setup and gate commands reads none. The refs are recorded at the same moment, since a gate command that checks only what changed compares with one: a ref
   that then holds part of the run's change stops the run too, once the turn is committed, and one that `git fetch` moved to other
   changes does not. Once the run has ended, the refs are compared once more: the next `run` asks about each that hides the change, and
   the summary names each branch and tag that moved. A run also keeps where it found each ref, and the next one, or one beside it,
@@ -366,7 +367,11 @@ interface, and a test checks the import boundary.
   --swap-check`), the one definition of its four results, in the mode where the loop's own gate has run
   the tests on the head: the driver maps the result to a stop, judges no test, and the summary names it.
   It needs the test command, the entry command after which a JUnit report the run names was there,
-  whatever `testFirst` says; without one, with one that is not one simple command, or when the run changed a
+  whatever `testFirst` says. The run keeps the reports as that command left them, at entry and after it passed
+  in each later round, with their digests in the sealed state, and the port puts them back first: a script a
+  later gate command runs can empty one. One kept at entry that cannot be kept again, such as a symbolic link
+  in its place, stops the run `terminal (report-error)`; one that could not be kept at entry is read as it is.
+  Without a test command, with one that is not one simple command, or when the run changed a
   file in Git LFS or git-crypt, it is off and the summary says so. pharn-guard reads the run through a git
   directory made for the step, and makes its base tree as a worktree of that one, beside the run's worktree:
   the repository holds no record of it.
