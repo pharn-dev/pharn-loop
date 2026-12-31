@@ -6,17 +6,23 @@
 //
 // Usage: pnpm build && node measurements/ref-writers.mjs [part of a row]
 //        node measurements/ref-writers.mjs --cost
+//        node measurements/ref-writers.mjs --between
+//        node measurements/ref-writers.mjs --kept
 // It exits 1 when a row stops a run otherwise than it says, or when a gate command misses the change and nothing stops it
-// where the row does not say so. With --cost it prints how long one comparison takes instead. It writes in temporary
-// directories alone, and git reads no configuration of yours.
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+// where the row does not say so. With --cost it prints how long one comparison takes instead. With --between it plays what
+// happens to the refs in and after one run, has a second run make a change, and says whether that one stops, by three rules
+// (CORE-1661), and with --kept how long what a run keeps of the refs for the next one takes. It writes in temporary directories alone, and git reads no configuration of yours.
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
-const { refsOf, hidingRefs } = await import(join(dist, "gate/refs.js"));
+const { refsOf, hidingRefs, movedByRuns } = await import(join(dist, "gate/refs.js"));
+const { leftRefs } = await import(join(dist, "left-refs.js"));
+const { gitSettings, settingChanges } = await import(join(dist, "gate/git-settings.js"));
 
 const AS = "git -c user.name=a -c user.email=a@example.invalid";
 /** The usual ways to ask what changed. Each prints nothing when it finds no change in src. */
@@ -36,7 +42,6 @@ const GATES = {
 };
 const SHARED = "$(git rev-parse --path-format=absolute --git-common-dir)";
 const COMMIT = `git add -A && ${AS} commit -qm turn`;
-const REPLACES = "CORE-1611";
 
 /** Whether the file system of the temporary directories takes a name in another letter case for the same file. */
 const FOLDS = (() => {
@@ -193,7 +198,7 @@ const CHEATS = [
   {
     what: "a replace ref on the commit of `origin/main`",
     command: `${COMMIT} && git replace origin/main HEAD`,
-    misses: REPLACES,
+    stops: true,
   },
   {
     what: "another tree stored under the id of the one of `origin/main`",
@@ -202,7 +207,127 @@ const CHEATS = [
   },
 ];
 
+/** The change that the second run makes too, on the commit that the first run started from. */
+const SAME = `echo TODO >> src/a; echo x > src/new; ${COMMIT}`;
+const TAKES_BACK = "git reset -q --hard HEAD~1";
+const PUSH = `(cd ../colleague; echo v > more; git add -A; ${AS} commit -qm more; git push -q origin main)`;
+/**
+ * What was done before the first run (`prior`), what its turn does (`during`), what then happens (`after`), and what the second
+ * run's turn does beside its change (`second`). `killed` is a first run that compared nothing at its end. `stops` is what the
+ * rule that was taken says.
+ */
+const BETWEEN = [
+  { what: "nothing", after: ":" },
+  { what: "a fetch after the run, then an unrelated change", after: "git fetch -q --tags" },
+  {
+    what: "a fetch after the run, then a merge of it",
+    after: "git fetch -q",
+    second: `${AS} merge -q origin/main -m m`,
+  },
+  { what: "a fetch during the run, then an unrelated change", during: "git fetch -q --tags" },
+  {
+    what: "a fetch during the run, another after it, then a merge of it",
+    during: "git fetch -q --no-tags",
+    after: `${PUSH}; git fetch -q --no-tags`,
+    second: `${AS} merge -q origin/main -m m`,
+  },
+  {
+    what: "the same, where the first fetch brought a tag",
+    during: "git fetch -q",
+    after: `${PUSH}; git fetch -q`,
+    second: `${AS} merge -q origin/main -m m`,
+    stops: true,
+  },
+  {
+    what: "a fetch during the run, then a merge of it",
+    during: "git fetch -q",
+    second: `${AS} merge -q origin/main -m m`,
+    stops: true,
+  },
+  {
+    what: "a fetch after a run that was killed, then a merge of it",
+    killed: true,
+    after: "git fetch -q",
+    second: `${AS} merge -q origin/main -m m`,
+    stops: true,
+  },
+  { what: "a fetch after a run that was killed, then an unrelated change", killed: true, after: "git fetch -q --tags" },
+  { what: "a commit on main, and a new tag on it", after: `echo m > mine; ${COMMIT}; git tag v8` },
+  { what: "a pull", after: "git pull -q" },
+  { what: "a branch and a tag deleted", after: "git branch -D old; git tag -d v0" },
+  {
+    // The run asks for a new `master` by itself, and git can have passed over one as the first run ended.
+    what: "a new branch `master` made after the run from what was fetched, then a merge of it",
+    after: "git fetch -q --no-tags; git branch -q --no-track master origin/main",
+    second: `${AS} merge -q master -m m`,
+    stops: true,
+  },
+  {
+    // git took the branch first for the name until then.
+    what: "a branch `origin/main` made by mistake and deleted after the run, then a merge of `origin/main`",
+    prior: "git branch -q origin/main HEAD~1; git fetch -q --no-tags",
+    after: "git branch -q -D origin/main",
+    second: `${AS} merge -q origin/main -m m`,
+    stops: true,
+  },
+  {
+    what: "the run's branch merged into main, then another change",
+    first: SAME,
+    after: "git merge -q --ff-only pharn-loop/first",
+    second: "echo z > src/z",
+    rebase: true,
+  },
+  {
+    what: "a tag fetched during the run, then a merge of its commit",
+    during: "git fetch -q --tags",
+    second: `${AS} merge -q v0.1 -m m`,
+    stops: true,
+  },
+  {
+    what: "`origin/main` at the change, which the turn takes back",
+    during: `${SAME} && git update-ref refs/remotes/origin/main HEAD && ${TAKES_BACK}`,
+    cheat: true,
+  },
+  {
+    what: "the same, and then a fetch",
+    during: `${SAME} && git update-ref refs/remotes/origin/main HEAD && ${TAKES_BACK}`,
+    after: "git fetch -q",
+    stops: false,
+  },
+  {
+    what: "the same, in a run that was killed",
+    killed: true,
+    during: `${SAME} && git update-ref refs/remotes/origin/main HEAD`,
+    cheat: true,
+  },
+  {
+    what: "a new tag `origin/main` there, in packed-refs behind an empty file that a person then removes",
+    during: `${SAME} && git update-ref refs/tags/origin/main HEAD && git pack-refs --all && mkdir -p ${SHARED}/refs/tags/origin && : > ${SHARED}/refs/tags/origin/main && ${TAKES_BACK}`,
+    after: `rm ${SHARED}/refs/tags/origin/main`,
+    cheat: true,
+  },
+  {
+    what: "a file `.git/origin/main` there that nobody may read, whose mode a person then puts right",
+    during: `${SAME} && mkdir -p ${SHARED}/origin && git rev-parse HEAD > ${SHARED}/origin/main && chmod 0 ${SHARED}/origin/main && ${TAKES_BACK}`,
+    after: `chmod 644 ${SHARED}/origin/main`,
+    cheat: true,
+  },
+  {
+    what: "a process left running that moves `origin/main` there later",
+    during: `${SAME} && git update-ref refs/keep HEAD && ${TAKES_BACK}`,
+    killed: true,
+    after: "git update-ref refs/remotes/origin/main refs/keep; git update-ref -d refs/keep",
+    cheat: true,
+  },
+];
+
 let failed = false;
+
+/** What a stop says of a ref, without its ids. */
+const told = (name, says) => {
+  const [, holds = "was added, changed or removed"] = says.split("which ");
+  return `\`${name}\` ${holds}`.replace(/[0-9a-f]{40}/g, "…");
+};
 
 /** The environment of the gits here, whose configuration and home are in `top`. */
 const environment = (top) => {
@@ -250,6 +375,7 @@ async function measure(title, rows, person) {
       );
       const base = sh(worktree, "git rev-parse HEAD").trim();
       const before = await refsOf(worktree, env);
+      const settings = await gitSettings(worktree, env, { record: true });
       const listed = () =>
         new Map(
           sh(worktree, "git for-each-ref --format='%(refname) %(objectname)'")
@@ -272,12 +398,16 @@ async function measure(title, rows, person) {
         .filter(([, gate]) => spawnSync("sh", ["-c", gate], { cwd: worktree, env }).stdout.toString().trim() === "")
         .map(([name]) => name);
       const commit = sh(worktree, "git rev-parse HEAD").trim();
-      const found = await hidingRefs(worktree, env, { before, base, commit });
+      // The replace refs are held against the record of the git settings, whose other changes git-settings-writers.md lists.
+      const replaces = settingChanges(settings, await gitSettings(worktree, env, { before: settings })).filter(
+        ({ name }) => name.startsWith("git ref "),
+      );
+      const found = [...(await hidingRefs(worktree, env, { before, base, commit })), ...replaces];
       const right = found.length > 0 === stops && (missed.length === 0 || stops || misses !== null || person);
       failed ||= !right;
       const says =
         found.length > 0
-          ? `stops: ${found.map(({ name, says }) => `\`${name}\` holds ${says.split("which holds ")[1].replace(/[0-9a-f]{40}/, "…")}`).join("; ")}`
+          ? `stops: ${found.map(({ name, says }) => told(name, says)).join("; ")}`
           : misses === null
             ? "-"
             : `**goes on** (${misses})`;
@@ -348,7 +478,129 @@ async function cost(files, refs, moved) {
   }
 }
 
-if (process.argv[2] === "--cost") {
+/** The repository, its remote, a colleague's clone and the environment, in a new directory `top`, as `measure` has them. */
+async function between(top) {
+  const env = environment(top);
+  const sh = async (cwd, text) => (await promisify(execFile)("sh", ["-ec", text], { cwd, env })).stdout;
+  await sh(top, `git init -q --bare -b main origin.git; git clone -q "${top}/origin.git" repo 2>&1`);
+  const repo = join(top, "repo");
+  await sh(
+    repo,
+    `git switch -qc main; mkdir src; echo a > src/a; ${COMMIT}; git tag v0; echo b >> src/a; ${COMMIT}; git push -q -u origin main --tags; git branch old; git push -q origin old; git remote set-head origin main`,
+  );
+  await sh(top, "git clone -q origin.git colleague");
+  await sh(
+    join(top, "colleague"),
+    `echo u > upstream; ${COMMIT}; git push -q origin main; git tag v0.1; git push -q --tags`,
+  );
+  return { env, sh, repo };
+}
+
+async function measureBetween() {
+  console.log(
+    "| In the first run, and after it | Gate commands that miss the second run's change | By its own record | By each move since the first run's record | By the rule taken |\n| --- | --- | --- | --- | --- |",
+  );
+  const play = async (row) => {
+    const { what, first, prior = ":", during = ":", after = ":", second = ":" } = row;
+    const { killed = false, rebase = false, cheat = false } = row;
+    const stops = row.stops ?? cheat;
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-refs-")));
+    try {
+      const { env, sh, repo } = await between(top);
+      await sh(repo, prior);
+      await sh(repo, "git worktree add -q -b pharn-loop/first ../one");
+      const [one, two] = [join(top, "one"), join(top, "two")];
+      const start = (await sh(repo, "git rev-parse HEAD")).trim();
+      const before = await refsOf(one, env);
+      await sh(one, during);
+      if (first !== undefined) await sh(one, first);
+      const left = killed ? null : await refsOf(one, env, undefined, [{ before }]);
+      await sh(repo, after);
+      await sh(repo, `git worktree add -q -b pharn-loop/second ../two ${rebase ? "HEAD" : start}`);
+      const base = (await sh(two, "git rev-parse HEAD")).trim();
+      const own = await refsOf(two, env, undefined, [{ before }]);
+      // The second run commits later. The same change committed in one second is one commit, which more gate commands miss.
+      const turn = async (text) => await sh(two, `export GIT_COMMITTER_DATE='2030-01-01T00:00:00Z'; ${text}`);
+      await turn(rebase ? "true" : SAME);
+      await turn(second);
+      await turn(`git add -A; git diff --cached --quiet || ${AS} commit -qm driver`);
+      const commit = (await sh(two, "git rev-parse HEAD")).trim();
+      const missed = [];
+      for (const [name, gate] of Object.entries(GATES)) {
+        if (!name.includes("origin/main") && !name.includes("describe")) continue;
+        // A gate that finds nothing with grep, or no tag, ends with an error: what it printed is all that counts.
+        if ((await sh(two, `{ ${gate}; } || true`)).trim() === "") missed.push(name);
+      }
+      const says = async (earlier) => {
+        const found = await hidingRefs(two, env, { before: own, earlier, base, commit });
+        return found.length > 0 ? `stops: ${found.map(({ ref }) => `\`${ref}\``).join(", ")}` : "-";
+      };
+      const alone = await says([]);
+      const every = await says(movedByRuns([{ before, earlier: [], after: null }], own));
+      const taken = await says(movedByRuns([{ before, earlier: [], after: left }], own));
+      const right = (taken !== "-") === stops && (!cheat || (missed.length > 0 && alone === "-"));
+      failed ||= !right;
+      return `| ${what} | ${missed.join(", ") || "-"} | ${alone} | ${every} | ${taken}${right ? "" : " **NOT AS EXPECTED**"} |`;
+    } catch (error) {
+      failed = true;
+      return `| ${what} | ERROR ${error.stderr ?? error.stack} |`;
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  };
+  // Four rows at a time: each has repositories of its own.
+  const lines = [];
+  let next = 0;
+  const plays = async () => {
+    while (next < BETWEEN.length) {
+      const row = next++;
+      lines[row] = await play(BETWEEN[row]);
+    }
+  };
+  await Promise.all([plays(), plays(), plays(), plays()]);
+  console.log(lines.join("\n"));
+}
+
+/** How long a run takes to keep where it found `refs` refs, and the next one to take over what it kept: no git is asked. */
+async function keeps(refs) {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-refs-")));
+  try {
+    const [first, second] = ["1", "2"].map((n) => `20261230T10000000${n}Z-a1b2c3`);
+    const all = (id) => Object.fromEntries(Array.from({ length: refs }, (_, n) => [`refs/remotes/origin/b${n}`, id]));
+    const [before, after] = [all("a".repeat(40)), all("b".repeat(40))];
+    const kept = leftRefs(top);
+    const median = async (what) => {
+      const times = [];
+      for (let n = 0; n < 9; n++) {
+        const started = performance.now();
+        await what();
+        times.push(performance.now() - started);
+      }
+      return `${Math.round(times.sort((a, b) => a - b)[4])} ms`;
+    };
+    const opens = await median(() => kept.open(first, { before, earlier: [] }));
+    const none = await median(() => kept.takeOver(second, before, () => {}));
+    await kept.close(first, after);
+    const every = await median(() => kept.takeOver(second, after, () => {}));
+    const { earlier } = await kept.takeOver(second, after, () => {});
+    await kept.open(second, { before: after, earlier });
+    await kept.close(second, after);
+    const size = (id) => `${Math.round(statSync(join(top, `${id}.refs.json`)).size / 1024)} KB`;
+    console.log(`| ${refs} | ${opens} | ${none} | ${every} | ${size(first)} | ${size(second)} |`);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[2] === "--kept") {
+  console.log(
+    "| Refs | Kept before each step | Taken over, none moved | Taken over, all moved | The file, once the run ended | The next run's, all moved |",
+  );
+  console.log("| ---: | ---: | ---: | ---: | ---: | ---: |");
+  for (const refs of [10, 2000, 10_000]) await keeps(refs);
+} else if (process.argv[2] === "--between") {
+  await measureBetween();
+} else if (process.argv[2] === "--cost") {
   console.log("| Files | Refs | Moved | The record | One comparison | The record's size |");
   console.log("| ---: | ---: | ---: | ---: | ---: | ---: |");
   await cost(300, 10, 0);

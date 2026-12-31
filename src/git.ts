@@ -53,6 +53,7 @@ import {
   smudges,
   transportSettings,
 } from "./conversions.js";
+import { type IndexEntry, type NamedOtherwise, renamesOnDisk } from "./disk-names.js";
 import { CHECK_TIMEOUT_MS } from "./driver/gate-timeout.js";
 import type { LeftRunning, SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
@@ -61,10 +62,11 @@ import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
 import { besideOthers, closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
+import { foldedPath, unicodePath } from "./letter-case.js";
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
-import { shown, shownInAscii } from "./text.js";
+import { escapeControlCharacters, shown, shownInAscii } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories, withReadOnlyOpened } from "./work-tree-files.js";
 import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
@@ -73,7 +75,7 @@ import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 // string. Nothing here pushes, and only a git that may fetch (createGit), which `run` has until the worktree is made,
 // talks to a remote: in a partial clone it fetches what the clone lacks. Any other fetches nothing (NO_FETCH). A listing of the index, of a tree or of a checkout's status grows
 // with the repository: git writes it to a file, read a record at a time. Any other output is read whole, up to
-// GIT_BUFFER. Every git call goes through spawnGit, or through runGit where a turn's commit may start a filter, and
+// GIT_BUFFER. Every git call goes through spawnGit, or through runGit where a turn's commit may start a filter, reads a ref or moves one, and
 // none runs a hook of the repository or of its configuration. A path git gives is read as bytes: the driver gives those
 // bytes back to git and to the file system, and turns them into text only for a caller (pathText), which turns the text
 // back into the bytes (pathBytes).
@@ -112,6 +114,22 @@ const DRIVER_CONFIG = [
   "-c",
   "core.splitIndex=false",
 ];
+/**
+ * How long, in milliseconds, the gits that move a run's branch wait for a lock: a turn could set a wait with no end.
+ * git's own waits are 100 ms, and 1 s for the packed refs.
+ */
+const SHORT_LOCK_WAITS: [key: string, value: string][] = [
+  ["core.filesRefLockTimeout", "1000"],
+  ["core.packedRefsTimeout", "1000"],
+  ["reftable.lockTimeout", "1000"],
+];
+/** How long the gits that put a run's branch back may take, together, when the commit's limit has passed, or almost has. */
+const PUT_BACK_MS = 30_000;
+/**
+ * How long each git may take that looks what else moved with a run's branch at the squash: what a whole reading of the refs
+ * gets just before it (gate/refs.ts). A listing of 300,000 packed refs took half a second (CORE-1668).
+ */
+const SQUASH_LOOK_TIMEOUT_MS = 2 * 60_000;
 
 /**
  * What a checkout of the driver runs with: it writes every file of the commit into the work tree, whatever sparse
@@ -540,8 +558,14 @@ export function replacingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
-/** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
+/**
+ * The error of a read of a base's files (`filesOf`), of HEAD (`head`) or of what a git reads here (`readAsJudge`) that was
+ * ended at its time limit: it says nothing of them.
+ */
 export class ReadTimeLimitError extends Error {}
+
+/** The error of a read of files whose content the repository lacks, by a git that fetches nothing (`filesOf`). */
+export class LackedObjectError extends Error {}
 
 /** The error of `onlyCopies` when a git it ran failed, and not what pharn-loop read itself: which git ran says more. */
 export class GitFailedError extends Error {}
@@ -583,8 +607,11 @@ export interface Git {
   hasCommit: (cwd: string) => boolean;
   /** True when the repository git finds at `cwd` holds an object under the id `commit`, whatever it is. Fetches nothing. */
   holdsCommit: (cwd: string, commit: string) => boolean;
-  /** The commit HEAD points to. */
-  head: (cwd: string) => string;
+  /**
+   * The commit HEAD points to. Throws when git cannot read it, and a ReadTimeLimitError when git has not said after
+   * `limitMs`, HEAD_TIMEOUT_MS by default.
+   */
+  head: (cwd: string, limitMs?: number) => string;
   /** The full name of the branch a commit in the work tree at `cwd` would move, or null when HEAD names none. */
   headRef: (cwd: string) => string | null;
   /**
@@ -763,7 +790,8 @@ export interface Git {
    * Git LFS and git-crypt in git's configuration, which the run records before its first step and every other call here
    * takes (CORE-1369). Throws too, saying what to do, for a base
    * whose checkout a round after an agent turn would not take (CORE-1370): a file that none of those filters converts and
-   * `checkOutAlone` would name, or one git would record otherwise from there. It reads every file twice. With `objects`,
+   * `checkOutAlone` would name, or one git would record otherwise from there with those filters alone; and a secret it holds in plaintext under git-crypt,
+   * however that is set up (CORE-1616). It reads every file twice. With `objects`,
    * a copy of the base's commit and trees (copyRepositoryObjects), the checkout is held against the base there, and a
    * base git read another tree for is refused (CORE-1535): the files' ids are the copy's, and nothing is written to it
    * but the blobs the comparison has to open.
@@ -792,7 +820,17 @@ export interface Git {
    * Rejects, and commits nothing, when a filter fails on a file that differs from `before`, the commit the turn started
    * from, HEAD by default, or that the turn put under it: git would commit the file as it is unless the filter is `required`
    * (CORE-1546, CORE-1614). Rejects too when it has not ended after `limitMs` (COMMIT_TIMEOUT_MS by default): its git and
-   * the filter are killed. The index is then as the turn left it, unless the git that commits is the one that failed.
+   * the filter are killed. The index is then as the turn left it, and so are the refs.
+   *
+   * The commit is made on the one HEAD names when it is called, and goes to the branch `place` names, of the repository at
+   * its `root`: that branch alone moves, from where it is now, whatever HEAD names by then, and HEAD is put back on it. A turn,
+   * or a filter meanwhile, can point HEAD at a branch of a person's (CORE-1643). Rejects when that commit would show elsewhere
+   * too (leadTo), when HEAD names a branch that another worktree has checked out, which git refuses to switch to, or one with
+   * no commit, when the worktree's `.git` names a git directory other than the run's own, and when the branch would lose
+   * `before` or a commit the turn made there. Nothing of `before` is lost where the last commit it shares with HEAD's holds
+   * the same files, as when a turn goes back to a branch on which an earlier one committed everything: the commit then goes
+   * on a join of the two, unless HEAD holds a commit beyond `before` that one of `ledTo`, the ids the refs led to just before
+   * the turn, holds (CORE-1660). Without `place` it goes to the branch HEAD names when it is called.
    */
   commitAll: (
     cwd: string,
@@ -801,9 +839,19 @@ export interface Git {
     before?: string,
     limitMs?: number,
     programs?: ReadonlyMap<string, string>,
+    place?: { root: string; branch: string },
+    known?: ReadonlySet<string>,
+    ledTo?: readonly string[],
   ) => Promise<void>;
   /** The program that git's configuration at `cwd` cleans files with, by the name of each filter that has one. */
   cleanPrograms: (cwd: string) => ReadonlyMap<string, string>;
+  /**
+   * The files on disk in the work tree at `cwd` that the index does not hold by the name they have there, those git ignores
+   * left out. Read just before a turn, they are what `commitAll` takes as `known`: a name on disk that is another than the
+   * index's in letter case alone, and was so before the turn, is no rename of the turn's. Rejects when git cannot list them,
+   * or has not ended after `limitMs`, by default FILTERS_TIMEOUT_MS.
+   */
+  unlisted: (cwd: string, limitMs?: number) => Promise<ReadonlySet<string>>;
   /**
    * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
    * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
@@ -865,16 +913,30 @@ export interface Git {
    * The commit that `squash` is to put in the place of the branch's iterations, `base..tip`: a new one on `base` that holds
    * the tree of `tip` and the request's message, which ends with a trailer, with one more trailer, a random one, so its id
    * cannot be known beforehand; `candidate` keeps it. Or the one the branch is at when it was squashed before. Null on a
-   * branch that is not at `tip` and not squashed from it. `repo` is any directory of the repository, its git directory
+   * branch that is not at `tip` and not squashed from it. Throws when something else leads to the branch or to `candidate`,
+   * and would move with it. `repo` is any directory of the repository, its git directory
    * included.
    */
   squashCommit: (repo: string, request: SquashRequest) => string | null;
   /**
-   * Moves the branch from `tip` to `commit`, what `squashCommit` gave, and points `ref` at `tip`. Done again after it was
-   * done, it changes nothing; on a branch that is at neither, it points `ref` at `tip` all the same and throws. `repo` is
-   * any directory of the repository, its git directory included: it writes refs only, so it needs no worktree.
+   * Moves the branch from `tip` to `commit`, what `squashCommit` gave, and points `ref` at `tip`: throws, and moves nothing,
+   * when something else leads to `ref`. When something else moved with the branch, or it cannot tell, it moves the branch
+   * back and throws. So it does when a git of that look does not end in time (SQUASH_LOOK_TIMEOUT_MS), and says so when the
+   * branch may not be back, with the command that puts it back. Done again after it was done, it changes nothing; on a branch
+   * that is at neither, it points `ref` at `tip` all the same and throws. `repo` is any directory of the repository, its git
+   * directory included: it writes refs only, so it needs no worktree.
    */
   squash: (repo: string, request: SquashRequest & { commit: string | null }) => void;
+  /**
+   * The commit the run's branch is at when `candidate` names it too and it is not `tip`, else null: a squash whose look is not
+   * known to have passed, since `squash` deletes that ref once it did. Reads only. Throws a ReadTimeLimitError when git has not
+   * said after `limitMs`, HEAD_TIMEOUT_MS by default: a FIFO can stand in the place of either ref.
+   */
+  leftAtSquash: (
+    repo: string,
+    refs: Pick<SquashRequest, "branch" | "candidate" | "tip">,
+    limitMs?: number,
+  ) => string | null;
   /**
    * True when `ancestor` is `commit` or in its history, false when it is not, read from the repository at `repo`, any
    * directory of it, its git directory included. Each commit's parents are read as it records them: no replace ref,
@@ -884,7 +946,8 @@ export interface Git {
   isAncestor: (repo: string, ancestor: string, commit: string) => boolean;
   /**
    * Points `ref` at `tip`, as `squash` does first, so the run's last commit stays reachable once its worktree is removed:
-   * for a green run that is not squashed and will not be. `repo` is any directory of the repository.
+   * for a green run that is not squashed and will not be. Throws when something else leads to `ref`. `repo` is any
+   * directory of the repository.
    */
   keepIterations: (repo: string, ref: string, tip: string) => void;
   /**
@@ -992,7 +1055,8 @@ interface GitCall {
 
 /**
  * Runs git (gitProgram) with `args` in `cwd`, with DRIVER_CONFIG first. Every git call here goes through this but those
- * of a turn's commit that may start a filter (runGit): this one holds the driver until git ends, signals included. A call
+ * of a turn's commit that may start a filter, or that read or move refs (runGit): this one holds the driver until git ends, signals included. With an environment that is
+ * `supervised` git has a limit, leads a process group of its own, and ends with the driver (SUPERVISOR), but for one that `writes`. A call
  * that writes runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup
  * command or an agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one
  * git starts in a repository inside the work tree to ask whether it changed, from refreshing that repository's index
@@ -1003,11 +1067,12 @@ interface GitCall {
 function spawnGit(cwd: string, args: readonly string[], call: GitCall & { bytes: true }): SpawnSyncReturns<Buffer>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string | Buffer> {
-  const mark = (call.env as MarkedEnv)[MARK];
+  const { [MARK]: mark, [SUPERVISED]: beside } = call.env as MarkedEnv;
+  const limit = call.timeout ?? beside?.limitMs;
   const [program, ...given] = [...(mark?.prefix ?? []), ...argvOf(cwd, args, call.env)] as [string, ...string[]];
   const result = spawnSync(program, given, {
     cwd,
-    env: { ...call.env, ...NO_OPTIONAL_LOCKS },
+    env: { ...(beside === undefined ? call.env : besideShell(call.env).shell), ...NO_OPTIONAL_LOCKS },
     encoding: call.bytes === true ? "buffer" : "utf8",
     input: call.input,
     stdio: [
@@ -1015,29 +1080,136 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
       call.stdout ?? "pipe",
       "pipe",
       ...(mark === undefined ? [] : [mark.file]),
+      ...(beside === undefined ? [] : [...(mark === undefined ? ["ignore" as const] : []), "pipe" as const]),
     ],
     maxBuffer: GIT_BUFFER,
-    timeout: call.timeout,
+    timeout: limit,
     // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
-    killSignal: call.timeout === undefined ? "SIGTERM" : "SIGKILL",
+    // The shell beside a git that `writes` ignores it, and ends git at the same limit itself, with SIGTERM first.
+    killSignal: limit === undefined || beside?.writes ? "SIGTERM" : "SIGKILL",
+    // Node takes it for spawnSync as for spawn, and documents it for spawn alone: test/fixtures/supervised-git.test.ts
+    // holds it. In the group of the driver, SUPERVISOR would find no group of its own, and signal nothing.
+    ...(beside !== undefined && { detached: true }),
   });
+  if (beside !== undefined) {
+    // What git exited with, which the shell says before it kills its group, itself with it, so that nothing a filter left
+    // there holds git's output. Nothing when it was killed first, at the limit: then the group still has the shell's id.
+    // Without it no git is known to have ended well.
+    const said = String(result.output?.[4] ?? "");
+    Object.assign(result, said === "" ? { status: null } : { status: Number(said), signal: null });
+    if (said === "" && result.pid > 0) endGroupOf(result.pid);
+  }
   if (result.error === undefined) return result;
+  if (beside !== undefined && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+    const cause = `${beside.what} was killed at its limit of ${(limit ?? 0) / 1000}s`;
+    return { ...result, status: null, error: new Error(`${cause}, in git ${args.join(" ")}`, { cause }) };
+  }
   // A git that fails before it has read all of its input closes the pipe: its status and what it said tell why (CORE-1546).
   const { error, ...failed } = result;
   if ((error as NodeJS.ErrnoException).code === "EPIPE" && (result.status ?? 0) !== 0) return failed;
-  return { ...result, status: null };
+  // Node's message names the program and the code alone, no path of the work tree. A stop shows it whole: the bare code
+  // of a git that did not start would read as a file that is not there (CORE-1659).
+  return { ...result, status: null, error: Object.assign(error, { cause: error.message }) };
 }
 
 /** Under this key an environment tells spawnGit the mark of its gits. It is no variable's name: no process gets it. */
 const MARK = Symbol("mark");
-type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: Mark | undefined };
+type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: Mark | undefined; [SUPERVISED]?: Supervised };
+
+/** Under this key an environment says what its gits do and how long each may take: spawnGit runs them under SUPERVISOR. */
+const SUPERVISED = Symbol("supervised");
+interface Supervised {
+  /** For a message: "the read of the work tree". */
+  what: string;
+  limitMs: number;
+  /**
+   * True for a git that writes a ref. The shell beside it counts its limit, so it has all of it also when the driver goes.
+   * Past it git gets SIGTERM first, so that it leaves no lock file.
+   */
+  writes?: true | undefined;
+}
+
+/**
+ * How long one git may take that starts the filters a run recorded, or that reads a `.gitattributes` or a `.gitignore` of the
+ * run's work tree, where a turn or a gate command can put a FIFO, outside the commit of a turn. A default, not measured
+ * (CORE-1606).
+ */
+export const FILTERS_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
+
+/**
+ * The script of SUPERVISOR, which ends the group once the shell command `until` has ended: there, the read of the driver's
+ * pipe. For a git that `writes` it is a `sleep` as long as that git's limit (argvOf), and that read where no `sleep` can run,
+ * as with a PATH that holds none: without it git would be ended as it starts.
+ */
+const supervisor = (until: string): string =>
+  'exec 9<&0; "$@" <&9 9<&- 4<&- & git=$!; trap "" HUP INT PIPE TERM; exec 9<&- 2>/dev/null; ' +
+  `{ ${until}; kill -TERM "-$$"; i=0; ` +
+  'while [ "$i" -lt 50 ] && kill -0 "$git"; do i=$((i + 1)); sleep 0.1; done; kill -KILL "-$$"; } ' +
+  '</dev/null >/dev/null & beside=$!; wait "$git"; code=$?; ' +
+  'kill -KILL "$beside"; wait "$beside"; echo "$code" >&4; kill -KILL "-$$"';
+
+/**
+ * Runs its arguments, and stands beside that program in the process group it leads. No handler of the driver runs while
+ * spawnSync waits, so the driver cannot pass a signal on. Descriptor 4 is a pipe whose other end the driver alone holds: the
+ * read ends when the driver goes, by any signal. The group then gets SIGTERM, so that git removes its lock files, and SIGKILL
+ * once git has ended, or 5 seconds later. The program gets the shell's own standard input, which a shell gives to nothing it
+ * starts in the background, and not the pipe. What the shell itself says of a killed process is no word of git's. The shell
+ * ignores the signals that a filter can send its whole group, with `kill 0`: without it what stands beside git would hold the
+ * driver up to the limit. SIGPIPE too, so that a shell that finds no driver to tell the exit code still ends the group.
+ * For any POSIX shell: `/bin/sh` is dash on Debian and Ubuntu, and bash 3.2 on macOS. busybox's `kill` takes the `--` after
+ * `-s TERM` for a process id, and fails: so `-TERM`. The shell waits for what stands beside git, which nothing else does where
+ * process 1 is a container's own program. What a caller exported for its shells is kept from this one (besideShell).
+ */
+export const SUPERVISOR = supervisor("read -r _ <&4");
+
+/**
+ * What bash, which `/bin/sh` is on macOS, takes from its environment, as a Makefile or a login profile can export it. In
+ * SHELLOPTS, `errexit` would end the shell at the first git to exit with 1, while what stands beside git holds the driver's
+ * pipe up to the limit, and `noexec` would start no git at all. TMOUT would end `read`, and so git, after that many seconds.
+ * A function named `wait` or `kill` would stand in for the shell's own.
+ */
+const SHELL_READS = /^(?:SHELLOPTS$|BASHOPTS$|TMOUT$|BASH_FUNC_)/;
+
+/**
+ * `env` for the shell of SUPERVISOR, without what SHELL_READS names, and what gives those to git, before git's own arguments:
+ * a filter gets them as it does at the commit. But not `monitor`, with which a filter's shell would put what it starts in
+ * other process groups, which end with nothing here.
+ */
+function besideShell(env: NodeJS.ProcessEnv): { shell: NodeJS.ProcessEnv; git: string[] } {
+  const entries = Object.entries(env);
+  const kept = entries.flatMap(([name, value]) => {
+    if (value === undefined || !SHELL_READS.test(name)) return [];
+    const options = value.split(":").filter((option) => option !== "monitor");
+    return [`${name}=${name === "SHELLOPTS" ? options.join(":") : value}`];
+  });
+  return {
+    shell: Object.fromEntries(entries.filter(([name]) => !SHELL_READS.test(name))),
+    git: kept.length === 0 ? [] : ["/usr/bin/env", ...kept],
+  };
+}
+
+/** Kills what is left of the process group that `leader` led. */
+function endGroupOf(leader: number): void {
+  try {
+    process.kill(-leader, "SIGKILL");
+  } catch {
+    // Nothing is left in it.
+  }
+}
 
 const marking = (mark: Mark | undefined): MarkedEnv => (mark === undefined ? {} : { [MARK]: mark });
 
-/** The program and the arguments of a git call: gitProgram, DRIVER_CONFIG, NAMES_APART where `cwd` needs it, `args`. */
+/**
+ * The program and the arguments of a git call: gitProgram, DRIVER_CONFIG, NAMES_APART where `cwd` needs it, `args`; after
+ * SUPERVISOR where `env` says so.
+ */
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
   const names = cwd !== undefined && tellsLetterCaseApart(cwd) ? NAMES_APART : [];
-  return [gitProgram(env), ...DRIVER_CONFIG, ...names, ...args];
+  const git: [string, ...string[]] = [gitProgram(env), ...DRIVER_CONFIG, ...names, ...args];
+  const beside = (env as MarkedEnv)[SUPERVISED];
+  if (beside === undefined) return git;
+  const script = beside.writes ? supervisor(`sleep ${beside.limitMs / 1000} || read -r _ <&4`) : SUPERVISOR;
+  return ["/bin/sh", "-c", script, "sh", ...besideShell(env).git, ...git];
 }
 
 const NO_OPTIONAL_LOCKS = { GIT_OPTIONAL_LOCKS: "0" };
@@ -1061,26 +1233,48 @@ function tellsLetterCaseApart(dir: string): boolean {
   return names.includes(".git") && names.includes(".GIT");
 }
 
+/** The git that lists the files on disk that the index does not hold by the name they have there, those git ignores left out. */
+const UNLISTED = ["-c", "core.ignoreCase=false", "ls-files", "--others", "--exclude-standard", "-z"];
+
+const NO_NAMES: ReadonlySet<string> = new Set();
+
+/** True when the work tree at `cwd` finds by `path` the entry that it lists as `listed`: no hard link to that file. */
+function isOneFile(cwd: string, path: string, listed: string): boolean {
+  const [one, other] = [path, listed].map((name) => lstatIfPresent(within(cwd, pathBytes(name))));
+  if (one === undefined || one.ino !== other?.ino || one.dev !== other.dev) return false;
+  return one.nlink === 1 || !isListed(cwd, path);
+}
+
+/** True when the work tree at `cwd` lists `path` by the very names it has. */
+function isListed(cwd: string, path: string): boolean {
+  const names = path.split("/");
+  return names.every((name, at) => {
+    const dir = within(cwd, pathBytes(names.slice(0, at).join("/")));
+    return readdirSync(dir, { encoding: "buffer" }).some((entry) => pathText(entry) === name);
+  });
+}
+
 /** One git that stages: its arguments, its standard input, and what reads the file its standard output goes to. */
 interface StagingCall {
   args: readonly string[];
   input?: Buffer | undefined;
   read?: (fd: number) => void;
+  /** True for a git that exits with 1, and prints nothing, when it finds none of what it is asked for: no failure. */
+  none?: true | undefined;
 }
 
 /** Runs one git of a turn's commit (runGit), with the environment of that commit or the one it is given. */
 type RunStaging = (call: StagingCall, env?: NodeJS.ProcessEnv) => Promise<void>;
 
-/** A regular file as an index holds it: its path as pathText gives it, its mode and its id. */
-interface IndexEntry {
-  path: string;
-  mode: string;
-  id: string;
-}
-
 /** One that an index holds otherwise than a commit, with the id the commit holds it with, null for none. */
 interface StagedFile extends IndexEntry {
   was: string | null;
+}
+
+/** One that git has to clean at a turn's commit (turnsFiles). */
+interface TurnsFile extends IndexEntry {
+  /** True when it is not on disk, and the index marks it skip-worktree. */
+  leftOut: boolean;
 }
 
 /**
@@ -1122,7 +1316,7 @@ const SAID_BYTES = 64 * 1024;
  */
 async function runGit(
   cwd: string,
-  { args, input, read }: StagingCall,
+  { args, input, read, none }: StagingCall,
   {
     env,
     deadline,
@@ -1173,15 +1367,27 @@ async function runGit(
     });
     if (ended.timedOut) {
       const cause = `${what} was killed at its limit of ${limitMs / 1000}s`;
-      throw new Error(`${cause}, in git ${args.join(" ")}: ${said.text().trim() || "git said nothing"}`, { cause });
+      const why = `${cause}, in git ${args.join(" ")}: ${said.text().trim() || "git said nothing"}`;
+      throw new ReadTimeLimitError(why, { cause });
     }
     if ("spawnError" in ended) throw new Error(ended.spawnError);
-    if (ended.exitCode !== 0) throw failure(args, said.text(), ended.exitCode);
+    if (ended.exitCode !== 0 && !(none && ended.exitCode === 1)) throw failure(args, said.text(), ended.exitCode);
     read?.(stdout);
   } finally {
     for (const fd of fds) closeSync(fd);
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** Runs a git with runGit and gives what it printed, as its bytes. */
+async function printedBy(cwd: string, call: StagingCall, how: Parameters<typeof runGit>[2]): Promise<Buffer> {
+  let printed = Buffer.alloc(0);
+  const read = (fd: number): void => {
+    printed = Buffer.alloc(fstatSync(fd).size);
+    for (let at = 0; at < printed.length; ) at += readSync(fd, printed, at, printed.length - at, at);
+  };
+  await runGit(cwd, { ...call, read }, how);
+  return printed;
 }
 
 /** Runs a git of `readAsJudge`, with `input` as its standard input, and gives what it printed, as its bytes. Rejects when it fails. */
@@ -1207,17 +1413,14 @@ export async function readAsJudge<T>(
   const signals = holdSignals();
   const deadline = performance.now() + limitMs;
   const inTime = (): void => {
-    if (performance.now() > deadline) throw new Error(`${what} was ended at its limit of ${limitMs / 1000}s`);
+    if (performance.now() > deadline)
+      throw new ReadTimeLimitError(`${what} was ended at its limit of ${limitMs / 1000}s`);
   };
   try {
     const given = await read(async (args, input) => {
-      let printed = Buffer.alloc(0);
-      const all = (fd: number): void => {
-        printed = Buffer.alloc(fstatSync(fd).size);
-        for (let at = 0; at < printed.length; ) at += readSync(fd, printed, at, printed.length - at, at);
-      };
-      await runGit(cwd, { args, input, read: all }, { env: judged, deadline, limitMs, signals, what });
-      return printed;
+      // A reading that goes on without a git that the limit ended starts no other.
+      inTime();
+      return printedBy(cwd, { args, input }, { env: judged, deadline, limitMs, signals, what });
     }, inTime);
     // Also when `read` went on without the git that the limit ended.
     inTime();
@@ -1225,6 +1428,20 @@ export async function readAsJudge<T>(
   } finally {
     await signals.release();
   }
+}
+
+/** `run` under one hold on the signals that stop the driver, given back once it has ended. */
+function holding<Given extends unknown[]>(
+  run: (signals: SignalHold, ...given: Given) => Promise<void>,
+): (...given: Given) => Promise<void> {
+  return async (...given) => {
+    const signals = holdSignals();
+    try {
+      await run(signals, ...given);
+    } finally {
+      await signals.release();
+    }
+  };
 }
 
 /**
@@ -1246,13 +1463,16 @@ function outputOf<Output extends string | Buffer>(args: readonly string[], resul
   return result.stdout;
 }
 
+/** The gits that list the settings of hooks, by their names, and those of PROGRAM_SETTINGS: each exits with 1 for none. */
+const HOOK_SETTINGS = ["config", "--null", "--name-only", "--get-regexp", "^hook\\."];
+const PROGRAMS = ["config", "--null", "--show-scope", "--get-regexp", PROGRAM_SETTINGS];
+
 /** `env` with every hook that the configuration at `cwd` names turned off: see hookNames and withHooksOff. */
 function hooksOff(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const args = ["config", "--null", "--name-only", "--get-regexp", "^hook\\."];
-  const listed = spawnGit(cwd, args, { env });
+  const listed = spawnGit(cwd, HOOK_SETTINGS, { env });
   // 1: no key matched.
   if (listed.status === 1 && listed.error === undefined) return env;
-  return withHooksOff(env, hookNames(outputOf(args, listed)));
+  return withHooksOff(env, hookNames(outputOf(HOOK_SETTINGS, listed)));
 }
 
 /**
@@ -1280,7 +1500,7 @@ export function filterSettings(
 
 /** git's listing of PROGRAM_SETTINGS in its configuration at `cwd`, read with `gitArgs` first: empty when it has none. */
 function programListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[] = []): string {
-  const args = [...gitArgs, "config", "--null", "--show-scope", "--get-regexp", PROGRAM_SETTINGS];
+  const args = [...gitArgs, ...PROGRAMS];
   const listed = spawnGit(cwd, args, { env });
   // 1: no key matched.
   if (listed.status === 1 && listed.error === undefined) return "";
@@ -1322,9 +1542,21 @@ export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.Pro
  */
 const COPY = existsSync("/bin/cat") ? "/bin/cat" : "";
 
-/** The listing of the `.lfsconfig` that `commit` holds, in the scope git-lfs gives it: empty when it holds none git reads. */
+/**
+ * The listing of the `.lfsconfig` that `commit` holds, in the scope git-lfs gives it: empty when it holds none git reads. A
+ * file it includes is not read, which git does for a blob unless told otherwise: no commit holds that one (CORE-1602).
+ */
 function committedLfsConfig(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[], commit: string): string {
-  const args = [...gitArgs, "config", "--null", "--show-scope", "--blob", `${commit}:.lfsconfig`, "--list"];
+  const args = [
+    ...gitArgs,
+    "config",
+    "--null",
+    "--show-scope",
+    "--no-includes",
+    "--blob",
+    `${commit}:.lfsconfig`,
+    "--list",
+  ];
   const listed = spawnGit(cwd, args, { env: { ...env, ...NO_FETCH } });
   return listed.status === 0 ? listed.stdout : "";
 }
@@ -1361,7 +1593,8 @@ function filtersOff(
   ]);
   // No git-lfs runs where the record has none: filterSettings turns off the one a turn sets.
   if (!Object.keys(run).some((key) => filterKey(key)?.name === LFS_NAME)) return off;
-  const text = lfsConfig(listing, commit === undefined ? "" : committedLfsConfig(cwd, env, gitArgs, commit));
+  const committed = commit === undefined ? "" : committedLfsConfig(cwd, env, gitArgs, commit);
+  const text = lfsConfig(listing, committed, submodule);
   const file = join(mkdtempSync(join(scratch, "lfs-")), "config");
   writeFileSync(file, text);
   const asLfs = { ...off, GIT_CONFIG: file };
@@ -1769,7 +2002,7 @@ function linkAt(path: string): string | null {
 }
 
 /** True when anything is at `path`, a symbolic link whose target is gone included. */
-function there(path: string): boolean {
+function there(path: string | Buffer): boolean {
   try {
     lstatSync(path);
     return true;
@@ -1996,6 +2229,20 @@ function holdsContent(path: Buffer, content: LfsPointer): boolean {
   return held !== null && held.size === content.size && held.digest === content.oid;
 }
 
+/** What every pointer git-lfs takes holds, in the first LFS_POINTER_MAX bytes, whatever else its form is. */
+const LFS_OBJECT_NAME = /oid sha256:[0-9A-Za-z]{64}/;
+
+/** True when the regular file at `path` may be a pointer to git-lfs, which takes more than lfsPointer does. */
+function namesLfsObject(path: Buffer): boolean {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const start = Buffer.alloc(LFS_POINTER_MAX);
+    return LFS_OBJECT_NAME.test(start.toString("latin1", 0, readSync(fd, start, 0, LFS_POINTER_MAX, 0)));
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** The paths a message names at most: the rest are counted. */
 const NAMED_AT_MOST = 10;
 
@@ -2014,8 +2261,8 @@ export function notAsCommittedMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
   return (
     `git wrote ${list} otherwise than the commit holds ${them}: a filter, an attribute or a setting in the ` +
-    `repository's git directory or in git's configuration converts ${them}, and a clone of the commit would not. An ` +
-    "attribute the project needs goes in a .gitattributes the commit holds"
+    `repository's git directory or in git's configuration converts ${them}, or takes ${them} out of Git LFS, and a clone ` +
+    "of the commit would not. An attribute the project needs goes in a .gitattributes the commit holds"
   );
 }
 
@@ -2090,7 +2337,7 @@ export function lfsExtensionMessage(names: readonly string[]): string {
 /** What git-lfs says of an object it cannot get, in English whatever the language git speaks: with no server, that is all. */
 const LFS_OBJECT_MISSING = "Error downloading object: ";
 
-/** What the error of a round's checkout says too then. */
+/** What the error of a round's checkout says too then, in its `cause` also, which a stop shows. */
 const NOT_DOWNLOADED =
   "a round downloads no Git LFS object: the repository, or the submodule, has to hold it by then. In the repository, " +
   "git lfs fetch --all before a new run gets those its commits name and your server has. docs/LIMITS.md lists when one " +
@@ -2102,8 +2349,33 @@ function checkOut(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): void 
     outputOf(args, spawnGit(cwd, args, { env }));
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes(LFS_OBJECT_MISSING)) throw error;
-    throw new Error(`${error.message}\n${NOT_DOWNLOADED}`, { cause: error.cause });
+    throw new Error(`${error.message}\n${NOT_DOWNLOADED}`, { cause: `${error.cause}; ${NOT_DOWNLOADED}` });
   }
+}
+
+/**
+ * The files of `commit`, each by its path as latin1, that git gives to git-lfs when it writes them at `cwd`, started with
+ * `args` and `env`, whose index is one of this call alone. Asked before that checkout: what it writes, or what git-lfs
+ * removes, can change what git then says of the attributes (CORE-1602). As a checkout does, git takes the `.gitattributes`
+ * from the index, so one that is itself in Git LFS counts as the commit holds it, a pointer. None when a link leads to the
+ * attributes file of the git directory: git follows it, and what it leads to can be there, or gone, once the checkout has
+ * written its first file, so what git says before holds for no file.
+ */
+function inLfsAtCheckout(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[], commit: string): Set<string> {
+  const place = [...args, "rev-parse", "--git-path", "info/attributes"];
+  const file = pathFrom(cwd, outputOf(place, spawnGit(cwd, place, { env })).replace(/\n$/, ""));
+  if ([dirname(file), file].some((at) => lstatIfPresent(at)?.isSymbolicLink() === true)) return new Set();
+  checkOut(cwd, env, ...args, "read-tree", "--no-recurse-submodules", commit);
+  const paths: Buffer[] = [];
+  eachRecord(cwd, [...args, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], { env }, (path) => {
+    paths.push(path);
+  });
+  const given = new Set<string>();
+  const asked = [...args, "check-attr", "--cached", "-z", "--stdin", "filter"];
+  eachAttribute(cwd, asked, { env, input: records(paths) }, (path, filter) => {
+    if (filter.toString("latin1") === LFS_NAME) given.add(path.toString("latin1"));
+  });
+  return given;
 }
 
 /** Why a run cannot start from a base whose files `paths` git would record otherwise once checked out (CORE-1370). */
@@ -2113,8 +2385,55 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
     `git would record ${list} otherwise than the base holds ${them} once checked out: an attribute, a ` +
     `filter or a setting converts ${them}, and the base was committed without that. Run git add --renormalize :/ in ` +
     "the checkout, after git sparse-checkout disable if it is a sparse one, commit the result, also where HEAD is " +
-    "detached, as on a release tag, and run again. Where a filter does it and the base has to stay as it is, or run " +
-    "names a file again after that, take the filter out of git's configuration for the run"
+    "detached, as on a release tag, and run again. Where a filter does it and the base has to stay as it is, take the " +
+    "filter out of git's configuration for the run"
+  );
+}
+
+/**
+ * Why a run cannot start from a base that holds `paths` in plaintext under the git-crypt filters `filters` (CORE-1616). It
+ * has them encrypted first: `git-crypt unlock` refuses a checkout where git shows a change, as it can for them until then.
+ */
+function plainSecretMessage(paths: readonly string[], filters: readonly string[]): string {
+  const { list, them } = namedPaths(paths);
+  return (
+    `the base holds ${list} in plaintext, and git would encrypt ${them} with the filter ` +
+    `${[...new Set(filters)].sort().join(", ")} at the run's first commit, though no turn changed ${them}. A run takes ` +
+    "git-crypt only as git-crypt unlock sets it up, with its program outside the repository, and named in a " +
+    ".gitattributes the base holds. Run git add --renormalize :/ in the checkout and commit the result, then set it up " +
+    "so and run again, or take that filter out of git's configuration for the run"
+  );
+}
+
+/**
+ * True for a regular file at `path` that git-crypt did not encrypt, an empty one too: git-crypt 0.8.0 encrypts it as any
+ * other. Opened without blocking, as in hashFileAt.
+ */
+function isPlainFile(path: Buffer): boolean {
+  if (lstatIfPresent(path)?.isFile() !== true) return false;
+  const start = Buffer.alloc(GIT_CRYPT_HEADER.length);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const read = readSync(fd, start, 0, start.length, 0);
+    return !start.subarray(0, read).equals(GIT_CRYPT_HEADER);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Why a turn is not committed that staged the file `path` otherwise than its clean filter leaves it, and left it off the disk. */
+function leftOutMessage(path: string): string {
+  return (
+    `the turn staged ${JSON.stringify(path)} otherwise than its clean filter leaves it, and left it off the disk, marked ` +
+    "skip-worktree, so nothing shows what the commit should hold"
+  );
+}
+
+/** Why a turn is not committed whose file `path` git would clean by `rules`, a `.gitattributes` that the commit does not hold. */
+function hiddenRulesMessage(path: string, rules: string): string {
+  return (
+    `${JSON.stringify(rules)}, which git ignores, takes ${JSON.stringify(path)} from the clean filter that the commit's own ` +
+    ".gitattributes give it"
   );
 }
 
@@ -2154,9 +2473,23 @@ interface ReadBack extends Otherwise {
   files: Record<string, ConvertedFile>;
 }
 
+/**
+ * The command that puts a run's branch back from its squash `commit` to the run's last commit `tip`, and only from there: for a
+ * person to run in the repository when the driver could not. It needs no quoting: the name is branchName's, the others are ids.
+ */
+export function putBackCommand({
+  branch,
+  tip,
+  commit,
+}: Pick<SquashRequest, "branch" | "tip"> & { commit: string }): string {
+  return `git update-ref --no-deref refs/heads/${branch} ${tip} ${commit}`;
+}
+
 interface CreateGit {
   fetches?: boolean;
   copyLimitMs?: number;
+  filtersLimitMs?: number;
+  squashLookLimitMs?: number;
   /** What each git here starts with, so that what it leaves running can be told (left-running.ts). */
   mark?: Mark;
   /** Receives what is said of the processes that the gits of a turn's commit left running. */
@@ -2173,10 +2506,19 @@ interface CreateGit {
  * base and make the worktree, before the first agent turn of that run: from then on every file of the base is there.
  *
  * `copyLimitMs` is the most a copy of a submodule's objects may take: CHECK_TIMEOUT_MS, the limit of every other copy.
+ * `filtersLimitMs` is the most one git may take that is `supervised`: FILTERS_TIMEOUT_MS. `squashLookLimitMs` is the most each
+ * git of the look after the squash may take: SQUASH_LOOK_TIMEOUT_MS.
  */
 export function createGit(
   inherited: NodeJS.ProcessEnv,
-  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS, mark, say = () => {} }: CreateGit = {},
+  {
+    fetches = false,
+    copyLimitMs = CHECK_TIMEOUT_MS,
+    filtersLimitMs = FILTERS_TIMEOUT_MS,
+    squashLookLimitMs = SQUASH_LOOK_TIMEOUT_MS,
+    mark,
+    say = () => {},
+  }: CreateGit = {},
 ): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
@@ -2186,11 +2528,101 @@ export function createGit(
   delete env.GIT_CONFIG;
   Object.assign(env, marking(mark));
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
+  /**
+   * `env` for gits that may start a recorded filter, or that read a `.gitattributes` or a `.gitignore` of the run's work
+   * tree: each runs under SUPERVISOR, for `what` they do. Not for runGit, which has a limit and a hold on the signals.
+   * Those that look what moved at the squash, and that put the branch back, run so too, with limits of their own.
+   */
+  const supervised = (
+    env: NodeJS.ProcessEnv,
+    what: string,
+    { limitMs = filtersLimitMs, writes }: { limitMs?: number; writes?: true } = {},
+  ): NodeJS.ProcessEnv => {
+    const beside: MarkedEnv = { ...env, [SUPERVISED]: { what, limitMs, writes } };
+    return beside;
+  };
   /** The git that sets or clears one of these marks for each of `paths`. */
   const flagging = (flag: string, paths: readonly Buffer[]): StagingCall => ({
     args: ["update-index", flag, "-z", "--stdin"],
     input: records(paths),
   });
+  /**
+   * The files of the index of the work tree at `cwd` whose name on disk is another in letter case or Unicode form alone:
+   * `from`, the one the index has, and `to`, one of `unlisted`, what UNLISTED lists there. The file system says whether it
+   * finds one file by both, by the entry: where they are two files, as on Linux, there is none.
+   */
+  const namedOtherwise = (cwd: string, env: NodeJS.ProcessEnv, unlisted: readonly Buffer[]): NamedOtherwise => {
+    const onDisk = new Map(unlisted.map(pathText).map((path) => [foldedPath(path), path]));
+    const found: NamedOtherwise = { files: [], others: [], submodules: [] };
+    if (onDisk.size === 0) return found;
+    eachRecord(cwd, ["ls-files", "--stage", "-z"], { env }, (entry) => {
+      const tab = entry.indexOf(0x09);
+      const [mode = "", id = "", stage] = entry.subarray(0, tab).toString("latin1").split(" ");
+      const path = pathText(entry.subarray(tab + 1));
+      const to = onDisk.get(foldedPath(path));
+      if (mode === "160000") found.submodules.push(path);
+      else if (stage === "0" && to !== undefined && isOneFile(cwd, path, to)) found.files.push({ path, mode, id, to });
+      else if (stage === "0") found.others.push({ path, mode, id });
+    });
+    return found;
+  };
+  /** The records `git update-index --index-info` takes to give each file that renamesOnDisk gives the name it has on disk. */
+  const renamedOnDisk = (
+    cwd: string,
+    named: NamedOtherwise,
+    held: ReadonlySet<string>,
+    known: ReadonlySet<string>,
+  ): Buffer[] => {
+    const renamed = renamesOnDisk(named, held, known, (path, listed) => isOneFile(cwd, path, listed));
+    return renamed.flatMap(({ path, to, mode, id }) => [
+      indexRecord(path, "0", "0".repeat(id.length)),
+      indexRecord(to, mode, id),
+    ]);
+  };
+  /**
+   * `env` for the gits that stage the work tree at `cwd`, which on macOS read the names there with a decomposed (NFD) one of
+   * the index as it is (CORE-1601). git composes the characters of the names it reads on disk there, so a file the index holds
+   * under such a name, as a base committed on Linux can, is another file to it, one it does not track. Only when there is
+   * one: a file system that decomposes each name itself, as HFS+ does, would have a composed one of the index count as another
+   * file.
+   */
+  const formsAsFound = (cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    if (process.platform !== "darwin") return env;
+    let decomposed = false;
+    eachRecord(cwd, ["ls-files", "-z"], { env }, (path) => {
+      if (!decomposed && path.some((byte) => byte > 0x7f)) {
+        const name = path.toString("utf8");
+        decomposed = name !== unicodePath(name);
+      }
+    });
+    return decomposed ? withSettings(env, [["core.precomposeunicode", "false"]]) : env;
+  };
+  /**
+   * `env`, what formsAsFound gives, for the gits that stage the work tree at `cwd`, whose files not in the index `unlisted`
+   * gives. With `core.ignoreCase` on, as `git init` sets it there, when the file system finds a file of the index by another
+   * name on disk: with it off, `git add` would add the file by that name too. Only then, since that setting also says which
+   * files a pattern of `.gitignore` or `.gitattributes` matches, and a person can have turned it off for that.
+   */
+  const casesAsFound = (cwd: string, env: NodeJS.ProcessEnv, unlisted: () => readonly Buffer[]): NodeJS.ProcessEnv => {
+    if (process.platform !== "darwin" || tellsLetterCaseApart(cwd)) return env;
+    const setting = spawnGit(cwd, ["config", "--type=bool", "--get", "core.ignoreCase"], { env });
+    if (setting.stdout.trim() === "true" || namedOtherwise(cwd, env, unlisted()).files.length === 0) return env;
+    return withSettings(env, [["core.ignoreCase", "true"]]);
+  };
+  /**
+   * `env` for the gits that stage the work tree at `cwd` as it is: formsAsFound, then casesAsFound. The one git here that
+   * reads a `.gitignore` there is `supervised`, for `what` they do.
+   */
+  const namesAsFound = (cwd: string, env: NodeJS.ProcessEnv, what: string): NodeJS.ProcessEnv => {
+    const named = formsAsFound(cwd, env);
+    return casesAsFound(cwd, named, () => unlistedAt(cwd, supervised(named, what)));
+  };
+  /** What UNLISTED lists at `cwd`, through a file: it can be as long as what a setup command left there (CORE-1239). */
+  const unlistedAt = (cwd: string, env: NodeJS.ProcessEnv, timeout = filtersLimitMs): Buffer[] => {
+    const found: Buffer[] = [];
+    eachRecord(cwd, UNLISTED, { env, timeout }, (path) => void found.push(path));
+    return found;
+  };
   /** The gits that clear the marks by which git reads no change of a file there. Gives the submodules the index records. */
   function* unmarking(cwd: string, env: NodeJS.ProcessEnv): Generator<StagingCall, Buffer[], void> {
     // A file marked assume-unchanged, or skip-worktree and present on disk, would keep the index's old contents: the
@@ -2209,7 +2641,9 @@ export function createGit(
       const path = entry.subarray(tab + 1);
       if (entry.subarray(2, 9).toString("latin1") === "160000 ") submodules.push(path);
       if (/^[a-z]$/.test(tag)) assumed.push(path);
-      if (/^[sS]$/.test(tag) && existsSync(within(cwd, path))) skipped.push(path);
+      // Whatever is there, a link that leads nowhere too: git would leave what the index holds in its place (CORE-1604).
+      // One in a directory that cannot be searched is not there for git either.
+      if (/^[sS]$/.test(tag) && there(within(cwd, path))) skipped.push(path);
     });
     if (assumed.length > 0) yield flagging("--no-assume-unchanged", assumed);
     if (skipped.length > 0) yield flagging("--no-skip-worktree", skipped);
@@ -2324,7 +2758,11 @@ export function createGit(
       // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it;
       // so is each filter, whose program a turn can set or change (CORE-1345, CORE-1393), but those the run recorded
       // before its first step (CORE-1369).
-      const scoped = { ...filtersOff(cwd, hooksOff(cwd, env), dir, recorded, { submodule }), GIT_INDEX_FILE: copy };
+      const what = "the read of the work tree";
+      const off = filtersOff(cwd, namesAsFound(cwd, hooksOff(cwd, env), what), dir, recorded, { submodule });
+      // Each of them: one that only writes the index can start a filter too. The few that cannot, which list the index or
+      // read a setting, go with them, for a few milliseconds each.
+      const scoped = supervised({ ...off, GIT_INDEX_FILE: copy }, what);
       const run = (args: string[]): string => outputOf(args, spawnGit(cwd, args, { env: scoped }));
       stageAll(cwd, scoped);
       for (const path of without) {
@@ -2389,7 +2827,7 @@ export function createGit(
     { roots = [], blobs = false, ids = [] }: { roots?: readonly string[]; blobs?: boolean; ids?: readonly string[] },
     project?: string,
   ): void => {
-    const whose = project === undefined ? `the submodule checked out at ${dir}` : "the base";
+    const whose = project === undefined ? `the submodule checked out at ${JSON.stringify(dir)}` : "the base";
     if (objects === undefined) return;
     const known = copied.get(objects) ?? new Map<string, boolean>();
     copied.set(objects, known);
@@ -2559,6 +2997,11 @@ export function createGit(
         const wanted = [...new Set(asked.values())];
         if (wanted.length === 0) return new Map();
         const lacked = wanted.filter((id) => lacking().has(id));
+        if (lacked.length > 0 && !fetches) {
+          throw new LackedObjectError(
+            `the repository lacks the object ${lacked[0]} of ${treeish}, and is not to fetch it`,
+          );
+        }
         if (lacked.length > 0) fetchTogether(lacked);
         // What is still missing is an error: read with no fetch of its own, one object at a time.
         const held = withoutFetch(reads);
@@ -2766,7 +3209,7 @@ export function createGit(
     // A set: an unmerged path is listed once per stage.
     const listed = new Set<string>();
     const args = ["ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", ALL_PATHS];
-    eachRecord(cwd, args, { env }, (entry) => {
+    eachRecord(cwd, args, { env: supervised(env, "the list of the work tree's files") }, (entry) => {
       // A repository nested in the work tree, untracked, is one entry ending in "/"; a submodule is its path. Each of
       // them, checked out, is read as `tree` reads it.
       const slash = entry.at(-1) === SLASH;
@@ -2785,15 +3228,7 @@ export function createGit(
   const write = (cwd: string, quiet: NodeJS.ProcessEnv, ...args: string[]): string =>
     outputOf(args, spawnGit(cwd, args, { env: quiet })).trim();
   /** The worktrees of the repository at `root`, each as the lines of its `git worktree list --porcelain` record. */
-  const worktreeRecords = (root: string): string[][] => {
-    const records: string[][] = [[]];
-    // `-z` keeps a path with a newline in it on one line.
-    for (const line of git(root, "worktree", "list", "--porcelain", "-z").split("\0")) {
-      if (line === "") records.push([]);
-      else records.at(-1)?.push(line);
-    }
-    return records.filter((lines) => lines.length > 0);
-  };
+  const worktreeRecords = (root: string): string[][] => recordsOf(git(root, ...WORKTREES));
   /** The path of each of those worktrees, the main one first, and whether it is a bare repository. */
   const worktrees = (root: string): { path: string; bare: boolean }[] =>
     worktreeRecords(root).flatMap(([first = "", ...rest]) =>
@@ -2806,19 +3241,49 @@ export function createGit(
     const result = spawnGit(cwd, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], { env });
     return result.status === 0 ? result.stdout.trim() : null;
   };
+  const commonDirOf = (root: string): string => pathFrom(root, git(root, ...COMMON_DIR));
+  /** What of the repository at `root` also leads to `ref`, or is at the commit `at`: see leadingTo. Its gits run with `reads`. */
+  const leadToRef = (root: string, ref: string, path?: string, at?: string, reads = env): string[] => {
+    const ask = (args: string[]): string => outputOf(args, spawnGit(root, args, { env: reads })).trim();
+    const refs = ask(REFS);
+    const worktrees = recordsOf(ask(WORKTREES));
+    return leadingTo(ref, { refs, worktrees, common: pathFrom(root, ask(COMMON_DIR)) }, path, at);
+  };
   /** What of the repository at `root` also leads to `branch`, but for HEAD of the worktree at `path` (Git.leadTo). */
-  const leadTo = (root: string, branch: string, path?: string): string[] => {
-    const ref = `refs/heads/${branch}`;
-    // As far as each goes: git gives the last ref of a chain of names.
-    const refs = git(root, "for-each-ref", "--format=%(refname) %(symref)")
-      .split("\n")
-      .flatMap((line) => (line.endsWith(` ${ref}`) ? [line.slice(0, line.indexOf(" "))] : []));
-    const own = path === undefined ? undefined : placeOf(path);
-    const heads = worktreeRecords(root).flatMap(([first = "", ...rest]) => {
-      const at = first.slice("worktree ".length);
-      return rest.includes(`branch ${ref}`) && placeOf(at) !== own ? [`HEAD of the worktree ${at}`] : [];
-    });
-    return [...refs, ...linksTo(pathFrom(root, git(root, "rev-parse", "--git-common-dir")), ref), ...heads];
+  const leadTo = (root: string, branch: string, path?: string): string[] =>
+    leadToRef(root, `refs/heads/${branch}`, path);
+  /** The full name of the branch HEAD of the work tree at `cwd` names, or null (Git.headRef). */
+  const headRef = (cwd: string): string | null => {
+    const result = spawnGit(cwd, HEAD_REF, { env });
+    return result.status === 0 ? result.stdout.trimEnd() : null;
+  };
+  /**
+   * Points `ref`, one of the run's own that no branch is, at `commit`, in the repository at `root`, and nothing else: throws,
+   * with the ref as it was, when something else leads there, as `main` can that a turn made a link to its file (CORE-1643).
+   */
+  const writeOwnRef = (root: string, quiet: NodeJS.ProcessEnv, ref: string, commit: string, why: string): void => {
+    // Of this ref alone: when it is not there, `rev-parse` takes a branch whose own name is the whole of this one for it.
+    const own = spawnGit(root, ["show-ref", "--verify", "--hash", ref], { env });
+    const was = own.status === 0 ? own.stdout.trim() : null;
+    const alone = (others: string[]): void => {
+      if (others.length === 0) return;
+      const said = `it would move more than the run's own ${ref}, to which these lead too: ${others.join(", ")}`;
+      throw new Error(said, { cause: said });
+    };
+    alone(leadToRef(root, ref));
+    // Such as the run's branch, at its last commit.
+    const there = new Set(leadToRef(root, ref, undefined, commit));
+    // The ref itself: a turn can have made it lead to a branch of the person's.
+    write(root, quiet, "update-ref", "--no-deref", "-m", why, ref, commit);
+    try {
+      // git names no symbolic ref to a ref that is not there: only now does one lead to it. Nor does it say that one leads
+      // there by a file beside `refs`: that one is at the commit now, and was not before.
+      alone(leadToRef(root, ref, undefined, commit).filter((name) => !there.has(name)));
+    } catch (error) {
+      const back = was === null ? ["-d", ref] : [ref, was];
+      write(root, quiet, "update-ref", "--no-deref", ...back, commit);
+      throw error;
+    }
   };
   /** Deletes a branch from `at` alone, and only when nothing else leads to it (Git.deleteBranch). */
   const deleteBranch = (root: string, branch: string, at: string): void => {
@@ -2841,30 +3306,29 @@ export function createGit(
     );
   };
   /** What git records of the worktree at `path` in the repository at `root`, as its lines, or undefined for none. */
-  const recordOf = (root: string, path: string): string[] | undefined => {
-    // Compared without the symbolic links above the path: git may record the path it was given or the one it resolved,
-    // and the directories may be gone.
-    const target = placeOf(path);
-    return worktreeRecords(root).find(
-      ([first = ""]) => first.startsWith("worktree ") && placeOf(first.slice("worktree ".length)) === target,
-    );
-  };
+  const recordOf = (root: string, path: string): string[] | undefined => recordFor(path, worktreeRecords(root));
   /**
    * The git directory of the run's worktree `path`, once the directory there is that worktree: a directory itself, not a
    * symbolic link to one, whose `.git` names the directory git records for this path in the repository at `root`, and
    * the repository's own git directory, which that one shares and its `commondir` names. Throws otherwise, as
-   * `git worktree remove` refuses a directory whose `.git` does not point back.
+   * `git worktree remove` refuses a directory whose `.git` does not point back. `listed` is what git says of that repository,
+   * when it was asked already.
    */
-  const runGitDir = (root: string, path: string): { gitDir: string; commonDir: string } => {
+  const runGitDir = (
+    root: string,
+    path: string,
+    listed?: { worktrees: string[][]; common: string },
+  ): { gitDir: string; commonDir: string } => {
     if (!isRunId(basename(path))) throw new Error(`not a run's worktree: ${path}`);
-    if (recordOf(root, path) === undefined) throw new Error(`${path} is not a worktree of this repository`);
+    if (recordFor(path, listed?.worktrees ?? worktreeRecords(root)) === undefined)
+      throw new Error(`${path} is not a worktree of this repository`);
     const dotGit = join(path, ".git");
     if (lstatIfPresent(path)?.isDirectory() !== true || lstatIfPresent(dotGit)?.isFile() !== true) {
       throw new Error(`${path} is not the worktree git records there: it was replaced`);
     }
     const named = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\n*$/s)?.[1];
     const real = named === undefined ? undefined : realpathIfPresent(resolve(path, named));
-    const commonDir = pathFrom(root, git(root, "rev-parse", "--git-common-dir"));
+    const commonDir = listed?.common ?? commonDirOf(root);
     // Its record must name this very path: a turn could make one elsewhere with `git worktree add` and name it in the
     // `.git` here. No other record is read: one of another worktree that this user cannot read stops nothing.
     const target = placeOf(path);
@@ -2883,7 +3347,7 @@ export function createGit(
     if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
     // A round writes and removes files there: a link could lead to another directory (CORE-1375).
     if (lstatIfPresent(own)?.isDirectory() !== true) {
-      throw new Error(`${path} is not the worktree git records there: ${own} is a symbolic link`);
+      throw new Error(`${path} is not the worktree git records there: ${JSON.stringify(own)} is a symbolic link`);
     }
     // The setup command's git reads the configuration `commondir` leads to, and a turn can write it (CORE-1375).
     // As git finds it, each link of the path followed before a `..` in it: `resolve` takes the `..` first.
@@ -2949,6 +3413,7 @@ export function createGit(
       conversions,
       record = false,
       provide = () => {},
+      givenToLfs,
     }: {
       gitDir: string;
       commit: string;
@@ -2959,6 +3424,8 @@ export function createGit(
       record?: boolean;
       /** Puts the blobs it is given in `objects` before they are read there, when that is a copy without them. */
       provide?: (blobs: readonly string[]) => void;
+      /** The files, by path as latin1, that git gave to git-lfs at the checkout just made: with it, another in Git LFS differs. */
+      givenToLfs?: ReadonlySet<string>;
     },
   ): ReadBack => {
     const read = withoutFetch(reads);
@@ -2987,11 +3454,13 @@ export function createGit(
           run(["init", "--quiet", "--bare", "--template=", `--object-format=${idHash(commit.length)}`, dir], {
             env: own,
           });
-          // `git init` sets `ignoreCase` and `symlinks` for the file system it runs on, as for a new clone. A path such
-          // as `git~1` that the commit holds is on disk already, written by the checkout.
+          // `git init` sets `symlinks` for the file system it runs on, as for a new clone. `ignoreCase` is that of `cwd`,
+          // which can be on another volume than the temporary directory. A path such as `git~1` that the commit holds is on
+          // disk already, written by the checkout.
+          const ignoreCase = `ignoreCase = ${!tellsLetterCaseApart(cwd)}`;
           appendFileSync(
             join(dir, "config"),
-            `[core]\n\tattributesFile = ${devNull}\n\tprotectNTFS = false\n\tprotectHFS = false\n`,
+            `[core]\n\tattributesFile = ${devNull}\n\tprotectNTFS = false\n\tprotectHFS = false\n\t${ignoreCase}\n`,
           );
           made = true;
         }
@@ -3012,8 +3481,11 @@ export function createGit(
       };
       // Attributes are read only where a `.gitattributes` of the commit names a filter that counts.
       const attributeFiles: string[] = [];
+      const attributePaths = new Set<string>();
       eachFile((_, id, path) => {
-        if (isAttributesFile(path)) attributeFiles.push(id);
+        if (!isAttributesFile(path)) return;
+        attributeFiles.push(id);
+        attributePaths.add(path.toString("latin1"));
       });
       let namesFilter = false;
       let namesLfs = false;
@@ -3127,6 +3599,17 @@ export function createGit(
       const differ: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       const edited: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       const gone: Buffer[] = [];
+      /**
+       * True when a directory `path` is in has a `.gitattributes` on disk that the commit holds under another name only,
+       * which the file system takes for that one: a checkout reads it there once it has written it, and says nothing of it.
+       */
+      const readsOtherName = (path: Buffer): boolean => {
+        for (let end = path.lastIndexOf(SLASH); ; end = path.lastIndexOf(SLASH, end - 1)) {
+          const file = Buffer.concat([path.subarray(0, end + 1), GITATTRIBUTES]);
+          if (!attributePaths.has(names(file)) && lstatIfPresent(within(cwd, file))?.isFile() === true) return true;
+          if (end <= 0) return false;
+        }
+      };
       eachFile((mode, id, path) => {
         const at = within(cwd, path);
         const stat = lstatIfPresent(at);
@@ -3138,9 +3621,10 @@ export function createGit(
         }
         const lfs = inLfs.get(names(path));
         let onDisk: string | null;
-        if (lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size) {
-          // The content the pointer names, or, when the blob has that size too, the blob.
-          onDisk = holdsContent(at, lfs.pointer) ? id : lfs.size === stat.size ? blobIdOnDisk(at, mode, id.length) : "";
+        const isContent =
+          lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size && holdsContent(at, lfs.pointer);
+        if (isContent) {
+          onDisk = id;
         } else if (lfs !== undefined && stat.isFile() && stat.size !== lfs.size) {
           // Neither the content the pointer names nor the blob: no checkout writes it.
           onDisk = "";
@@ -3159,7 +3643,17 @@ export function createGit(
           edited.push({ path, mode, id, onDisk });
           return;
         }
-        if (onDisk === id) return;
+        if (onDisk === id) {
+          // The blob of a file the commit keeps in Git LFS. git writes it itself where an attribute no commit holds takes
+          // the file out of Git LFS, or where one the commit holds does so on this file system alone. Also a blob that
+          // lfsPointer does not take: git-lfs takes more for a pointer, such as one with no line feed at its end. One that
+          // is no pointer to it either is what a clone holds too.
+          const inGitLfs = givenToLfs !== undefined && !isContent && filterOf.get(names(path)) === LFS_NAME;
+          if (inGitLfs && namesLfsObject(at)) {
+            if (!givenToLfs.has(names(path)) || readsOtherName(path)) differ.push({ path, mode, id, onDisk: "" });
+          }
+          return;
+        }
         const was = ownValue(conversions.files, pathText(path));
         const asBefore =
           was !== undefined && was.blob === id && was.filter === filterOf.get(names(path)) && stat.size === was.size;
@@ -3207,7 +3701,8 @@ export function createGit(
         const temporary = new Map<string, Buffer>();
         if (written.length > 0) {
           const checkout = ["checkout-index", "--temp", "-z", "--stdin"];
-          const at = withSettings(indexed("commit", commit), Object.entries(filters));
+          const settings = withSettings(indexed("commit", commit), Object.entries(filters));
+          const at = supervised(settings, "the read of what the checkout wrote");
           // Each as `<temporary file>\t<path>`.
           eachRecord(work, checkout, { env: at, input: records(written.map(({ path }) => path)) }, (entry) => {
             const tab = entry.indexOf(0x09);
@@ -3316,13 +3811,22 @@ export function createGit(
    * `repository`, holds otherwise than `treeish` does (readBack). Only the `.gitattributes` of `treeish` say which are in
    * Git LFS: those of an earlier commit count for the superproject because pharn-guard judges its change, and it reads
    * nothing inside a submodule. No converted file or key is recorded for a submodule, so none but Git LFS explains one.
+   * With `givenToLfs`, the files that the git that just checked `treeish` out there gave to git-lfs (inLfsAtCheckout), the
+   * pointer of any other file in Git LFS of `treeish` counts too: `info/attributes` of `repository`, which a turn can
+   * write, takes one out, and its pointer would be there for the gate alone (CORE-1602).
    */
-  const submoduleReadBack = (dir: string, repository: string, treeish: string, objects?: string): Otherwise => {
+  const submoduleReadBack = (
+    dir: string,
+    repository: string,
+    treeish: string,
+    objects?: string,
+    givenToLfs?: ReadonlySet<string>,
+  ): Otherwise => {
     const found = objects ?? objectsOf(dir);
     const reads = { ...withoutFetch(worktreeEnv(env)), GIT_OBJECT_DIRECTORY: found };
     const provide = (ids: readonly string[]): void => hold(dir, objects, { ids });
     const request = { gitDir: repository, commit: treeish, before: treeish, reads, objects: found, provide };
-    return readBack(dir, { ...request, conversions: NO_CONVERSIONS });
+    return readBack(dir, { ...request, conversions: NO_CONVERSIONS, ...(givenToLfs && { givenToLfs }) });
   };
   /**
    * The paths the index of the submodule checked out at `dir` and `treeish`, its commit's tree, do not both hold: one git
@@ -3435,9 +3939,11 @@ export function createGit(
     env?: NodeJS.ProcessEnv,
   ): Promise<Map<string, StagedFile>> => {
     const found = new Map<string, StagedFile>();
+    // `-r` too: of a directory that a sparse index holds as one entry, git would list the directory alone (CORE-1604).
     const listing = [
       "diff-index",
       "--cached",
+      "-r",
       "--raw",
       "--no-renames",
       "--no-abbrev",
@@ -3538,6 +4044,8 @@ export function createGit(
    *   run recorded: that one is `required` when git stages the file;
    * - the turn staged or committed it (`own`), and its filter is one the run recorded, or git-crypt while `before` holds the
    *   file in plaintext: what the turn encrypted is not put back.
+   * One off the disk that the index marks skip-worktree is in the commit all the same, so it counts too, by what the index
+   * holds in place of what is on disk (CORE-1604). Not one git-crypt encrypted already: it would be encrypted twice.
    * `cleaning` are the filters git's configuration cleans with, true for each that `env` requires, one the run recorded.
    */
   const turnsFiles = async (
@@ -3548,18 +4056,23 @@ export function createGit(
     own: ReadonlyMap<string, StagedFile>,
     run: RunStaging,
     signals: SignalHold,
-  ): Promise<IndexEntry[]> => {
+  ): Promise<TurnsFile[]> => {
     for (const call of unmarking(cwd, env)) await run(call, off);
     const named = new Set(own.keys());
     const rules: Buffer[] = [];
     const changed = (fd: number): void => readRecords(fd, (path) => void named.add(pathText(path)));
     await run({ args: ["diff-files", "--ignore-submodules=all", "--name-only", "-z"], read: changed }, off);
-    eachRecord(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], { env }, (path) => {
-      named.add(pathText(path));
-      if (/(?:^|\/)\.gitattributes$/.test(path.toString("latin1"))) rules.push(path);
-    });
+    // Under the commit's limit, as each git here that reads the turn's `.gitignore` and `.gitattributes`: one can be a FIFO
+    // (CORE-1606).
+    const unlisted = (fd: number): void =>
+      readRecords(fd, (path) => {
+        named.add(pathText(path));
+        if (/(?:^|\/)\.gitattributes$/.test(path.toString("latin1"))) rules.push(path);
+      });
+    await run({ args: ["ls-files", "--others", "--exclude-standard", "-z"], read: unlisted }, off);
     const attributed = ["diff-index", "--ignore-submodules=all", "--name-only", "-z", before, "--", ATTRIBUTES_FILES];
     await run({ args: attributed, read: (fd) => readRecords(fd, (path) => rules.push(path)) }, off);
+    const changedOnes = new Set(named);
     // Which files a filter covers can be others than before: each file is asked for then, changed or not.
     if (rules.length > 0 || setUp.size > 0) {
       eachRecord(cwd, ["ls-files", "-z"], { env }, (path) => void named.add(pathText(path)));
@@ -3579,17 +4092,34 @@ export function createGit(
       isBelowLink(path) ? undefined : lstatIfPresent(within(cwd, path));
     const covered = new Map<string, string>();
     const unnamed = new Set<string>();
+    // The regular files still marked skip-worktree: those that are off the disk (unmarking).
+    const leftOut = new Set<string>();
+    eachRecord(cwd, ["ls-files", "-v", "--stage", "-z"], { env }, (entry) => {
+      // `<tag> <mode> <id> <stage>\t<path>`.
+      if (/^S 100/.test(entry.subarray(0, 5).toString("latin1"))) {
+        leftOut.add(pathText(entry.subarray(entry.indexOf(0x09) + 1)));
+      }
+    });
+    // Off the disk, only one marked skip-worktree is in the commit all the same. No filter cleans a link.
+    const isCommitted = (path: Buffer): boolean => onDiskAt(path)?.isFile() ?? leftOut.has(pathText(path));
+    const given = new Map<string, string>();
     const input = records([...named].map(pathBytes));
-    eachAttribute(cwd, ["check-attr", "-z", "--stdin", "filter"], { env, input }, (path, value) => {
+    const cover = (path: Buffer, value: Buffer): void => {
       const name = value.toString("utf8");
-      // Off the disk, as a file marked skip-worktree is, there is nothing to clean, and no filter cleans a link.
-      if (!cleaning.has(name) || onDiskAt(path)?.isFile() !== true) return;
+      given.set(pathText(path), `${value.toString("latin1")}\0`);
+      if (!cleaning.has(name) || !isCommitted(path)) return;
       covered.set(pathText(path), name);
       if (!isUtf8(value)) unnamed.add(pathText(path));
-    });
+    };
+    const filterOf = ["check-attr", "-z", "--stdin", "filter"];
+    await run({ args: filterOf, input, read: (fd) => readAttributes(fd, cover) }, env);
+    // git cleans by the `.gitattributes` on disk, one it ignores included, which the commit does not hold (CORE-1604).
+    const asked = [...given.keys()];
+    const indexed = rules.length > 0 ? null : await attributesIn(input, ["filter"], env, run);
+    const doubtful = indexed === null ? asked : asked.filter((path) => indexed.get(path) !== given.get(path));
     const isRecorded = (path: string): boolean => cleaning.get(covered.get(path) ?? "") === true;
     const mayBeTurns = (path: string): boolean => rules.length > 0 || !isRecorded(path) || own.has(path);
-    if (![...covered.keys()].some(mayBeTurns)) return [];
+    if (doubtful.length === 0 && ![...covered.keys()].some(mayBeTurns)) return [];
     return besideIndex(cwd, before, env, {}, run, signals, async (reads) => {
       const was = new Map<string, IndexEntry>();
       eachRecord(cwd, ["ls-files", "--stage", "-z"], { env: reads }, (entry) => {
@@ -3598,7 +4128,7 @@ export function createGit(
         const path = pathText(entry.subarray(tab + 1));
         if (mode.startsWith("100") && covered.has(path)) was.set(path, { path, mode, id });
       });
-      const paths = records([...covered.keys()].map(pathBytes));
+      const paths = records([...new Set([...covered.keys(), ...doubtful])].map(pathBytes));
       const then = await attributesIn(paths, ["filter"], reads, run);
       // As the commit will hold them: one off the disk is gone, unless the index marks it skip-worktree.
       const there = rules.filter((path) => onDiskAt(path) !== undefined);
@@ -3619,22 +4149,47 @@ export function createGit(
       await update(["--force-remove", "-z", "--stdin"], [...gone].map(pathBytes));
       await update(["-z", "--index-info"], kept);
       const now = rules.length === 0 ? then : await attributesIn(paths, ["filter"], reads, run);
+      const others = doubtful.filter((path) => {
+        const name = Buffer.from((now.get(path) ?? "").slice(0, -1), "latin1").toString("utf8");
+        const isIts = changedOnes.has(path) || then.get(path) !== now.get(path);
+        return isIts && cleaning.has(name) && now.get(path) !== given.get(path) && isCommitted(pathBytes(path));
+      });
+      if (others.length > 0) {
+        const held = new Set<string>();
+        eachRecord(cwd, ["ls-files", "-z", "--", ATTRIBUTES_FILES], { env: reads }, (path) => {
+          held.add(pathText(path));
+        });
+        for (const path of others) {
+          for (let end = path.lastIndexOf("/"); ; end = path.lastIndexOf("/", end - 1)) {
+            const at = `${path.slice(0, end + 1)}.gitattributes`;
+            const isThere = lstatIfPresent(within(cwd, pathBytes(at))) !== undefined;
+            if (isThere && !held.has(at)) throw new Error(hiddenRulesMessage(path, at));
+            if (end <= 0) break;
+          }
+        }
+      }
       const isPut = (path: string): boolean => setUp.has(covered.get(path) ?? "") || then.get(path) !== now.get(path);
       // What a file holds decides nothing for one the turn put under a filter, unless that is git-crypt, nor for one of a
       // recorded filter.
       const compared = [...covered.keys()].filter(
-        (path) => was.has(path) && (isPut(path) ? isGitCrypt(covered.get(path) ?? "") : !isRecorded(path)),
+        (path) =>
+          was.has(path) &&
+          !leftOut.has(path) &&
+          (isPut(path) ? isGitCrypt(covered.get(path) ?? "") : !isRecorded(path)),
       );
       await update(["-z", "--stdin"], compared.map(pathBytes));
       const onDisk = await stagedSince(before, run, reads);
       const isAsBefore = (path: string): boolean => {
-        const file = onDisk.get(path);
+        const file = (leftOut.has(path) ? own : onDisk).get(path);
         return was.has(path) && (file === undefined || file.id === file.was);
       };
       const secrets = compared.filter((path) => isGitCrypt(covered.get(path) ?? "") && isAsBefore(path));
       const idBefore = (path: string): string => was.get(path)?.id ?? "";
-      const encrypted = await encryptedOf(secrets.map(idBefore), reads, run);
+      const absent = [...covered].filter(([path, name]) => leftOut.has(path) && isGitCrypt(name)).map(([path]) => path);
+      const idStaged = (path: string): string => own.get(path)?.id ?? idBefore(path);
+      const encrypted = await encryptedOf([...secrets.map(idBefore), ...absent.map(idStaged)], reads, run);
       const isTurns = (path: string): boolean => {
+        if (leftOut.has(path) && encrypted.has(idStaged(path))) return false;
         // Not compared above, so nothing here says that it is as before.
         if (!isPut(path) && isRecorded(path)) return own.has(path);
         const isSecret = isGitCrypt(covered.get(path) ?? "") && isAsBefore(path);
@@ -3650,7 +4205,8 @@ export function createGit(
       // names no object that is not there.
       const isNew = turns.some((path) => !own.has(path) && !was.has(path));
       const empty = isNew ? git(cwd, "hash-object", "-w", "--no-filters", devNull) : "";
-      return turns.map((path) => own.get(path) ?? was.get(path) ?? { path, mode: "100644", id: empty });
+      const entry = (path: string): IndexEntry => own.get(path) ?? was.get(path) ?? { path, mode: "100644", id: empty };
+      return turns.map((path) => ({ ...entry(path), leftOut: leftOut.has(path) }));
     });
   };
   /**
@@ -3659,8 +4215,10 @@ export function createGit(
    * hidden from the gits that stage the rest, so none of them is staged or stored as it is on disk, a filter that fails
    * stops at the first, and what a filter writes beside a file is not staged. A filter that fails on a file the turn left
    * alone stops nothing: `env` requires none but those the run recorded (CORE-1614). What `leftAlone` gives, of the files the
-   * index then holds otherwise than `before`, is put back. `run` runs each git that reads the files, with `env` or the one it
-   * is given. `settled` is true when it left the index as settleIndex does; `own` are the paths turnsFiles gave.
+   * index then holds otherwise than `before`, is put back. A file of the turn's that is off the disk is written there first,
+   * as the index holds it; when its filter changes what the turn had staged of it, this throws, since nothing shows whether
+   * that was converted (CORE-1604). `run` runs each git that reads the files, with `env` or the one it is given. `settled` is
+   * true when it left the index as settleIndex does; `own` are the paths turnsFiles gave.
    */
   const stageTurn = async (
     cwd: string,
@@ -3673,7 +4231,7 @@ export function createGit(
   ): Promise<{ settled: boolean; own: ReadonlySet<string> }> => {
     const { cleaning, off } = filters;
     const staged = cleaning.size === 0 ? new Map<string, StagedFile>() : await stagedSince(before, run);
-    const turns = cleaning.size === 0 ? [] : await turnsFiles(cwd, before, env, filters, staged, run, signals);
+    let turns = cleaning.size === 0 ? [] : await turnsFiles(cwd, before, env, filters, staged, run, signals);
     const own = new Set(turns.map(({ path }) => path));
     // Without their stat, so that git reads each one again.
     const write = (entries: readonly IndexEntry[], from = env): Promise<void> => {
@@ -3688,6 +4246,13 @@ export function createGit(
     const hidden = turns.map(({ path }) => pathBytes(path));
     for (const call of staging(cwd, env, hidden)) await run(call, call.args[0] === "update-index" ? off : env);
     if (cleaning.size === 0) return { settled: false, own };
+    if (turns.some(({ leftOut }) => leftOut)) {
+      // Where the turn left a file or a link in place of a directory one was in, `git add` staged that and dropped the one:
+      // written again, it would take what the turn left out of the commit and off the disk.
+      const held = new Set<string>();
+      eachRecord(cwd, ["ls-files", "-z"], { env }, (path) => void held.add(pathText(path)));
+      turns = turns.filter(({ path, leftOut }) => !leftOut || held.has(path));
+    }
     const rest = [...cleaning.values()].includes(false)
       ? await stagedSince(before, run)
       : new Map<string, StagedFile>();
@@ -3697,14 +4262,29 @@ export function createGit(
     // Should git have staged one more that such a filter covers, it is cleaned with it required too.
     const input = records([...rest.keys()].map(pathBytes));
     if (rest.size > 0) {
-      eachAttribute(cwd, ["check-attr", "-z", "--stdin", "filter"], { env, input }, (path, value) => {
+      const more = (path: Buffer, value: Buffer): void => {
         const file = rest.get(pathText(path));
         if (file === undefined || cleaning.get(value.toString("utf8")) !== false) return;
-        if (lstatIfPresent(within(cwd, path)) !== undefined) turns.push(file);
-      });
+        if (lstatIfPresent(within(cwd, path)) !== undefined) turns.push({ ...file, leftOut: false });
+      };
+      const filterOf = ["check-attr", "-z", "--stdin", "filter"];
+      await run({ args: filterOf, input, read: (fd) => readAttributes(fd, more) }, env);
     }
     await write([...alone, ...turns]);
     if (turns.length === 0) return { settled: false, own };
+    // What the turn left off the disk is there as the index holds it when git cleans the rest: no filter writes it.
+    const absent = turns.filter(({ leftOut }) => leftOut);
+    if (absent.length > 0) {
+      const input = records(absent.map(({ path }) => pathBytes(path)));
+      const puts = (): Promise<void> =>
+        run({ args: [...CLONE_LINE_ENDS, "checkout-index", "--force", "-z", "--stdin"], input }, off);
+      try {
+        await puts();
+      } catch {
+        // The turn can have made its directory read-only.
+        await withReadOnlyOpened(cwd, puts);
+      }
+    }
     await settleIndex(cwd, env, run);
     // git also reads each file whose time is not before the index's whenever it writes the index, one the turn left alone
     // included, which would stop the run where its filter fails. settleIndex has just read those: none is later than this.
@@ -3713,6 +4293,13 @@ export function createGit(
     const paths = records(turns.map(({ path }) => pathBytes(path)));
     const strict = { args: ["update-index", "--force-write-index", "-z", "--stdin"], input: paths };
     await run(strict, withSettings(env, required));
+    // One whose content the turn staged is as its filter leaves it, or nothing says whether the filter has converted it.
+    const itsOwn = absent.filter(({ path, id }) => staged.has(path) && staged.get(path)?.was !== id);
+    if (itsOwn.length > 0) {
+      const cleaned = await stagedSince(before, run);
+      const other = itsOwn.find(({ path, id }) => cleaned.get(path)?.id !== id);
+      if (other !== undefined) throw new Error(leftOutMessage(other.path));
+    }
     return { settled: true, own };
   };
   /**
@@ -3873,7 +4460,7 @@ export function createGit(
     const crypts = new Set<string>();
     const covered = (path: Buffer, value: Buffer): void => {
       const name = value.toString("utf8");
-      // Off the disk, as in turnsFiles, there is nothing to compare.
+      // Off the disk there is nothing to compare.
       if (!filters.has(name) || lstatIfPresent(within(cwd, path)) === undefined) return;
       cleaned.add(pathText(path));
       if (isGitCrypt(name)) crypts.add(pathText(path));
@@ -3906,7 +4493,7 @@ export function createGit(
   };
   /**
    * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there in the
-   * environment `from`, which says which filters run: a round's, or that of the driver's commit of a turn. Every file is
+   * environment `from`, a round's, which says which filters run. Every file is
    * hashed, into an index of its own that holds no file's stat: with the worktree's own index, as `tree` reads it, git passes over a file whose stat it
    * has, and a round may name later what this did not (CORE-1390). The base's trees are read from `copy`, an object
    * directory, when it is given.
@@ -3919,7 +4506,9 @@ export function createGit(
   ): string[] => {
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
     try {
-      const scoped = { ...from(scratch), GIT_INDEX_FILE: join(scratch, "index") };
+      const what = "the comparison of the checkout with the base";
+      const own = { ...namesAsFound(path, from(scratch), what), GIT_INDEX_FILE: join(scratch, "index") };
+      const scoped = supervised(own, what);
       const reads = copy === undefined ? scoped : withoutFetch({ ...scoped, GIT_OBJECT_DIRECTORY: copy });
       const first = [...WHOLE_CHECKOUT, "read-tree", base];
       outputOf(first, spawnGit(path, first, { env: reads }));
@@ -4082,31 +4671,28 @@ export function createGit(
     // A file that holds what its Git LFS pointer names is not in `converted`, and is recorded as it is when no round runs
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
-    // The driver's commit of a turn runs the filters of git's other configuration that a round leaves off, such as
-    // nbstripout's. A file the base holds otherwise than one writes it is refused, though that commit puts back one no turn
-    // changed (cleanedAlone). Whichever file names the filter counts, as it does for that commit: `nbstripout --install
-    // --global` writes the global attributes file, which `by` leaves out. For one of the repository's own configuration alone
-    // the base is not read again: a turn of an earlier run can have left it, and what it writes in the worktree now would
-    // count as the base's (CORE-1532).
-    const outer = outerNames(listing);
-    for (const key of Object.keys(filters)) outer.delete(filterKey(key)?.name ?? "");
-    const cleaned = new Set<string>();
-    if (outer.size > 0) {
+    if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
+    // git-crypt set up otherwise than `git-crypt unlock` does is in no record, nor is one of the repository's own
+    // configuration that no .gitattributes of the base names. So `other` does not name a secret that the
+    // base holds in plaintext under it. The driver's commit would hold it encrypted, which no turn asked for: it puts no
+    // such file back (cleanedAlone). It counts whichever configuration sets it up. Neither git here starts a filter or a
+    // transport, and each has a limit (CORE-1616).
+    const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
+    const crypts = [...cleanPrograms(listing).keys()].filter((name) => isGitCrypt(name) && !recorded.has(name));
+    if (crypts.length > 0) {
+      const call = { env: withoutFetch(quiet), timeout: BASE_READ_TIMEOUT_MS };
       const tracked: Buffer[] = [];
-      eachRecord(path, ["ls-files", "-z"], { env: quiet }, (file) => {
+      eachRecord(path, ["ls-files", "-z"], call, (file) => {
         tracked.push(file);
       });
+      const plain = new Map<string, string>();
       const attributes = ["check-attr", "-z", "--stdin", "filter"];
-      eachAttribute(path, attributes, { env: quiet, input: records(tracked) }, (file, value) => {
-        if (outer.has(value.toString("utf8"))) cleaned.add(pathText(file));
+      eachAttribute(path, attributes, { ...call, input: records(tracked) }, (file, value) => {
+        const name = value.toString("utf8");
+        if (crypts.includes(name) && isPlainFile(within(path, file))) plain.set(pathText(file), name);
       });
+      if (plain.size > 0) throw new Error(plainSecretMessage([...plain.keys()], [...plain.values()]));
     }
-    if (cleaned.size > 0) {
-      const named = new Set(other);
-      const committed = recordedOtherwise(path, commit, () => withSettings(quiet, Object.entries(filters)), copy);
-      other.push(...committed.filter((file) => cleaned.has(file) && !named.has(file)));
-    }
-    if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
     return { filters, files, keys };
   };
   /**
@@ -4164,11 +4750,18 @@ export function createGit(
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     holdsCommit: (cwd, commit) =>
       spawnGit(cwd, ["cat-file", "-e", commit], { env: withoutFetch(env), stdout: "ignore" }).status === 0,
-    head: (cwd) => git(cwd, "rev-parse", "HEAD"),
-    headRef: (cwd) => {
-      const result = spawnGit(cwd, ["symbolic-ref", "--quiet", "HEAD"], { env });
-      return result.status === 0 ? result.stdout.trimEnd() : null;
+    head: (cwd, limitMs = HEAD_TIMEOUT_MS) => {
+      const args = ["rev-parse", "HEAD"];
+      const result = spawnGit(cwd, args, { env, timeout: limitMs });
+      if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+        throw new ReadTimeLimitError(
+          `git did not say in ${limitMs / 1000}s which commit HEAD names: a file it reads, such as .git/config or ` +
+            "one that includes, may be a pipe",
+        );
+      }
+      return outputOf(args, result).trim();
     },
+    headRef,
     treeId: (cwd, commit) => git(cwd, "rev-parse", "--verify", `${commit}^{tree}`),
     isClean: (cwd) => {
       let clean = true;
@@ -4242,7 +4835,8 @@ export function createGit(
         "--",
         ...pathspecs,
       ];
-      return split(outputOf(args, spawnGit(cwd, args, { env, bytes: true })))
+      const listing = supervised(env, "the list of the files git ignores");
+      return split(outputOf(args, spawnGit(cwd, args, { env: listing, bytes: true })))
         .filter((path) => path.at(-1) !== 0x2f)
         .map(pathText);
     },
@@ -4330,28 +4924,68 @@ export function createGit(
       }
     },
     cleanPrograms: (cwd) => cleanPrograms(programListing(cwd, env)),
-    commitAll: async (
-      cwd,
-      message,
-      { filters } = NO_CONVERSIONS,
-      before = "HEAD",
-      limitMs = COMMIT_TIMEOUT_MS,
-      programs,
-    ) => {
+    unlisted: async (cwd, limitMs = filtersLimitMs) => {
+      const reads = supervised(formsAsFound(cwd, hooksOff(cwd, env)), "the look at the work tree before a turn");
+      return new Set(unlistedAt(cwd, reads, limitMs).map(pathText));
+    },
+    commitAll: holding<Parameters<Git["commitAll"]>>(async (signals, ...given) => {
+      const [
+        cwd,
+        message,
+        { filters } = NO_CONVERSIONS,
+        before = "HEAD",
+        limitMs = COMMIT_TIMEOUT_MS,
+        programs,
+        place,
+        known = NO_NAMES,
+        ledTo = [],
+      ] = given;
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
       // Each git of the commit is told its git directory and its work tree: a filter runs meanwhile, and a `core.worktree` it
       // wrote would have the next one read, or write, the files of another work tree, such as a person's checkout (CORE-1613).
-      const own = ["rev-parse", "--absolute-git-dir"];
-      const gitDir = outputOf(own, spawnGit(cwd, own, { env })).replace(/\n$/, "");
+      // It is the run's own, though a turn had the worktree's `.git` name a person's: the driver writes HEAD there (CORE-1643).
+      // The limit holds for the gits that start no program too, but for those that list the index or read settings: a turn can
+      // put a FIFO where git opens a ref or a reflog. Past it SIGTERM ends one first, so git removes its locks.
+      const deadline = performance.now() + limitMs;
+      const ask = async (
+        from: NodeJS.ProcessEnv,
+        args: readonly string[],
+        { at = cwd, none, input, until = deadline }: { at?: string; none?: true; input?: Buffer; until?: number } = {},
+      ): Promise<string> =>
+        String(await printedBy(at, { args, none, input }, { env: from, deadline: until, limitMs, signals })).replace(
+          /\n$/,
+          "",
+        );
+      // The refs as a git at the repository reads them, not at the worktree, which may have some of its own.
+      const root = place?.root ?? cwd;
+      const listWorktrees = async () => recordsOf(await ask(env, WORKTREES, { at: root }));
+      const common = pathFrom(root, await ask(env, COMMON_DIR, { at: root }));
+      const gitDir =
+        place === undefined
+          ? await ask(env, GIT_DIR)
+          : runGitDir(root, cwd, { worktrees: await listWorktrees(), common }).gitDir;
+      const own = { ...hooksOff(cwd, env), GIT_DIR: gitDir, GIT_WORK_TREE: resolve(cwd) };
+      // Under the limit too: a turn can put a FIFO where git reads a `.gitignore` for this.
+      const named = formsAsFound(cwd, own);
+      const unlisted = split(await printedBy(cwd, { args: UNLISTED }, { env: named, deadline, limitMs, signals }));
       const quiet = withSettings(
-        { ...hooksOff(cwd, env), GIT_DIR: gitDir, GIT_WORK_TREE: resolve(cwd) },
+        casesAsFound(cwd, named, () => unlisted),
         Object.entries(filters),
       );
+      // HEAD says which commit the turn built on, and no more: the branch that moves is the run's, by its name, and from where
+      // it is before any filter runs (CORE-1643).
+      const on = await ask(quiet, HEAD_REF, { none: true });
+      const ref = place === undefined ? on || "HEAD" : `refs/heads/${place.branch}`;
+      const parent = await ask(quiet, commitNamed("HEAD"), { none: true });
+      if (parent === "") {
+        const why = `HEAD of the run's worktree names no commit${on === "" ? "" : `: it is on ${on}, which has none`}`;
+        throw new Error(why, { cause: why });
+      }
+      const from = (await ask(quiet, commitNamed(ref), { none: true })) || "0".repeat(parent.length);
       // Every filter git's configuration defines runs here, one an agent turn set or changed included, and any git that
       // reads a file or writes the index may start one. So each of them goes through runGit, all under one limit: what a
       // filter leaves running is killed before the round, as what the turn itself left is (CORE-1379, CORE-1546).
-      const deadline = performance.now() + limitMs;
       const listing = programListing(cwd, quiet);
       const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
       // git stops at the first file a `required` filter fails on, also at one the turn left alone, which it reads again when
@@ -4371,8 +5005,8 @@ export function createGit(
       // next commit in the worktree.
       const putBack = keepIndex(cwd);
       // Between two of them too, a signal stops the driver.
-      const signals = holdSignals();
-      signals.cleanups.add(() => killLeft(mark));
+      const killsLeft = (): void => killLeft(mark);
+      signals.cleanups.add(killsLeft);
       signals.cleanups.add(putBack);
       const run: RunStaging = (call, from = lenient) =>
         runGit(cwd, call, { env: from, deadline, limitMs, signals, mark });
@@ -4383,9 +5017,22 @@ export function createGit(
       };
       signals.cleanups.add(remove);
       try {
+        const otherwise = namedOtherwise(cwd, quiet, unlisted);
+        const held = new Set<string>();
+        for (const commit of otherwise.files.length > 0 ? new Set([parent, before]) : []) {
+          const args = ["ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree", commit];
+          eachRecord(cwd, args, { env: quiet }, (path) => void held.add(pathText(path)));
+        }
+        const renames = renamedOnDisk(cwd, otherwise, held, known);
+        if (renames.length > 0) {
+          const input = records(renames);
+          await run(
+            { args: ["update-index", "-z", "--index-info"], input },
+            withSettings(lenient, filterSettings(listing)),
+          );
+        }
         const undo = scratch === null ? null : await undoesWrites(cwd, before, quiet, filters, scratch, run);
         const ends = () => endLeftOf(mark, "a program git started for the turn's commit", say);
-        let last: string;
         let turns: ReadonlySet<string>;
         try {
           const theirs = [...cleanPrograms(listing)].filter(
@@ -4399,7 +5046,7 @@ export function createGit(
           const staged = await besideOthers(
             stageTurn(cwd, before, lenient, { cleaning, setUp, off }, leftAlone, run, signals),
           );
-          last = programListing(cwd, quiet);
+          const last = programListing(cwd, quiet);
           const leftOff = ({ key }: { key: string }): boolean =>
             filterKey(key) !== null && !Object.hasOwn(filters, key);
           turns = staged.own;
@@ -4414,34 +5061,154 @@ export function createGit(
         if (left !== null) throw new LeftRunningError(left);
         // Nor what a filter wrote: no turn did (CORE-1613).
         await undo?.(turns);
-        // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
-        // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
-        // that was put back once more, to compare it. A process that one leaves is not among those the last look saw, so the
-        // look at the end of the next step finds it, and that step does not count.
-        const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
-        // From here on HEAD may have moved, also when this git fails: the index is then the commit's.
+        // Last, and no git from here on starts a program: with no filter at all, since a git that writes the index reads
+        // each file again whose time is not before the index's, and with the hooks off that a filter set meanwhile.
+        const set = await ask(quiet, HOOK_SETTINGS, { none: true });
+        const meanwhile = await ask(quiet, PROGRAMS, { none: true });
+        const off = withSettings(withHooksOff(quiet, hookNames(set)), [
+          ...filterSettings(meanwhile),
+          ...SHORT_LOCK_WAITS,
+        ]);
+        const listed = async () => ({
+          refs: await ask(env, REFS, { at: root }),
+          worktrees: await listWorktrees(),
+          common,
+        });
+        const stop = (why: string): never => {
+          throw new Error(why, { cause: why });
+        };
+        const alone = (others: string[]): void => {
+          if (others.length > 0) {
+            stop(
+              `a commit of the run would move more than its branch ${place?.branch}, to which these lead too: ${others.join(", ")}`,
+            );
+          }
+        };
+        const head = await ask(off, HEAD_REF, { none: true });
+        // The commit the step before left, where HEAD's lacks it and nothing is lost by that (CORE-1660).
+        let lacked: string | null = null;
+        if (place !== undefined) {
+          const now = await listed();
+          alone(leadingTo(ref, now, cwd));
+          const holder = head === "" || head === ref ? undefined : holderOf(head, now.worktrees, cwd);
+          if (holder !== undefined) {
+            stop(`HEAD of the run's worktree names ${head}, the branch checked out in ${holder}`);
+          }
+          // The branch would lose a commit that HEAD left: the one the turn started from, or one the turn made there. A turn
+          // that moved the branch off the first itself is the driver's to stop, once it is committed (Ports.descends).
+          const keeps = async (commit: string): Promise<boolean> =>
+            (await ask(off, ["rev-list", "--max-count=1", commit, `^${parent}`])) === "";
+          const isAt = `HEAD is at ${parent.slice(0, 7)}, which does not descend from`;
+          if (from !== parent) {
+            // By its id: `before` may be `HEAD`.
+            const start = before === "HEAD" ? parent : before;
+            if (!(await keeps(start))) {
+              const why = `${isAt} ${start.slice(0, 7)}, the commit the step before it left`;
+              // Every one: where the two share several, a merge can have left out what one of them holds.
+              const shared = await ask(off, ["merge-base", "--all", parent, start], { none: true });
+              const ids = [start, ...shared.split("\n").filter(Boolean)];
+              const [files, ...same] = (await ask(off, ["rev-parse", ...ids.map((id) => `${id}^{tree}`)])).split("\n");
+              if (same.length === 0 || same.some((tree) => tree !== files)) stop(why);
+              // What HEAD holds beyond it has to be the turn's own: someone else can have committed on that branch since.
+              const beyond = async (others: readonly string[]): Promise<string[]> => {
+                const input = Buffer.from(`${[parent, ...[start, ...others].map((id) => `^${id}`)].join("\n")}\n`);
+                // A ref can lead to a tree, a file or an object that is gone, which hold no commit.
+                return (await ask(off, ["rev-list", "--ignore-missing", "--stdin"], { input })).split("\n");
+              };
+              const own = new Set(await beyond(ledTo));
+              const other = (await beyond([])).find((id) => !own.has(id));
+              if (other !== undefined)
+                stop(`${why}, and holds ${other.slice(0, 7)}, which a ref led to before the turn`);
+              lacked = start;
+            }
+            if (!isNone(from) && from !== start && !(await keeps(from))) {
+              stop(`${isAt} ${from.slice(0, 7)}, where the turn left the run's branch`);
+            }
+          }
+        }
+        const tree = await ask(off, ["write-tree"]);
+        const commits = (files: string, ...parents: string[]): Promise<string> =>
+          ask(off, ["commit-tree", files, ...parents.flatMap((id) => ["-p", id]), "-m", message]);
+        // The join holds HEAD's own files, and the turn's commit goes on it as it would on HEAD's: with one parent, so that a
+        // gate command that asks what HEAD changed, or passes over merges, reads the driver's commit.
+        const made = await commits(tree, lacked === null ? parent : await commits(`${parent}^{tree}`, parent, lacked));
+        const putsBack = place !== undefined && head !== ref;
+        let until = deadline;
+        const move = (why: string, how: string[], ...refs: string[]): Promise<string> =>
+          ask(off, [...how, "-m", `pharn-loop: ${why}`, ...refs], { until });
+        const [updates, names] = [["update-ref", "--no-deref"], ["symbolic-ref"]];
+        let isBack = false;
+        // From here on the branch may have moved, also when a signal stops the driver: the index is then the commit's.
         signals.cleanups.delete(putBack);
-        await run({ args: commit }, withSettings(quiet, filterSettings(last, filters)));
+        try {
+          await move("the commit of a turn", updates, ref, made, from);
+          if (putsBack) {
+            await move("back on the run's branch", names, "HEAD", ref);
+            isBack = true;
+          }
+          // What moved with the branch all the same is at a commit that nothing named before: a symbolic ref to a branch that
+          // was gone, which git does not list, or a name that another file system than this one takes for the branch's.
+          if (place !== undefined) alone(leadingTo(ref, await listed(), cwd, made));
+          // As `git commit` ends it: the next turn may start with no round between, and git would refuse it a switch.
+          for (const [state, command] of Object.entries(OPEN_STATES)) {
+            if (there(join(gitDir, state))) await ask(off, [command, "--quit"]);
+          }
+        } catch (error) {
+          // A turn can leave a lock on HEAD. What is said not to be committed is on no branch.
+          until = Math.max(deadline, performance.now() + PUT_BACK_MS);
+          try {
+            if (isBack) {
+              if (head === "") await move("not committed", updates, "HEAD", parent);
+              else await move("not committed", names, "HEAD", head);
+            }
+            if ((await ask(off, commitNamed(ref), { none: true, until })) === made) {
+              await move("not committed", updates, ref, from, made);
+            }
+          } catch (again) {
+            const both = (say: (one: NodeJS.ErrnoException) => string): string => {
+              const [why, still] = [error, again].map((one) => {
+                const { cause } = one as Error;
+                return typeof cause === "string" ? cause : say(one as Error);
+              });
+              return `${why}; and the run's branch ${ref} may still be at the commit ${made}: ${still}`;
+            };
+            // A stop shows the cause: a system error by its code there, since its message holds a path (CORE-1659).
+            const cause = both(({ code, message }) => code ?? message);
+            const whole = both(({ message }) => message);
+            throw new Error(whole, { cause });
+          }
+          signals.cleanups.add(putBack);
+          throw error;
+        }
+        if (putsBack) {
+          const was = head === "" ? "detached" : `on ${head}`;
+          say(
+            `pharn-loop: ${escapeControlCharacters(`HEAD was ${was} after the turn: its commit is on the run's branch ${place.branch}, and HEAD is back there`)}\n`,
+          );
+        }
       } catch (error) {
         if (signals.cleanups.has(putBack)) putBack();
         throw error;
       } finally {
         signals.cleanups.delete(remove);
         remove();
-        await signals.release();
+        signals.cleanups.delete(killsLeft);
         closeMark(mark);
       }
-    },
+    }),
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);
       const mounted = mountPointIn(path);
-      if (mounted !== null) throw new Error(`another file system is mounted in the worktree, at ${mounted}`);
+      if (mounted !== null) {
+        throw new Error(`another file system is mounted in the worktree, at ${JSON.stringify(mounted)}`);
+      }
       // The git directories of the run's submodules, which it makes again below (CORE-1375).
       const modules = directoryIn(gitDir, "modules");
       // Read from the directory above: one mounted at `modules` itself counts too.
       const mountedThere = modules === null ? null : mountPointIn(gitDir);
       if (mountedThere !== null) {
-        throw new Error(`another file system is mounted in a submodule's git directory, at ${mountedThere}`);
+        const at = JSON.stringify(mountedThere);
+        throw new Error(`another file system is mounted in a submodule's git directory, at ${at}`);
       }
       // With no GIT_DIR or GIT_WORK_TREE of the environment, and both named on the command line: neither a variable nor a
       // `core.worktree` the run wrote can make the reset act on another work tree.
@@ -4475,6 +5242,7 @@ export function createGit(
       // Each moved submodule's index is one of its own: its `.git` can name any repository, a person's included.
       const indexes = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
       const indexOf = (at: number): string => join(indexes, String(at));
+      const givenToLfs: ReadonlySet<string>[] = [];
       try {
         // No filter but those recorded runs at the checkout (CORE-1345): an agent turn can set one, or change what one of
         // the user's runs (CORE-1393), and the gate would run what it writes. Nor is anything fetched (CORE-1344): a promisor remote, its
@@ -4492,7 +5260,7 @@ export function createGit(
         );
         checkOut(
           path,
-          { ...off, ...NO_FETCH },
+          supervised({ ...off, ...NO_FETCH }, "the checkout of the commit"),
           ...WHOLE_CHECKOUT,
           ...CLONE_LINE_ENDS,
           `--git-dir=${gitDir}`,
@@ -4506,13 +5274,28 @@ export function createGit(
             commit,
             submodule: true,
           });
-          const reads = { ...off, GIT_INDEX_FILE: indexOf(index), GIT_ATTR_NOSYSTEM: "1" };
+          const own = { ...off, GIT_INDEX_FILE: indexOf(index), GIT_ATTR_NOSYSTEM: "1" };
+          const reads = supervised(own, "the checkout of a submodule");
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342). Its line ends are a clone's, as
           // the worktree's are. The index is one file (DRIVER_CONFIG): it goes to the repository below.
           const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
-          // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none.
-          const clone = [...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, "-c", `core.attributesFile=${devNull}`];
+          // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none. Nor does
+          // the submodule's own configuration say which attributes hold, by the tree `attr.tree` names, which
+          // inLfsAtCheckout does not see, or by letter case (CORE-1602).
+          const clone = [
+            ...WHOLE_CHECKOUT,
+            ...CLONE_LINE_ENDS,
+            "-c",
+            `core.attributesFile=${devNull}`,
+            "-c",
+            "attr.tree=",
+            "-c",
+            `core.ignoreCase=${!tellsLetterCaseApart(dir)}`,
+          ];
+          givenToLfs.push(
+            inLfsAtCheckout(dir, { ...reads, GIT_INDEX_FILE: `${indexOf(index)}.asked` }, [...clone, ...place], commit),
+          );
           // And no file of a submodule inside it: `submodule.recurse` in its configuration would have git check those out,
           // from repositories of their own that no copy holds and with the filters these set. git clears for them every
           // variable that says otherwise here.
@@ -4538,8 +5321,9 @@ export function createGit(
         const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
         const { converted, folded, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
         // An attribute in a submodule's own git directory converts its files at the checkout above too (CORE-1368).
-        for (const { path: at, commit, repository } of moved) {
-          const files = submoduleReadBack(startablePath(join(path, at)), repository, commit, objects);
+        for (const [index, { path: at, commit, repository }] of moved.entries()) {
+          const dir = startablePath(join(path, at));
+          const files = submoduleReadBack(dir, repository, commit, objects, givenToLfs[index]);
           converted.push(...files.converted.map((file) => `${at}/${file}`));
           for (const [file, [own, other]] of files.folded)
             folded.set(`${at}/${file}`, [`${at}/${own}`, `${at}/${other}`]);
@@ -4585,17 +5369,20 @@ export function createGit(
       const other = [...args, commit, held];
       return outputOf(other, spawnGit(cwd, other, { env })) === "";
     },
-    squashCommit: (root, { branch, base, tip, ref, candidate, message }) => {
+    squashCommit: (root, { branch, base, tip, ref, candidate, message, worktree }) => {
       const current = commitOf(root, `refs/heads/${branch}`);
       if (current === tip) {
+        const others = leadTo(root, branch, worktree);
+        if (others.length > 0) {
+          const why = `it would move more than the run's branch ${branch}, to which these lead too: ${others.join(", ")}`;
+          throw new Error(why, { cause: why });
+        }
         const quiet = hooksOff(root, env);
         // A trailer from the system's random source, so that the same change squashed again has another id, on purpose: with
         // the rest of the commit a turn could work the id out beforehand, and plant refs of that name.
         const trailed = `${message}Pharn-Loop-Nonce: ${randomBytes(8).toString("hex")}\n`;
         const made = write(root, quiet, "commit-tree", `${tip}^{tree}`, "-p", base, "-m", trailed);
-        const why = "pharn-loop: the squash, not delivered yet";
-        // The run's own ref, as every write of one here: a turn can have made it lead to a branch of the person's.
-        write(root, quiet, "update-ref", "--no-deref", "-m", why, candidate, made);
+        writeOwnRef(root, quiet, candidate, made, "pharn-loop: the squash, not delivered yet");
         return made;
       }
       if (current !== null && commitOf(root, ref) === tip) {
@@ -4605,21 +5392,72 @@ export function createGit(
       }
       return null;
     },
-    squash: (root, { branch, tip, ref, candidate, commit }) => {
+    squash: (root, { branch, tip, ref, candidate, commit, worktree }) => {
       const head = `refs/heads/${branch}`;
       const quiet = hooksOff(root, env);
       const current = commitOf(root, head);
       // The iterations are kept first: a squash cut short leaves them reachable, and the branch at `tip`. Kept also when the
       // branch holds something else: the run's last commit stays reachable, even once its worktree, and with it a detached
       // HEAD that held the commit, is removed.
-      write(root, quiet, "update-ref", "--no-deref", "-m", "pharn-loop: keep the iterations", ref, tip);
+      writeOwnRef(root, quiet, ref, tip, KEEPS);
       if (commit === null || (current !== tip && current !== commit)) {
         throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
       }
       // Moved only from `tip`: a branch that moved meanwhile is left as it is, and the call throws.
-      if (current === tip)
-        write(root, quiet, "update-ref", "-m", "pharn-loop: squash the iterations", head, commit, tip);
+      if (current === tip) {
+        const move = (why: string, to: string, from: string, by = quiet): string =>
+          write(root, by, "update-ref", "--no-deref", "-m", `pharn-loop: ${why}`, head, to, from);
+        move("squash the iterations", commit, tip);
+        // As after a turn's commit: only `candidate` named the squash before, so any other name there moved with the branch. One
+        // that finds a branch git packed by its file alone, such as in another letter case, leads nowhere until this move.
+        // A gate command can hold a git there, with a FIFO in the place of a file it reads (CORE-1668).
+        const reads = supervised(env, "the look at what moved with the run's branch", { limitMs: squashLookLimitMs });
+        try {
+          const others = leadToRef(root, head, worktree, commit, reads).filter((name) => name !== candidate);
+          if (others.length > 0) {
+            throw new Error(
+              `it moved more than the run's branch ${branch}, to which these lead too: ${others.join(", ")}`,
+            );
+          }
+        } catch (error) {
+          // Also when it cannot look: a resume that finds the branch at the squash does not look again.
+          const messageOf = (one: unknown): string => (one instanceof Error ? one.message.trimEnd() : String(one));
+          const why = messageOf(error);
+          // What held the look can hold this too: a git before 2.50 reads the packed refs to say that a name is ambiguous.
+          const settings = [...SHORT_LOCK_WAITS, ["core.warnAmbiguousRefs", "false"] as const];
+          const limitMs = Math.min(PUT_BACK_MS, squashLookLimitMs);
+          const back = supervised(withSettings(quiet, settings), "what puts the run's branch back", {
+            limitMs,
+            writes: true,
+          });
+          try {
+            move("not squashed", tip, commit, back);
+          } catch (again) {
+            const still =
+              `${why}; and the run's branch ${branch} may still be at the squash ${commit}: ${messageOf(again)}; ` +
+              `\`${putBackCommand({ branch, tip, commit })}\` puts it back: run it before pharn-loop resume or ` +
+              "pharn-loop clean, which do not look again";
+            throw new Error(still, { cause: still });
+          }
+          throw new Error(`${why}; the branch is back at the run's last commit`, { cause: why });
+        }
+      }
       write(root, quiet, "update-ref", "--no-deref", "-d", candidate);
+    },
+    leftAtSquash: (root, { branch, candidate, tip }, limitMs = HEAD_TIMEOUT_MS) => {
+      // By their whole names, as in writeOwnRef: `rev-parse` would look up five more names for each, in the packed refs.
+      const args = ["show-ref", "--verify", "--hash", `refs/heads/${branch}`, candidate];
+      const result = spawnGit(root, args, { env, timeout: limitMs });
+      if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+        throw new ReadTimeLimitError(
+          `git did not say in ${limitMs / 1000}s which commit the branch ${branch} is at: the file of that branch or of ` +
+            `${candidate}, or packed-refs, may be a pipe`,
+        );
+      }
+      // It exits with 128 when one of them is not there.
+      if (result.status !== 0) return null;
+      const [at = "", kept] = result.stdout.split("\n");
+      return at === kept && at !== tip ? at : null;
     },
     isAncestor: (repo, ancestor, commit) => {
       const args = ["merge-base", "--is-ancestor", ancestor, commit];
@@ -4630,7 +5468,7 @@ export function createGit(
       return true;
     },
     keepIterations: (root, ref, tip) => {
-      write(root, hooksOff(root, env), "update-ref", "--no-deref", "-m", "pharn-loop: keep the iterations", ref, tip);
+      writeOwnRef(root, hooksOff(root, env), ref, tip, KEEPS);
     },
     leadTo,
     deleteBranch,
@@ -4795,13 +5633,17 @@ function isAbsent(error: unknown): boolean {
   return isMissing(error) || (error instanceof Error && "code" in error && error.code === "ENOTDIR");
 }
 
-/** The text of the file at `path`, or null when there is none. Throws when it is there and cannot be read. */
+/**
+ * The text of the file at `path`, or null when there is none. Throws when it is there and cannot be read, with the code
+ * of the system's error, by which a stop names it.
+ */
 function readIfThere(path: string): string | null {
   try {
     return readFileSync(path, "utf8");
   } catch (error) {
     if (isAbsent(error)) return null;
-    throw new Error(`cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    const { code, message } = error as NodeJS.ErrnoException;
+    throw Object.assign(new Error(`cannot read ${path}: ${message}`), { code });
   }
 }
 
@@ -4827,13 +5669,113 @@ function ownGitDirs(common: string, worktree: string): string[] {
   });
 }
 
+/** The gits that say where the refs lead: each ref with its id and, for a name of another ref, the last of the chain. */
+const REFS = ["for-each-ref", "--format=%(objectname) %(refname) %(symref)"];
+/** `-z` keeps a path with a newline in it on one line. */
+const WORKTREES = ["worktree", "list", "--porcelain", "-z"];
+const COMMON_DIR = ["rev-parse", "--git-common-dir"];
+const GIT_DIR = ["rev-parse", "--absolute-git-dir"];
+/** Exits with 1 when HEAD is detached. */
+const HEAD_REF = ["symbolic-ref", "--quiet", "HEAD"];
+/** Exits with 1 when `name` names no commit. */
+const commitNamed = (name: string): string[] => ["rev-parse", "--verify", "--quiet", `${name}^{commit}`];
+/** The files of a git directory that say a merge, a cherry-pick or a revert is under way, each with the git that ends it. */
+const OPEN_STATES = { MERGE_HEAD: "merge", CHERRY_PICK_HEAD: "cherry-pick", REVERT_HEAD: "revert" };
+/** The reflog's word for the ref that keeps a run's iterations. */
+const KEEPS = "pharn-loop: keep the iterations";
+
+/** The id git gives for no commit: the old value of a ref that is not there. */
+const isNone = (id: string): boolean => /^0+$/.test(id);
+
+/** The records of a listing of WORKTREES, each as its lines. */
+function recordsOf(listing: string): string[][] {
+  const records: string[][] = [[]];
+  for (const line of listing.split("\0")) {
+    if (line === "") records.push([]);
+    else records.at(-1)?.push(line);
+  }
+  return records.filter((lines) => lines.length > 0);
+}
+
+/** The path a record of WORKTREES names. */
+const pathOfRecord = ([first = ""]: readonly string[]): string => first.slice("worktree ".length);
+
+/**
+ * The record of the worktree at `path`. Compared without the symbolic links above the path: git may record the path it was
+ * given or the one it resolved, and the directories may be gone.
+ */
+function recordFor(path: string, records: string[][]): string[] | undefined {
+  const target = placeOf(path);
+  return records.find((record) => record[0]?.startsWith("worktree ") && placeOf(pathOfRecord(record)) === target);
+}
+
+/** The worktree of `records`, but for the one at `path`, that has the branch `ref` checked out. */
+function holderOf(ref: string, records: string[][], path: string): string | undefined {
+  const own = recordFor(path, records);
+  const holder = records.find((record) => record !== own && record.includes(`branch ${ref}`));
+  return holder && pathOfRecord(holder);
+}
+
+/**
+ * What else leads to `ref`, in words, but for HEAD of the worktree at `path`: another name for it, a link to its file, and
+ * HEAD of another worktree. With `at`, each ref and each HEAD at that commit too. From what git `listed` of the repository
+ * whose git directory is `common`. For a message: control characters are escaped, since a turn or a gate command can have
+ * made the path or the name.
+ */
+function leadingTo(
+  ref: string,
+  listed: { refs: string; worktrees: string[][]; common: string },
+  path?: string,
+  at?: string,
+): string[] {
+  // Where the file system does not tell letter case apart, a name in other letters finds the same ref (CORE-1643).
+  const isRef = (name: string): boolean => foldedPath(name) === foldedPath(ref);
+  const refs = listed.refs.split("\n").flatMap((line) => {
+    // As far as each goes: git gives the last ref of a chain of names.
+    const [id, name = "", leads = ""] = line.split(" ");
+    return isRef(leads) || (id === at && !isRef(name)) ? [name] : [];
+  });
+  const own = path === undefined ? undefined : recordFor(path, listed.worktrees);
+  const heads = listed.worktrees.flatMap((record) => {
+    const leads = record.some(
+      (line) => (line.startsWith("branch ") && isRef(line.slice("branch ".length))) || line === `HEAD ${at}`,
+    );
+    return leads && record !== own ? [`HEAD of the worktree ${pathOfRecord(record)}`] : [];
+  });
+  return [...refs, ...linksTo(listed.common, ref), ...heads].map(escapeControlCharacters);
+}
+
+/**
+ * Where the absolute `path` leads as the system follows it: each symbolic link on the way, one at `path` itself too, before
+ * a `..` that comes after it, also when nothing is there in the end. Past MAX_LINKS links, where that stops.
+ */
+function leadsFrom(path: string): string {
+  let at: string = sep;
+  let links = 0;
+  const rest = path.split(sep).reverse();
+  for (let name = rest.pop(); name !== undefined; name = rest.pop()) {
+    // `join` takes an empty name and a `.` for nothing, and a `..` for the directory above, which `at` holds no link in.
+    const next = join(at, name);
+    const target = name === ".." || links >= MAX_LINKS ? null : linkAt(next);
+    if (target === null) {
+      at = next;
+      continue;
+    }
+    links += 1;
+    if (isAbsolute(target)) at = sep;
+    rest.push(...target.split(sep).reverse());
+  }
+  return at;
+}
+
 /**
  * The symbolic links of the file system under `refs/` of the git directory `common` that lead to the file of `ref`, to a
  * directory above it, or from it to another: git reads what such a link leads to as a ref of its own, and names no other.
+ * The file need not be there: a branch that git packed has none until it moves. Nor need a link name it in its letter case.
  */
 function linksTo(common: string, ref: string): string[] {
-  const file = realpathIfPresent(join(common, ref));
-  if (file === undefined) return [];
+  const file = foldedPath(leadsFrom(join(common, ref)));
+  const followed = new Set<string>();
   const below = (dir: string): string[] => {
     let entries: Dirent[];
     try {
@@ -4846,11 +5788,35 @@ function linksTo(common: string, ref: string): string[] {
     return entries.flatMap((entry) => {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) return below(path);
-      const leads = entry.isSymbolicLink() ? realpathIfPresent(path) : undefined;
-      return leads !== undefined && isWithin(leads, file) ? [`the link ${relative(common, path)}`] : [];
+      if (!entry.isSymbolicLink()) return [];
+      const leads = foldedPath(leadsFrom(path));
+      if (file === leads || file.startsWith(`${leads}${sep}`)) return [`the link ${relative(common, path)}`];
+      // git reads the refs of a directory that a link leads to as well: one of them can be such a link. Each once.
+      const directory = directoryId(path);
+      if (directory === null || followed.has(directory)) return [];
+      followed.add(directory);
+      return below(path);
     });
   };
-  return below(join(common, "refs"));
+  try {
+    return below(join(common, "refs"));
+  } catch (error) {
+    // The system names the path as it is, which a turn or a gate command can have made: as leadingTo gives a name. With the
+    // system's code, by which a stop names it (CORE-1659).
+    const { code, message } = error as NodeJS.ErrnoException;
+    throw Object.assign(new Error(escapeControlCharacters(message), { cause: error }), { code });
+  }
+}
+
+/** Which directory `path` leads to, whatever name finds it, or null when it leads to a file, to nothing or to itself. */
+function directoryId(path: string): string | null {
+  try {
+    const found = statSync(path, { bigint: true });
+    return found.isDirectory() ? `${found.dev}:${found.ino}` : null;
+  } catch (error) {
+    if (isAbsent(error) || (error as NodeJS.ErrnoException).code === "ELOOP") return null;
+    throw error;
+  }
 }
 
 /** The directories of git's records of the worktrees whose repository has the git directory `common`. */
@@ -5130,6 +6096,12 @@ export function gitVersionOf(printed: string): string | null {
   }
   return null;
 }
+
+/**
+ * How long the read of the commit HEAD names may take: it reads the configuration and a ref, which a turn can make a pipe. So
+ * long may the read take too that says whether a run's branch was left at its squash (Git.leftAtSquash).
+ */
+const HEAD_TIMEOUT_MS = 30_000;
 
 /** How long `git --version` may take before it is killed. */
 export const GIT_VERSION_TIMEOUT_MS = 30_000;

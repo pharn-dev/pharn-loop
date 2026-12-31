@@ -12,11 +12,14 @@ import {
   parseJobs,
   parseList,
   parseLsof,
+  procProblem,
   type Seen,
   sameStart,
   shownByOthers,
   showsStill,
   told,
+  unmarkedAt,
+  unseen,
 } from "../../src/left-running.js";
 import { hasEnded } from "../../src/process-table.js";
 
@@ -32,6 +35,24 @@ const one = (
   parent,
   whose,
   adopted,
+});
+
+describe("procProblem", () => {
+  test("says nothing where /proc shows the driver by its own id, as in a namespace of process ids with its own /proc", () => {
+    expect(procProblem(7, 7)).toBeNull();
+    expect(procProblem(process.pid)).toBeNull();
+  });
+
+  test.each([
+    ["by another id, as the /proc of the system around its namespace does", 48213],
+    ["not at all", undefined],
+  ])("names /proc and what to mount where it shows the driver %s", (_, self) => {
+    expect(procProblem(self, 7)).toBe(
+      "/proc does not show it by its own process id, 7, as in a sandbox or a container that has a namespace of process " +
+        "ids of its own and the /proc of the system around it: start it outside that one, or in one that mounts a /proc " +
+        "of its own (bwrap: --proc /proc)",
+    );
+  });
 });
 
 describe("leftOf", () => {
@@ -358,4 +379,27 @@ test.each<[string, string, string, boolean]>([
 test("fewOf names five processes, and how many more there are", () => {
   expect(fewOf(["1 (a)", "2 (b)"])).toBe("1 (a), 2 (b)");
   expect(fewOf(["1", "2", "3", "4", "5", "6", "7"])).toBe("1, 2, 3, 4, 5 and 2 more");
+});
+
+test("unmarkedAt says why no run starts where the processes are hidden, or at the highest nice value", () => {
+  expect(unmarkedAt(0, false)).toBeNull();
+  expect(unmarkedAt(19, false)).toBeNull();
+  expect(unmarkedAt(20, false)).toContain("it runs at nice 20, and no process can be nicer");
+  const rules = "(allow process-info* (target same-sandbox)) (allow process-info-listpids)";
+  for (const own of [0, 20]) expect(unmarkedAt(own, true)).toContain(rules);
+});
+
+test("unseen names the step, and says to go on outside the sandbox", () => {
+  const { why, processes } = unseen("its step build (iteration 1)");
+  expect(why).toContain("it cannot tell whether its step build (iteration 1) left something running: ");
+  expect(why).toContain("Go on outside it: ");
+  expect(processes).toEqual([]);
+});
+
+test("unseen says to start a new run outside the sandbox when the run is over", () => {
+  const { why, processes } = unseen("its step build (iteration 1)", true);
+  expect(why).toContain("it cannot tell whether its step build (iteration 1) left something running: ");
+  expect(why).toContain("This run does not go on: outside that sandbox, end what is not yours, then start a new run");
+  expect(why).not.toContain("Go on outside it");
+  expect(processes).toEqual([]);
 });

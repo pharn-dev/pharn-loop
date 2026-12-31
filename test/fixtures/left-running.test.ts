@@ -11,6 +11,7 @@ import { CONFIG_PATH } from "../../src/config.js";
 import {
   closeMark,
   endLeft,
+  hidesWhatStarts,
   LET_END,
   type Left,
   lockLimit,
@@ -18,6 +19,7 @@ import {
   type Member,
   newMark,
 } from "../../src/left-running.js";
+import { processTable } from "../../src/process-table.js";
 import { driverRepo, runCli, WRITES_COVERAGE, WRITES_FEATURE } from "../support/driver-harness.js";
 import { letEndSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
@@ -453,9 +455,17 @@ test("endLeft cuts a long command line, and names a process it cannot read by it
   ]);
 });
 
-test("endLeft says that nothing can be looked for, and throws when the group cannot be read any more", async () => {
-  expect(await endLeft({ ...groupOf(() => []), known: null })).toBeNull();
+test("endLeft throws when the processes cannot be read any more", async () => {
   await expect(endLeft(groupOf(() => null))).rejects.toThrow("can no longer be read");
+});
+
+test("hidesWhatStarts is true where a list lacks the driver, or what it starts in a session of its own", async () => {
+  expect(await hidesWhatStarts(processTable)).toBe(false);
+  const own = processTable().find(({ pid }) => pid === process.pid)?.group;
+  expect(own).toBeGreaterThan(0);
+  expect(await hidesWhatStarts(() => processTable().filter(({ group }) => group === own))).toBe(true);
+  expect(await hidesWhatStarts(() => processTable().filter(({ pid }) => pid !== process.pid))).toBe(true);
+  expect(await hidesWhatStarts(() => null)).toBe(true);
 });
 
 /** A `git` first on the PATH of `repo.env` that writes down, for each call, the mark it has and whether it may fetch. */
@@ -517,7 +527,9 @@ test("each git of `run` that may fetch starts with the mark, and so do the setup
   const [marked, plain] = [true, false].map((has) => later.filter(([, file]) => (file === "file") === has));
   expect(plain?.length).toBeGreaterThan(10);
   expect(plain?.filter(([stays]) => stays !== own)).toEqual([]);
-  expect(marked?.filter(([, , , args = ""]) => / commit /.test(args))).toHaveLength(1);
+  expect(marked?.filter(([, , , args = ""]) => / add --all/.test(args))).toHaveLength(1);
+  // The last gits of that commit start no program, so nothing of theirs is to be found (CORE-1643).
+  expect(plain?.filter(([, , , args = ""]) => /the commit of a turn/.test(args))).toHaveLength(1);
   expect(marked?.filter(([stays]) => stays === own)).toEqual([]);
   const steps = readFileSync(wrote, "utf8")
     .split("\n")

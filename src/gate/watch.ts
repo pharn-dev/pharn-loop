@@ -6,6 +6,7 @@ import type { Conversions, GateWatch } from "../driver/state.js";
 import {
   byteText,
   type Git,
+  LackedObjectError,
   pathBytes,
   pathText,
   ReadTimeLimitError,
@@ -14,6 +15,8 @@ import {
   UnreadableObjectError,
 } from "../git.js";
 import { foldedPath, unicodePath } from "../letter-case.js";
+import { escapeControlCharacters, shown } from "../text.js";
+import { foldsLetterCase, programsFoldLetterCase } from "../worktree-path.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -45,15 +48,18 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   (setupReach: one its text, a script it runs or a package manager's settings name, then one such a file names, and
 //   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
 //   inside each checked-out submodule, in its own work tree against the commit the base records for it. A name the setup
-//   command gives finds a file as the file system does, in another letter case too where that one folds it (CORE-1600). The
+//   command gives finds a file as the file system does, in another letter case too where that one folds it (CORE-1600). In a
+//   submodule the checkout does not hold it is looked up once the entry's setup command has checked that out (CORE-1603). The
 //   patterns are matched here and not by git, whose `icase` folds ASCII letters alone (gateFileMatcher). A program that
 //   git holds in a node_modules/.bin at any depth is one too (LOCAL_PROGRAM), and so is the file a link there leads to.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
-//   node_modules among them, is not read.
+//   node_modules among them, is not read. A new `.gitignore` that a build or fix turn leaves there does not count: the
+//   round's start removes it (CORE-1625).
 // What is not followed: a file a command executes or reads that no pattern lists and no word names, a path a script
 // computes, a file inside a directory git ignores as a whole, a workspace's own package.json but its install scripts and
-// the programs it links, a script the base does not define, the text of a file inside a submodule, a dependency from a registry or a git
+// the programs it links, a script the base does not define, the text of a file inside a submodule that neither the checkout
+// nor the entry's setup command has at the commit the base records, a dependency from a registry or a git
 // remote, and configuration from outside the repository. docs/LIMITS.md says so.
 
 /**
@@ -106,6 +112,8 @@ export const DEFAULT_GATE_FILES: readonly string[] = [
   "stylelint.config.*",
   ".stylelintignore",
   ".gitignore",
+  ".ignore",
+  ".rgignore",
   "tsconfig*.json",
   "jsconfig*.json",
   "ruff.toml",
@@ -341,6 +349,16 @@ export function gateFileMatcher(patterns: readonly string[], submodule = ""): (p
   };
 }
 
+/**
+ * Whether `pattern` has a part that is `.git`, in any letter case. git takes no path with one into a commit, at any depth
+ * and whatever is configured, so such a pattern matches no gate file. A part with a `*` matches other names too. Not by
+ * foldedPath, which takes `.g\u0131t` for it: a commit can hold that name, as it can hold `git~1` and `.git.`, which git
+ * refuses only under core.protectNTFS.
+ */
+export function namesGitDirectory(pattern: string): boolean {
+  return pattern.split("/").some((part) => part.toLowerCase() === ".git");
+}
+
 /** True for the path of a package.json, at any depth: an install finds one by that name as a gate file is found. */
 const isManifest = gateFileMatcher(["package.json"]);
 
@@ -363,6 +381,26 @@ export function manifestRepeats(
     ...(repeats.scripts ? [SCRIPTS_KEY] : []),
     ...keys.filter(repeats.key).map((key) => `package.json key ${JSON.stringify(key)}`),
   ];
+}
+
+/**
+ * What a run says of `manifest`, the package.json of the base commit `base`, when that writes twice a script or key of
+ * `watch` (manifestRepeats), or null when it writes each once. npm, pnpm and the comparison read the last value,
+ * `node --run` the first, and the tools' own readers were not all measured, so what runs cannot be told. A name is text
+ * from outside, shown as text.
+ */
+export function repeatsProblem(
+  base: string,
+  manifest: string | null,
+  watch: Pick<GateWatch, "scripts" | "keys">,
+): string | null {
+  const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
+  if (repeated.length === 0) return null;
+  return (
+    `package.json at ${base} writes twice a script or key the run compares with the base, in ${escapeControlCharacters(repeated.join(", "))}: ` +
+    "readers of package.json do not agree on which value counts (npm and pnpm read the last, node --run the first); " +
+    "keep one and commit it"
+  );
 }
 
 /**
@@ -456,10 +494,21 @@ export function ignoredGateFiles(
   return files;
 }
 
-/** The ignored gate files added, removed or changed from `before` to `after`, each as `ignored file "<path>"`. */
-export function ignoredChanges(before: Record<string, string>, after: Record<string, string>): string[] {
+/**
+ * The ignored gate files added, removed or changed from `before` to `after`, each as `ignored file "<path>"`. A new
+ * `.gitignore` counts for nothing where a round follows, which removes it with what it ignores: a tool that a turn runs
+ * writes one in a directory of its own, as husky does in `.husky/_`, pytest and ruff in their caches and Python in `.venv`.
+ */
+export function ignoredChanges(
+  before: Record<string, string>,
+  after: Record<string, string>,
+  roundFollows = false,
+): string[] {
+  const goes = (path: string): boolean =>
+    roundFollows && !Object.hasOwn(before, path) && posix.basename(path) === ".gitignore";
   const paths = new Set([...Object.keys(before), ...Object.keys(after)]);
   return [...paths]
+    .filter((path) => !goes(path))
     .filter(
       (path) =>
         (Object.hasOwn(before, path) ? before[path] : null) !== (Object.hasOwn(after, path) ? after[path] : null),
@@ -575,7 +624,7 @@ export function createGateChangesPort(
         ];
       });
   }
-  return ({ root, base, tree, watch, ignored, conversions, objects }) => {
+  return ({ root, base, tree, watch, ignored, roundFollows, conversions, objects }) => {
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
@@ -590,7 +639,7 @@ export function createGateChangesPort(
       ...installScripts(root, base, id, changed, watch.scripts, "", objects),
       ...gateFiles(root, base, changed, gateFileMatcher(watch.files), "", objects),
       ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions, objects),
-      ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
+      ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch), roundFollows)),
     ];
   };
 }
@@ -675,8 +724,9 @@ export function setupBaseOf(
       try {
         held = git.filesOf(startablePath(dir), link.commit);
       } catch (error) {
-        // Its repository lacks the commit, or git cannot be started in it. A listing killed at its time limit says neither.
-        if (error instanceof ReadTimeLimitError) throw error;
+        // Its repository lacks the commit, or its path is one git cannot be started in. A listing killed at its time limit
+        // says neither, nor does an error of the system, which has a code: git did not start, or its output was not read.
+        if (error instanceof ReadTimeLimitError || (error as NodeJS.ErrnoException).code !== undefined) throw error;
         // The commit is there, so a tree of it is gone, or is not what its id names.
         if (objects !== undefined && git.holdsCommit(dir, link.commit)) {
           const said = error instanceof Error ? error.message : String(error);
@@ -735,6 +785,73 @@ export function setupBaseOf(
         for (const [at, text] of of.texts(names.keys(), largest)) read.set(names.get(at) ?? at, text);
       }
     },
+  };
+}
+
+/**
+ * `base`, with a file whose content the repository lacks named and not followed, as one of a submodule that is not there,
+ * when it is not on disk under `root` either: a sparse checkout of a partial clone leaves it out. One that is on disk the
+ * setup command can run, so what it reaches cannot be told, and that throws. Any other failure to read one throws too:
+ * git can have checked out a file that it cannot read here, such as one whose object says another size than it holds,
+ * which an earlier run's turn can have stored where the setup command clones from.
+ */
+function passingOver(base: SetupBase, root: string): SetupBase {
+  // Without what `ahead` read, `read` asks for each file on its own, and says which one is lacked.
+  const { ahead } = base;
+  return {
+    ...base,
+    read: (path) => {
+      try {
+        return base.read(path);
+      } catch (error) {
+        if (!(error instanceof LackedObjectError)) throw error;
+        const name = base.nameOf?.(path) ?? path;
+        if (lstatSync(join(root, name), { throwIfNoEntry: false }) === undefined) return undefined;
+        throw new Error(
+          `${shown(name)} is on disk, where the setup command can run it, and its content cannot be read, so what ` +
+            `it reaches cannot be told: ${error.message}`,
+        );
+      }
+    },
+    ...(ahead && {
+      ahead: (paths, largest) => {
+        try {
+          ahead(paths, largest);
+        } catch (error) {
+          if (!(error instanceof LackedObjectError)) throw error;
+        }
+      },
+    }),
+  };
+}
+
+/**
+ * The driver's `watchAfterSetup` port. `run` follows what the setup command reaches in a submodule as the checkout it is
+ * started in has it, and that one can lack the submodule, or the commit the base records for it: an agent turn of an
+ * earlier run can have removed it, and so does a clone that has not fetched it yet (CORE-1603). The entry's setup command
+ * has checked it out in the run's worktree, so what it reaches is read there again, at the commits the base records, by the
+ * same rule (setupBaseOf, setupReach). A file whose content the submodule's repository lacks, as a sparse checkout of a
+ * partial clone does, is named and not followed when it is not on disk: nothing is fetched here. One that is on disk, and
+ * any other one git cannot read, throws. So does a package.json that writes twice a script that is watched from here on: `run`
+ * refuses that base where it can read the submodule.
+ */
+export function createWatchAfterSetupPort(
+  git: Pick<Git, "showFile" | "filesOf" | "gitlinks" | "holdTrees" | "holdsCommit">,
+): Ports["watchAfterSetup"] {
+  return ({ root, base, tree, setup, watch, objects }) => {
+    // A tree with no "+" has no checked-out submodule: `run` read all there is.
+    if (!tree.includes("+")) return watch;
+    const manifest = git.showFile(root, base, "package.json", objects);
+    const held = setupBaseOf(git, root, base, objects, [], foldsLetterCase(root));
+    const { files, commands } = setupReach(setup, manifest, passingOver(held, root), programsFoldLetterCase());
+    const wider = {
+      scripts: [...new Set([...watch.scripts, ...watchedScripts(manifest, [], commands)])].sort(),
+      keys: watch.keys,
+      files: [...new Set([...watch.files, ...files])],
+    };
+    const twice = repeatsProblem(base, manifest, wider);
+    if (twice !== null) throw new Error(twice);
+    return wider;
   };
 }
 
@@ -875,11 +992,12 @@ function runWordsOf(text: string, folds: boolean): Set<string> {
  * each leading `./` dropped, and is taken from the root, and, for a text in a directory below it, from that directory
  * too: an install runs a package's scripts there, and a script names a file beside it. A word that cannot be a gate file
  * pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an empty, `.` or `..` part from the root
- * or that leaves the root from its directory, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. A path inside a
- * submodule the base records is named when the commit it records holds a file there, and followed; when that commit
- * cannot be read, it is named and not followed. A package.json and a lockfile are never named (DEPENDENCY_FILES), and a file over FOLLOWED_BYTES or with a NUL byte is
- * named, not followed, as is one git cannot read whole. Sorted, with no duplicate. A path a script computes is not named
- * (docs/LIMITS.md).
+ * or that leaves the root from its directory, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. So is a path with
+ * a `.git` part (namesGitDirectory), as joined and by the base's name of it: no commit holds a file there. A path
+ * inside a submodule the base records is named when the commit it records holds a file there, and followed; when that
+ * commit cannot be read, it is named and not followed. A package.json and a lockfile are never named
+ * (DEPENDENCY_FILES), and a file over FOLLOWED_BYTES or with a NUL byte is named, not followed, as is one git cannot
+ * read whole. Sorted, with no duplicate. A path a script computes is not named (docs/LIMITS.md).
  */
 export function setupReach(setup: string, manifest: string | null, base: SetupBase, programsFold = false): SetupReach {
   const named = new Set<string>();
@@ -906,8 +1024,13 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
       }
     }
   }
+  /**
+   * Whether `path` is one to read and name: not named yet, no package.json or lockfile, and not under a `.git`, which
+   * no commit holds. Asked of the joined path, by the base's name of it, and not of the word: `.git/../x.sh` leads out
+   * of one.
+   */
   const isFollowable = (path: string): boolean =>
-    !named.has(path) && !DEPENDENCY_FILES.has(posix.basename(path).toLowerCase());
+    !named.has(path) && !DEPENDENCY_FILES.has(posix.basename(path).toLowerCase()) && !namesGitDirectory(path);
   const seeded = new Set<string>();
   let installs = false;
   for (;;) {
@@ -966,7 +1089,8 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
 
 /**
  * The path `word` names, its leading `./` dropped, or null when it cannot be a gate file pattern: empty, absolute,
- * starting with `:` or `!`, or holding `\`, `*`, `?`, `[`, `]`, `{` or `}`. Its parts are not checked here.
+ * starting with `:` or `!`, or holding `\`, `*`, `?`, `[`, `]`, `{` or `}`. Its parts are not checked here: setupReach
+ * skips a path with a `.git` one.
  */
 function wordPath(word: string): string | null {
   let path = word;
@@ -995,7 +1119,8 @@ function joinedPath(dir: string, path: string): string | null {
 
 /**
  * The paths relative to the root that `word` can name in a text in the directory `dir` ("" for the root): the word
- * itself from the root, and from `dir` when it is below the root. None when the word cannot be a gate file pattern.
+ * itself from the root, and from `dir` when it is below the root. None when the word cannot be a gate file pattern for
+ * another reason than a `.git` part.
  */
 function pathsOf(word: string, dir: string): string[] {
   const path = wordPath(word);
@@ -1007,7 +1132,10 @@ function pathsOf(word: string, dir: string): string[] {
   return paths;
 }
 
-/** The path `word` names run from the directory `cwd` ("" for the root), or null when it cannot be a gate file pattern. */
+/**
+ * The path `word` names run from the directory `cwd` ("" for the root), or null when it cannot be a gate file pattern
+ * for another reason than a `.git` part.
+ */
 function runPathOf(word: string, cwd: string): string | null {
   const path = wordPath(word);
   if (path === null) return null;

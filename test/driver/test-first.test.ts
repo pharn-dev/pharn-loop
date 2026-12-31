@@ -114,6 +114,7 @@ describe("the test turn", () => {
       "gate",
       "check",
       "check-tests",
+      "swap",
     ]);
     expect(testTurnPaths(repo, state)).toEqual(["test/slug.test.mjs"]);
     expect(testTurnPaths(repo, state).every(isTestFile)).toBe(true);
@@ -220,7 +221,9 @@ describe("the test turn", () => {
     expect(state.stop?.stop).toBe("green");
     expect(state.testFirst.result).toMatchObject({ kind: "red", assertion: 0, missing: 1 });
     expect(ran.stdout).toContain("testFirst: red, 1 because the code under test does not exist yet\n");
-    expect(`${ran.stdout}${ran.stderr}`).not.toContain("swap");
+    // The swap check's result has its own line, from pharn-guard (here the fake's): the test turn's red is never it.
+    expect(`${ran.stdout}${ran.stderr}`).not.toContain("swap: proof");
+    expect(ran.stdout).toContain("swap: not-applicable (no-changed-test)\n");
   });
 
   test("that answers the task has no behaviour to test is not committed, and the run goes on to the build turn", async () => {
@@ -295,6 +298,16 @@ describe("a test turn that breaks the code and stores its tree under the id of t
       step: `test turn: git's objects ${src} do not hold what their ids name`,
     });
     expect(kinds(state)).not.toContain("test-run");
+  });
+});
+
+describe("a test turn that leaves a new .gitignore where git ignores it, which a build turn may (CORE-1625)", () => {
+  test("stops the run before any build turn: no round removes it", async () => {
+    const leaves: Turn = { steps: [...WRITES_RED_TEST.steps, { write: ".venv/.gitignore", content: "*\n" }] };
+    const { state } = await start(newRepo(), [leaves, BUILDS]);
+    expect(state.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    expect(state.stop?.step).toContain('ignored file ".venv/.gitignore"');
+    expect(kinds(state)).not.toContain("build");
   });
 });
 
@@ -456,6 +469,25 @@ describe("a build turn that moves HEAD back off the red test turn's commit", () 
     expect(order.slice(order.indexOf("test"))).toEqual(["test", "test-run", "build"]);
     const built = state.steps.at(-1)?.commit ?? "";
     expect(repo.git("rev-list", "--parents", "-n", "1", built).trim()).toBe(`${built} ${state.base}`);
+  });
+});
+
+describe("a test turn and a build turn that both commit on a branch of their own", () => {
+  test("end green, and the build turn is held to the driver's commit of the test turn (CORE-1660)", async () => {
+    const repo = newRepo();
+    const path = scenario({ turns: [WRITES_RED_TEST, BUILDS] });
+    const goes = "{ git switch -q -c feature/x 2> /dev/null || git switch -q feature/x; }";
+    const agent = `${goes} && ${stubAgentCommand(path)} && git add -A && git commit -q -m x`;
+    const gates = [TEST_COMMAND, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
+    const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates, "--junit", JUNIT], repo, repo.env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+    expect(state.squash).not.toBeNull();
+    expect(kinds(state)).toContain("check-tests");
+    const tested = state.steps.find((step) => step.kind === "test")?.commit ?? "";
+    // It fails when it does not.
+    repo.git("merge-base", "--is-ancestor", tested, state.steps.at(-1)?.commit ?? "");
+    expect(repo.git("rev-parse", "feature/x~1^{tree}")).toBe(repo.git("rev-parse", `${tested}^{tree}`));
   });
 });
 

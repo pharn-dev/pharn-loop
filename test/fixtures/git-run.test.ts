@@ -1,6 +1,7 @@
 // The git writes of a run, against a real repository: its worktree and branch, a commit per agent turn, the squash, and
 // what `clean` removes. None of them pushes, runs a hook or signs.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   appendFileSync,
   chmodSync,
@@ -11,6 +12,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -18,7 +20,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
@@ -26,10 +29,18 @@ import type { LeftRunning, SquashRequest } from "../../src/driver/ports.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
-import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
-import { runStep } from "../../src/process.js";
-import { fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
-import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
+import { createGit, type Git, gitProgram, LOCATION_VARIABLES, ReadTimeLimitError, worktreeEnv } from "../../src/git.js";
+import { holdsControlCharacter } from "../../src/text.js";
+import { cryptKey, fakeCrypt, fakeLfsSettings, installFakeCrypt, lfsThatRuns } from "../support/fake-filters.js";
+import { gitThatSquashes } from "../support/fake-git.js";
+import { letGoOf, plantFifo } from "../support/fifo.js";
+import {
+  createFixtureRepo,
+  expectParkedIntact,
+  type FixtureRepo,
+  findsAnyLetterCase,
+  parkedWorktree,
+} from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 import { letEndSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
@@ -38,6 +49,7 @@ import { waitFor } from "../support/wait.js";
 const REF = "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/iterations";
 const BRANCH = "pharn-loop/feature-a1b2c3";
 const RUN = "20261211T103500123Z-a1b2c3";
+const BUILT_GIT = new URL("../../dist/git.js", import.meta.url).href;
 
 interface Setup {
   repo: FixtureRepo;
@@ -60,8 +72,12 @@ function withWorktree(): Setup {
 }
 
 /** Makes the squash commit and moves the branch to it, as the driver does once it looked at that commit. */
-function squash(git: Git, dir: string, given: Omit<SquashRequest, "candidate">): string | null {
-  const request = { ...given, candidate: `${dirname(REF)}/candidate` };
+function squash(
+  git: Git,
+  dir: string,
+  given: Omit<SquashRequest, "candidate" | "worktree"> & { worktree?: string },
+): string | null {
+  const request = { worktree: dir, ...given, candidate: `${dirname(REF)}/candidate` };
   const commit = git.squashCommit(dir, request);
   git.squash(dir, { ...request, commit });
   return commit;
@@ -386,6 +402,16 @@ describe("what else leads to the run's branch (CORE-1530)", () => {
       (repo, theirs) => repo.git("-C", theirs, "symbolic-ref", "HEAD", ref),
       "HEAD of the worktree ",
     ],
+    // One branch where the file system does not tell letter case apart.
+    [
+      "a branch, by the name in capitals (CORE-1643)",
+      (repo) => {
+        const capitals = `refs/heads/${BRANCH.toUpperCase()}`;
+        if (!findsAnyLetterCase()) repo.git("branch", BRANCH.toUpperCase());
+        repo.git("symbolic-ref", "refs/heads/main", capitals);
+      },
+      "refs/heads/main",
+    ],
   ])("%s is named, and the branch is not deleted from under it", (_, moves, named) => {
     const { repo, git, base, theirs } = withBranch();
     expect(git.leadTo(repo.dir, BRANCH)).toEqual([]);
@@ -441,6 +467,7 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
   }
   const ROT = { "filter.rot.clean": "tr a-z b-za", "filter.rot.smudge": "tr b-za a-z", "filter.rot.required": "true" };
   const STRIP = { "filter.strip.clean": "sed 's/ out//'" };
+  const LIKE_NBSTRIPOUT = { "filter.strip.smudge": "cat", "filter.strip.required": "true" };
   const POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/;
 
   function newBase(): Base {
@@ -501,8 +528,23 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     /^git wrote "s\.key" with the filter rot: a run takes only what Git LFS and git-crypt convert, /;
   const NOT_AS_COMMITTED =
     /^git wrote "\S+" otherwise than the commit holds it: .* goes in a \.gitattributes the commit holds: /;
-  const RECORDED = /^git would record "a\.t" otherwise than the base holds it once checked out: /;
-  const RENORMALIZE = new RegExp(`${RECORDED.source}.* Run git add --renormalize :/ in the checkout, .* and run again`);
+  const RECORDED =
+    /^git would record "s\.key" otherwise than the base holds it once checked out: .* take the filter out /;
+  const PLAIN_SECRET =
+    /^the base holds "s\.key" in plaintext, and git would encrypt it with the filter git-crypt at the run's first commit, .* Run git add --renormalize :\/ in the checkout and commit the result, then set it up so .* or take that filter out /;
+  /** Commits `content` in plaintext, and then sets up git-crypt for it, whose command line starts with `prefix`. */
+  const plainSecret =
+    (scope: "global" | "local", prefix = "", content = "secret\n") =>
+    ({ repo, set, commit }: Base): void => {
+      commit({ "s.key": content });
+      commit({ ".gitattributes": "s.key filter=git-crypt\n" });
+      mkdirSync(dirname(cryptKey(repo)), { recursive: true });
+      writeFileSync(cryptKey(repo), "key\n");
+      const program = `${prefix}"${fakeCrypt(repo)}"`;
+      set(scope, { "filter.git-crypt.clean": `${program} clean`, "filter.git-crypt.smudge": `${program} smudge` });
+    };
+  const REFUSED =
+    /^git would record "docs\/a\.t" otherwise than the base holds it once checked out: .* Run git add --renormalize :\/ in the checkout, .* and run again/;
 
   test.each<[string, RegExp, (base: Base) => void]>([
     [
@@ -522,45 +564,6 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         info("s.key filter=rot");
       },
     ],
-    [
-      "a clean filter of git's global configuration over a file committed without it",
-      RECORDED,
-      ({ set, commit }) => {
-        commit({ "a.t": "a out\n" });
-        commit({ ".gitattributes": "*.t filter=strip\n" });
-        set("global", STRIP);
-      },
-    ],
-    // As nbstripout sets its filter up: `smudge = cat` writes the file at a checkout, unchanged.
-    [
-      "a clean filter of git's global configuration with a smudge that changes nothing",
-      RENORMALIZE,
-      ({ set, commit }) => {
-        commit({ "a.t": "a out\n" });
-        commit({ ".gitattributes": "*.t filter=strip\n" });
-        set("global", { ...STRIP, "filter.strip.smudge": "cat", "filter.strip.required": "true" });
-      },
-    ],
-    // As `nbstripout --install --global` does: the global attributes file names it, and the commit does not.
-    [
-      "a clean filter of git's global configuration that the global attributes file names",
-      RENORMALIZE,
-      ({ repo, set, commit }) => {
-        commit({ "a.t": "a out\n" });
-        const attributes = join(dirname(repo.dir), "attributes");
-        writeFileSync(attributes, "*.t filter=strip\n");
-        set("global", { ...STRIP, "core.attributesFile": attributes });
-      },
-    ],
-    [
-      "a clean filter of git's global configuration that only .git/info/attributes names",
-      RENORMALIZE,
-      ({ set, commit, info }) => {
-        commit({ "a.t": "a out\n" });
-        set("global", STRIP);
-        info("*.t filter=strip");
-      },
-    ],
     ...(["global", "local"] as const).map((scope): [string, RegExp, (base: Base) => void] => [
       `a filter of the ${scope} configuration that is not Git LFS or git-crypt, which the base's own .gitattributes name`,
       UNKNOWN_FILTER,
@@ -570,6 +573,38 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         commit({ "s.key": "secret\n" });
       },
     ]),
+    // The two filters a round runs. No other has git record a file of the base otherwise there (CORE-1616).
+    ...(["global", "local"] as const).flatMap((scope): [string, RegExp, (base: Base) => void][] => [
+      [
+        `Git LFS of the ${scope} configuration over a file committed without it`,
+        RECORDED,
+        ({ set, commit, lfs }) => {
+          commit({ "s.key": "secret\n" });
+          commit({ ".gitattributes": "s.key filter=lfs -text\n" });
+          set(scope, lfs);
+        },
+      ],
+      [`git-crypt of the ${scope} configuration over a secret in plaintext`, RECORDED, plainSecret(scope)],
+      [
+        `git-crypt of the ${scope} configuration, not as git-crypt unlock sets it up, over a secret in plaintext`,
+        PLAIN_SECRET,
+        plainSecret(scope, "env X=1 "),
+      ],
+      [
+        `git-crypt of the ${scope} configuration, not as git-crypt unlock sets it up, over an empty file`,
+        PLAIN_SECRET,
+        plainSecret(scope, "env X=1 ", ""),
+      ],
+    ]),
+    [
+      "git-crypt of the repository's own configuration that only .git/info/attributes names, over a secret in plaintext",
+      PLAIN_SECRET,
+      (base) => {
+        plainSecret("local")(base);
+        base.commit({ ".gitattributes": "" });
+        base.info("s.key filter=git-crypt");
+      },
+    ],
   ])("refuses, naming the file, and leaves no branch and no worktree: %s", (_, says, build) => {
     const base = newBase();
     build(base);
@@ -578,25 +613,54 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expectNothingLeft(base, path);
   });
 
-  test("takes the base as it is, and once the output of git add --renormalize . is committed, and starts no filter that only cleans (CORE-1532)", () => {
-    const base = newBase();
-    base.commit({ "a.t": "a out\n" });
-    // It writes a file beside the one it cleans, as a filter in Python leaves a __pycache__.
-    base.set("local", { "filter.strip.clean": `${STRIP["filter.strip.clean"]}; echo > planted` });
-    base.info("*.t filter=strip");
-    const was = add(base);
-    expect(was.said).toBeNull();
-    expect(readFileSync(join(was.path, "a.t"), "utf8")).toBe("a out\n");
-    expect(readdirSync(was.path).sort()).toEqual([".git", "README.md", "a.t"]);
-    base.repo.git("worktree", "remove", "--force", was.path);
-    base.repo.git("branch", "--quiet", "-D", BRANCH);
-    base.repo.git("add", "--renormalize", ".");
-    base.repo.git("commit", "--quiet", "--message", "renormalized");
-    const { said, path } = add(base);
-    expect(said).toBeNull();
-    expect(readFileSync(join(path, "a.t"), "utf8")).toBe("a\n");
-    expect(readdirSync(path).sort()).toEqual([".git", "README.md", "a.t"]);
-  });
+  test.each(["global", "local"] as const)(
+    "takes a base with a secret in plaintext under git-crypt of the %s configuration once what the refusal says is done, and starts no clean filter to refuse it (CORE-1616)",
+    (scope) => {
+      const base = newBase();
+      const { repo, set } = base;
+      // Its clean command alone: git runs the smudge one at the checkout, before the base is judged.
+      const started = join(dirname(repo.dir), "started");
+      plainSecret(scope, "env X=1 ")(base);
+      set(scope, { "filter.git-crypt.clean": `echo >> '${started}'; "${fakeCrypt(repo)}" clean` });
+      const refused = add(base);
+      expect(refused.said).toMatch(PLAIN_SECRET);
+      expectNothingLeft(base, refused.path);
+      expect(existsSync(started)).toBe(false);
+      // Encrypted by the filter that is there: `git-crypt unlock` refuses the checkout while git shows the file changed.
+      repo.git("add", "--renormalize", ":/");
+      repo.git("commit", "--quiet", "--message", "encrypted");
+      expect(repo.git("status", "--porcelain")).toBe("");
+      const program = `"${fakeCrypt(repo)}"`;
+      set(scope, { "filter.git-crypt.clean": `${program} clean`, "filter.git-crypt.smudge": `${program} smudge` });
+      expect(repo.git("cat-file", "blob", "HEAD:s.key")).toMatch(/^\0GITCRYPT\0/);
+      const { said, path } = add(base);
+      expect(said).toBeNull();
+      expect(readFileSync(join(path, "s.key"), "utf8")).toBe("secret\n");
+    },
+  );
+
+  test.each(["local", "global"] as const)(
+    "takes the base as it is, and once the output of git add --renormalize . is committed, and starts no filter of the %s configuration that only cleans (CORE-1532, CORE-1616)",
+    (scope) => {
+      const base = newBase();
+      base.commit({ "a.t": "a out\n" });
+      // It writes a file beside the one it cleans, as a filter in Python leaves a __pycache__.
+      base.set(scope, { "filter.strip.clean": `${STRIP["filter.strip.clean"]}; echo > planted` });
+      base.info("*.t filter=strip");
+      const was = add(base);
+      expect(was.said).toBeNull();
+      expect(readFileSync(join(was.path, "a.t"), "utf8")).toBe("a out\n");
+      expect(readdirSync(was.path).sort()).toEqual([".git", "README.md", "a.t"]);
+      base.repo.git("worktree", "remove", "--force", was.path);
+      base.repo.git("branch", "--quiet", "-D", BRANCH);
+      base.repo.git("add", "--renormalize", ".");
+      base.repo.git("commit", "--quiet", "--message", "renormalized");
+      const { said, path } = add(base);
+      expect(said).toBeNull();
+      expect(readFileSync(join(path, "a.t"), "utf8")).toBe("a\n");
+      expect(readdirSync(path).sort()).toEqual([".git", "README.md", "a.t"]);
+    },
+  );
 
   test.each<[string, (repo: FixtureRepo) => void]>([
     ["from a directory below the top", () => {}],
@@ -613,19 +677,18 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     const base = newBase();
     const { repo } = base;
     for (const dir of ["docs", "src"]) mkdirSync(join(repo.dir, dir));
-    base.commit({ "docs/a.t": "a out\n", "src/b.txt": "b\n" });
-    base.commit({ ".gitattributes": "*.t filter=strip\n" });
-    base.set("global", STRIP);
+    base.commit({ "docs/a.t": "a\r\nb\r\n", "src/b.txt": "b\n" });
+    base.commit({ ".gitattributes": "*.t text\n" });
     checkout(repo);
     const refused = add(base);
-    expect(refused.said).toMatch(/^git would record "docs\/a\.t" otherwise than the base holds it once checked out: /);
+    expect(refused.said).toMatch(REFUSED);
     expectNothingLeft(base, refused.path);
     repo.git("sparse-checkout", "disable");
     repo.git("-C", join(repo.dir, "src"), "add", "--renormalize", ":/");
     repo.git("commit", "--quiet", "--message", "renormalized");
     const { said, path } = add(base);
     expect(said).toBeNull();
-    expect(readFileSync(join(path, "docs/a.t"), "utf8")).toBe("a\n");
+    expect(readFileSync(join(path, "docs/a.t"), "utf8")).toBe("a\nb\n");
   });
 
   test("names a file git would record otherwise though its stat in the worktree's index says it is unchanged", () => {
@@ -814,6 +877,35 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
       "a.t",
       "a out\n",
     ],
+    // The run delivers it so, as with the same filter in the repository's own configuration (CORE-1616).
+    ...(
+      [
+        ["over a file committed without it", STRIP, "the commit"],
+        // As nbstripout sets its filter up: `smudge = cat` writes the file at a checkout, unchanged.
+        ["that is required, with a smudge that changes nothing", { ...STRIP, ...LIKE_NBSTRIPOUT }, "the commit"],
+        // As `nbstripout --install --global` does: the global attributes file names it, and the commit does not.
+        ["that the global attributes file names", { ...STRIP, ...LIKE_NBSTRIPOUT }, "the global attributes file"],
+        ["that only .git/info/attributes names", STRIP, ".git/info/attributes"],
+        [
+          "that is required, whose program is not there",
+          { ...LIKE_NBSTRIPOUT, "filter.strip.clean": ".venv/bin/strip" },
+          "the commit",
+        ],
+      ] as const
+    ).map(([what, settings, names]): [string, (base: Base) => void, string, string] => [
+      `a clean filter of git's global configuration ${what}`,
+      ({ repo, set, commit, info }) => {
+        commit({ "a.t": "a out\n" });
+        const rule = "*.t filter=strip\n";
+        const attributes = join(dirname(repo.dir), "attributes");
+        if (names === "the commit") commit({ ".gitattributes": rule });
+        else if (names === ".git/info/attributes") info(rule);
+        else writeFileSync(attributes, rule);
+        set("global", { ...settings, "core.attributesFile": attributes });
+      },
+      "a.t",
+      "a out\n",
+    ]),
     // As `nbstripout --install` does (CORE-1532).
     [
       "a required clean filter of the repository's own configuration that only .git/info/attributes names, over the same file",
@@ -878,19 +970,37 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
 });
 
 describe("two names that differ only in letter case, under core.ignoreCase=true (CORE-1372)", () => {
-  /** A run's worktree whose repository sets core.ignoreCase and whose base holds src/impl.js and src/Dir/a.js. */
-  function ignoringCase(): Setup & { apart: boolean; paths: () => string[] } {
+  /** A volume of macOS that tells letter case apart, until the test ends. Skips the test where none can be made. */
+  function lettersApart(skip: (condition: boolean, note: string) => void): string {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-volume-")));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const [image, volume] = [join(dir, "letters.dmg"), join(dir, "letters")];
+    mkdirSync(volume);
+    const hdiutil = (...args: string[]): boolean => spawnSync("hdiutil", args).status === 0;
+    const create = ["create", "-quiet", "-size", "20m", "-fs", "Case-sensitive APFS", "-volname", "letters", image];
+    skip(!hdiutil(...create), "hdiutil makes no case-sensitive volume here");
+    // Before the directory is removed: what is registered last runs first.
+    onTestFinished(() => void hdiutil("detach", "-quiet", "-force", volume));
+    skip(!hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", volume, image), "hdiutil mounts no volume here");
+    return volume;
+  }
+
+  /**
+   * A run's worktree whose repository sets core.ignoreCase and whose base holds src/impl.js and src/Dir/a.js; on `volume`
+   * (lettersApart), where one is given.
+   */
+  function ignoringCase(volume?: string): Setup & { apart: boolean; paths: () => string[] } {
     const repo = createFixtureRepo({ "src/impl.js": "base\n", "src/Dir/a.js": "a\n" });
     onTestFinished(repo.cleanup);
     repo.git("config", "core.ignoreCase", "true");
     const git = createGit(repo.env);
     const base = git.head(repo.dir);
-    const within = join(repo.stateHome, "worktrees");
+    const within = volume ?? join(repo.stateHome, "worktrees");
     const path = join(within, RUN);
     git.addWorktree(repo.dir, path, BRANCH, base);
     const apart = !existsSync(join(path, "SRC"));
     // The required macOS job cannot take the other branch unseen.
-    if (process.platform === "darwin") expect(apart).toBe(false);
+    if (process.platform === "darwin") expect(apart).toBe(volume !== undefined);
     const paths = (): string[] => repo.git("-C", path, "ls-tree", "-r", "--name-only", "HEAD").trim().split("\n");
     return { repo, git, base, within, path, apart, paths };
   }
@@ -912,13 +1022,319 @@ describe("two names that differ only in letter case, under core.ignoreCase=true 
     expect(() => git.tree(path)).toThrow("invalid path '.GIT'");
   });
 
-  test("a renamed file and a renamed directory keep their files, under the new names where they are two", async () => {
-    const { git, path, apart, paths } = ignoringCase();
+  test.each<[string, (setup: ReturnType<typeof ignoringCase>) => void]>([
+    ["", () => {}],
+    [
+      ", with a clean filter that no round runs",
+      ({ repo }) => {
+        mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+        writeFileSync(join(repo.dir, ".git/info/attributes"), "*.js filter=x\n");
+        repo.git("config", "filter.x.clean", "cat");
+      },
+    ],
+    [", where the person sets core.ignoreCase to false", ({ repo }) => repo.git("config", "core.ignoreCase", "false")],
+    [
+      ", which the turn committed",
+      ({ repo, path }) => {
+        repo.git("-C", path, "add", "--all");
+        repo.git("-C", path, "commit", "--quiet", "--allow-empty", "--message", "the turn's own");
+      },
+    ],
+  ])("a file and a directory renamed on disk are in the commit by their new names%s (CORE-1601)", async (_, sets) => {
+    const setup = ignoringCase();
+    const { git, base, path, paths } = setup;
     renameSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
     renameSync(join(path, "src/Dir"), join(path, "src/dir"));
-    await git.commitAll(path, "turn");
-    expect(paths()).toEqual(apart ? ["src/Impl.js", "src/dir/a.js"] : ["src/Dir/a.js", "src/impl.js"]);
+    sets(setup);
+    await git.commitAll(path, "turn", undefined, base);
+    expect(paths()).toEqual(["src/Impl.js", "src/dir/a.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
   });
+
+  // Two entries of one file, which the look at a name on disk takes for one that was renamed.
+  test("a hard link to a file under its name in another letter case is in the commit beside it where they are two (CORE-1601)", async ({
+    skip,
+  }) => {
+    const { git, base, path, apart, paths } = ignoringCase();
+    skip(!apart, "the file system does not tell letter case apart");
+    linkSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    await git.commitAll(path, "turn", undefined, base);
+    expect(paths()).toEqual(["src/Dir/a.js", "src/Impl.js", "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  // `git add` does not take back a file that git ignores.
+  test("so is one beside a file that git tracks and ignores, and neither is taken for the other (CORE-1601)", async ({
+    skip,
+  }) => {
+    const { git, base, path, apart, paths } = ignoringCase(
+      process.platform === "darwin" ? lettersApart(skip) : undefined,
+    );
+    skip(!apart, "the file system does not tell letter case apart");
+    writeFileSync(join(path, ".gitignore"), "src/impl.js\n/src/Dir/\n");
+    linkSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    mkdirSync(join(path, "src/dir"));
+    linkSync(join(path, "src/Dir/a.js"), join(path, "src/dir/a.js"));
+    await git.commitAll(path, "turn", undefined, base);
+    expect(paths()).toEqual([".gitignore", "src/Dir/a.js", "src/Impl.js", "src/dir/a.js", "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("a file renamed and renamed back leaves the commit with the base's tree (CORE-1601)", async () => {
+    const { git, base, path } = ignoringCase();
+    for (const [from, to] of [
+      ["impl.js", "Impl.js"],
+      ["Impl.js", "impl.js"],
+    ] as const) {
+      renameSync(join(path, "src", from), join(path, "src", to));
+    }
+    await git.commitAll(path, "turn");
+    expect(git.treeId(path, "HEAD")).toBe(git.treeId(path, base));
+  });
+
+  /** The same, at a commit that holds src/Dir/a.js and src/dir/b.js: where the file system folds them, in one directory. */
+  function withPair(): ReturnType<typeof ignoringCase> {
+    const setup = ignoringCase();
+    const { repo, git, path } = setup;
+    const blob = repo.git("rev-parse", "HEAD:src/Dir/a.js").trim();
+    repo.git("-C", path, "update-index", "--add", "--cacheinfo", `100644,${blob},src/dir/b.js`);
+    repo.git("-C", path, "commit", "--quiet", "--message", "a pair");
+    git.checkOutAlone(repo.dir, path, { keep: [], before: "HEAD", setAside: false });
+    return { ...setup, base: git.head(path) };
+  }
+
+  test.each(["true", "false"])(
+    "a pair of directories the base holds stays, and so does what a turn edits there, with core.ignoreCase=%s (CORE-1601)",
+    async (value) => {
+      const { repo, git, base, path, paths } = withPair();
+      repo.git("config", "core.ignoreCase", value);
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+      writeFileSync(join(path, "src/dir/b.js"), "b\n");
+      await git.commitAll(path, "turn", undefined, base);
+      expect(paths()).toEqual(["src/Dir/a.js", "src/dir/b.js", "src/impl.js"]);
+      expect(repo.git("-C", path, "show", "HEAD:src/dir/b.js")).toBe("b\n");
+    },
+  );
+
+  // The disk keeps the old name of the directory where the two are one, until the next round's checkout.
+  test.each([
+    ["", false],
+    [" and commits it", true],
+  ])(
+    "a pair that a turn makes one directory with git mv%s is so in the commit, and in the tree id read after it (CORE-1601)",
+    async (_, commits) => {
+      const { repo, git, base, path, paths } = withPair();
+      repo.git("-C", path, "mv", "src/Dir/a.js", "src/dir/a.js");
+      if (commits) repo.git("-C", path, "commit", "--quiet", "--message", "the turn's own");
+      await git.commitAll(path, "turn", undefined, base);
+      expect(paths()).toEqual(["src/dir/a.js", "src/dir/b.js", "src/impl.js"]);
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    },
+  );
+
+  // The disk has the name the checkout gave it, so the turn renamed nothing there.
+  test.each([
+    ["", false],
+    [" and commits", true],
+  ])(
+    "a file that a turn renames in the index alone%s is renamed in the commit, and in the tree id read after it (CORE-1601)",
+    async (_, commits) => {
+      const { repo, git, base, path, apart, paths } = ignoringCase();
+      const blob = repo.git("rev-parse", "HEAD:src/impl.js").trim();
+      repo.git("-C", path, "update-index", "--force-remove", "src/impl.js");
+      repo.git("-C", path, "update-index", "--add", "--cacheinfo", `100644,${blob},src/Impl.js`);
+      if (commits) repo.git("-C", path, "commit", "--quiet", "--message", "the turn's own");
+      await git.commitAll(path, "turn", undefined, base);
+      // Where the two names are two files, the disk has no src/Impl.js.
+      expect(paths()).toEqual(["src/Dir/a.js", apart ? "src/impl.js" : "src/Impl.js"]);
+      expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    },
+  );
+
+  // `git mv` leaves the directory under its old name on disk, where the two are one.
+  test.each([
+    ["", false],
+    [" and commits", true],
+  ])(
+    "a file that a turn moves with git mv to its directory's name in another letter case%s is there in the commit, and in that of the next turn (CORE-1601)",
+    async (_, commits) => {
+      const { repo, git, base, path, paths } = ignoringCase();
+      mkdirSync(join(path, "src/dir"), { recursive: true });
+      repo.git("-C", path, "mv", "src/Dir/a.js", "src/dir/a.js");
+      if (commits) repo.git("-C", path, "commit", "--quiet", "--message", "the turn's own");
+      await git.commitAll(path, "turn", undefined, base);
+      expect(paths()).toEqual(["src/dir/a.js", "src/impl.js"]);
+      // With no round between, the disk still has the old name, which the next turn finds there.
+      const known = await git.unlisted(path);
+      await git.commitAll(path, "turn", undefined, git.head(path), undefined, undefined, undefined, known);
+      expect(paths()).toEqual(["src/dir/a.js", "src/impl.js"]);
+    },
+  );
+
+  test("a directory renamed on disk is whole in the commit, with a file in it that git tracks and ignores (CORE-1601)", async () => {
+    const { repo, git, path, apart, paths } = ignoringCase();
+    writeFileSync(join(path, ".gitignore"), "gen.json\n");
+    writeFileSync(join(path, "src/Dir/gen.json"), "{}\n");
+    repo.git("-C", path, "add", "--force", ".gitignore", "src/Dir/gen.json");
+    repo.git("-C", path, "commit", "--quiet", "--message", "ignored");
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn");
+    // Where the two are two, git sees the file gone, and ignores the new one.
+    const ignored = apart ? [] : ["src/dir/gen.json"];
+    expect(paths()).toEqual([".gitignore", "src/dir/a.js", ...ignored, "src/impl.js"]);
+  });
+
+  test("a directory with a submodule in it keeps its name in the commit where the two are one (CORE-1601)", async ({
+    skip,
+  }) => {
+    const { repo, git, path, apart, paths } = ignoringCase();
+    skip(apart, "the file system tells letter case apart");
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    const add = ["-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "src/Dir/lib"];
+    repo.git("-C", path, ...add);
+    repo.git("-C", path, "commit", "--quiet", "--message", "a submodule");
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([".gitmodules", "src/Dir/a.js", "src/Dir/lib", "src/impl.js"]);
+  });
+
+  test("a file renamed on disk before the turn, as a setup command can, keeps its name in the commit where the two are one (CORE-1601)", async () => {
+    const { git, base, path, apart, paths } = ignoringCase();
+    renameSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    const known = await git.unlisted(path);
+    expect([...known]).toEqual(["src/Impl.js"]);
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    await git.commitAll(path, "turn", undefined, base, undefined, undefined, undefined, known);
+    expect(paths()).toEqual([apart ? "src/Impl.js" : "src/dir/a.js", apart ? "src/dir/a.js" : "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("a file that a turn renames in a directory renamed before it stays beside the others of that one (CORE-1601)", async () => {
+    const { repo, git, path, apart, paths } = ignoringCase();
+    writeFileSync(join(path, "src/Dir/b.js"), "b\n");
+    repo.git("-C", path, "add", "src/Dir/b.js");
+    repo.git("-C", path, "commit", "--quiet", "--message", "two in it");
+    const base = git.head(path);
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    const known = await git.unlisted(path);
+    renameSync(join(path, "src/dir/a.js"), join(path, "src/dir/A.js"));
+    await git.commitAll(path, "turn", undefined, base, undefined, undefined, undefined, known);
+    // Where the two are one, the directory keeps the name it has in the base.
+    const dir = apart ? "src/dir" : "src/Dir";
+    expect(paths()).toEqual([`${dir}/A.js`, `${dir}/b.js`, "src/impl.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("a new file that a pattern of .gitignore matches in another letter case alone is in the commit with core.ignoreCase=false (CORE-1601)", async () => {
+    const { repo, git, path, paths } = ignoringCase();
+    repo.git("config", "core.ignoreCase", "false");
+    writeFileSync(join(path, ".gitignore"), "Logs/\n");
+    mkdirSync(join(path, "src/logs"));
+    writeFileSync(join(path, "src/logs/index.js"), "new\n");
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([".gitignore", "src/Dir/a.js", "src/impl.js", "src/logs/index.js"]);
+  });
+
+  // git opens a `.gitignore` to list the files it does not track, and waits for a writer that never comes (CORE-1546).
+  test.each([
+    ["", false],
+    [", with a clean filter", true],
+  ])(
+    "a FIFO in place of a .gitignore ends the commit and the look before a turn at their limit%s",
+    async (_, filter) => {
+      const { repo, git, base, path } = ignoringCase();
+      if (filter) repo.git("config", "filter.x.clean", "cat");
+      const fifo = join(path, "src/.gitignore");
+      const written = join(repo.stateHome, "written");
+      execFileSync("mkfifo", [fifo]);
+      // Written in the end, so that a git with no limit fails the test and does not hold it for ever.
+      const writes = 'sleep 15; : > "$1"; while :; do : > "$0"; done';
+      const writer = spawn("sh", ["-c", writes, fifo, written], { stdio: "ignore" });
+      onTestFinished(() => void writer.kill("SIGKILL"));
+      await expect(git.commitAll(path, "turn", undefined, base, 1000)).rejects.toThrow("killed at its limit of 1s");
+      expect(git.head(path)).toBe(base);
+      expect(existsSync(written)).toBe(false);
+      await expect(git.unlisted(path, 1000)).rejects.toThrow("killed at its limit of 1s");
+      expect(existsSync(written)).toBe(false);
+    },
+  );
+});
+
+describe("a file the base holds under a decomposed name (CORE-1601)", () => {
+  const [DECOMPOSED, COMPOSED] = ["src/cafe\u0301.js", "src/caf\u00e9.js"];
+
+  /** A repository whose base holds it, put there by the index alone: git on macOS composes a name it is given. */
+  function decomposed({ files = {}, within }: { files?: Record<string, string>; within?: string } = {}) {
+    const repo = createFixtureRepo({ "a.js": "a\n", ...files });
+    onTestFinished(repo.cleanup);
+    const call = { cwd: repo.dir, env: repo.env, encoding: "utf8" } as const;
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { ...call, input: "base\n" }).trim();
+    const records = ["update-index", "--add", "-z", "--index-info"];
+    execFileSync("git", records, { ...call, input: `100644 ${blob}\t${DECOMPOSED}\0` });
+    repo.git("commit", "--quiet", "--message", "decomposed");
+    const git = createGit(repo.env, { fetches: true });
+    const path = join(within ?? repo.stateHome, "worktrees", RUN);
+    const add = () => git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+    const paths = () =>
+      repo.git("-C", path, "ls-tree", "-r", "-z", "--name-only", "HEAD", "src").split("\0").filter(Boolean);
+    const renames = async () => {
+      renameSync(join(path, DECOMPOSED), join(path, "src/x.js"));
+      renameSync(join(path, "src/x.js"), join(path, COMPOSED));
+      await git.commitAll(path, "turn");
+    };
+    return { repo, git, path, add, paths, renames };
+  }
+
+  test("is taken by run, and stays under that name when a turn edits it and adds a file under a composed one", async () => {
+    const { git, path, add, paths } = decomposed();
+    add();
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+    writeFileSync(join(path, DECOMPOSED), "edited\n");
+    writeFileSync(join(path, "src/th\u00e9.js"), "new\n");
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([DECOMPOSED, "src/th\u00e9.js"]);
+    expect(git.tree(path)).toBe(git.treeId(path, "HEAD"));
+  });
+
+  test("stays where a clean filter that no round runs covers it", async () => {
+    const { repo, git, path, add, paths } = decomposed({ files: { ".gitattributes": "*.js filter=x\n" } });
+    repo.git("config", "filter.x.clean", "cat");
+    add();
+    writeFileSync(join(path, "a.js"), "b\n");
+    await git.commitAll(path, "turn");
+    expect(paths()).toEqual([DECOMPOSED]);
+    expect(readFileSync(join(path, DECOMPOSED), "utf8")).toBe("base\n");
+  });
+
+  test("takes the composed name when a turn renames it so", async () => {
+    const { add, paths, renames } = decomposed();
+    add();
+    await renames();
+    expect(paths()).toEqual([COMPOSED]);
+  });
+
+  // Such a volume tells letter case apart, and still takes the two Unicode forms of a name for one.
+  test.runIf(process.platform === "darwin")(
+    "takes the composed name on a case-sensitive volume too, and no second one",
+    async ({ skip }) => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-volume-")));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const [image, within] = [join(dir, "letters.dmg"), join(dir, "letters")];
+      mkdirSync(within);
+      const hdiutil = (...args: string[]): boolean => spawnSync("hdiutil", args).status === 0;
+      const create = ["create", "-quiet", "-size", "20m", "-fs", "Case-sensitive APFS", "-volname", "letters", image];
+      skip(!hdiutil(...create), "hdiutil makes no case-sensitive volume here");
+      // Before the directory is removed: what is registered last runs first.
+      onTestFinished(() => void hdiutil("detach", "-quiet", "-force", within));
+      skip(!hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", within, image), "hdiutil mounts no volume here");
+      const { path, add, paths, renames } = decomposed({ within });
+      add();
+      expect([existsSync(join(path, "SRC")), existsSync(join(path, COMPOSED))]).toEqual([false, true]);
+      await renames();
+      expect(paths()).toEqual([COMPOSED]);
+    },
+  );
 });
 
 describe("commitAll", () => {
@@ -1350,18 +1766,10 @@ describe("commitAll", () => {
       expect(inPath("rev-parse", "HEAD").trim()).toBe(base);
     });
 
-    test("that a recorded filter leaves in the last git, with HEAD at the turn's commit already, keeps the next step from counting", async () => {
-      letEndSoon();
+    test("starts none, a recorded one included, once what they left running was looked for (CORE-1643)", async () => {
       const { repo, git, path, inPath } = withFilter(UPPER);
-      const file = join(repo.stateHome, "pid");
-      const holder =
-        'use POSIX; exit if fork; setsid; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "600"';
-      const starts = `perl -e ${shellQuote(holder)} ${shellQuote(file)} < /dev/null > /dev/null 2>&1`;
-      const clean = `ps -o command= -p $PPID | grep -q " commit " && ${starts}; ${UPPER}`;
-      const pid = (): number => (existsSync(file) ? Number(readFileSync(file, "utf8")) : 0);
-      onTestFinished(() => {
-        if (pid() > 0 && isAlive(pid())) process.kill(pid(), "SIGKILL");
-      });
+      const log = join(repo.stateHome, "log");
+      const clean = `ps -o command= -p $PPID >> ${shellQuote(log)}; ${UPPER}`;
       writeFileSync(join(path, "base.key"), "secret\n");
       // git reads a file of a later time than the index again whenever it writes the index.
       const later = Date.now() / 1000 + 3600;
@@ -1369,11 +1777,11 @@ describe("commitAll", () => {
 
       await git.commitAll(path, "turn", { filters: { "filter.x.clean": clean }, files: {}, keys: {} });
       expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
-      await waitFor(() => pid() > 0, "the last git's filter to leave it");
-
-      const spec = { argv: ["sh", "-c", ":"] as const, cwd: path, env: repo.env, stdin: "ignore" as const };
-      const next = await runStep({ ...spec, who: "the gate", say: () => {}, output: () => {}, onStart: () => {} });
-      expect(next.left?.processes).toContainEqual(expect.objectContaining({ pid: pid(), command: "sleep 600" }));
+      expect(readFileSync(log, "utf8")).not.toBe("");
+      expect(readFileSync(log, "utf8")).not.toMatch(/ (?:write-tree|commit-tree|update-ref)\b/);
+      expect(git.tree(path, { filters: { "filter.x.clean": UPPER }, files: {}, keys: {} })).toBe(
+        git.treeId(path, "HEAD"),
+      );
     });
 
     test.each<[string, Record<string, string>, (inPath: (...args: string[]) => string) => void]>([
@@ -2467,18 +2875,233 @@ describe("commitAll", () => {
       expect(readFileSync(log, "utf8")).toBe("url=\n");
     });
 
-    test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", async () => {
+    test("cleans a path with a line feed", async () => {
       const { git, path, inPath, stageRaw } = withFilter(UPPER);
       stageRaw("two\nlines.key", "secret\n");
-      stageRaw("away.key", "away\n");
-      // Not on disk, and in the index: only a skip-worktree file is so once every change is staged.
-      inPath("update-index", "--skip-worktree", "away.key");
-      rmSync(join(path, "away.key"));
 
       await git.commitAll(path, "turn");
 
       expect(inPath("show", "HEAD:two\nlines.key")).toBe("SECRET\n");
-      expect(inPath("show", "HEAD:away.key")).toBe("away\n");
+    });
+
+    describe("of a file the turn left off the disk, marked skip-worktree (CORE-1604)", () => {
+      /** Marks `file` in the worktree at `path` and removes it, as a sparse checkout does. */
+      const leavesOut = (path: string, inPath: (...args: string[]) => string, file: string): void => {
+        inPath("update-index", "--skip-worktree", file);
+        rmSync(join(path, file));
+      };
+
+      test.each([
+        ["staged", false],
+        ["committed", true],
+      ])("commits nothing when the turn %s it as it was on disk, and names it", async (_, commits) => {
+        const { git, base, path, inPath, stageRaw } = withFilter(UPPER);
+        stageRaw("away.key", "secret\n");
+        if (commits) inPath("commit", "--quiet", "--message", "the turn's own");
+        leavesOut(path, inPath, "away.key");
+        const [head, index] = [git.head(path), inPath("ls-files", "-v", "--stage")];
+
+        await expect(git.commitAll(path, "turn", undefined, base)).rejects.toThrow(
+          'the turn staged "away.key" otherwise than its clean filter leaves it, and left it off the disk',
+        );
+
+        expect(git.head(path)).toBe(head);
+        expect(inPath("ls-files", "-v", "--stage")).toBe(index);
+      });
+
+      test("commits it when the turn staged it converted, though its git then took it off the disk", async () => {
+        const { git, base, path, inPath } = withFilter(UPPER);
+        writeFileSync(join(path, "away.key"), "secret\n");
+        inPath("add", "--force", "away.key");
+        inPath("commit", "--quiet", "--message", "the turn's own");
+        inPath("sparse-checkout", "set", "--no-cone", "/*", "!/*.key");
+        expect(existsSync(join(path, "away.key"))).toBe(false);
+
+        await git.commitAll(path, "turn", undefined, base);
+
+        expect(inPath("diff", "--name-only", base, "HEAD")).toBe("away.key\n");
+        expect(inPath("show", "HEAD:away.key")).toBe("SECRET\n");
+        expect(git.tree(path)).toBe(inPath("rev-parse", "HEAD^{tree}").trim());
+      });
+
+      test("commits nothing when the turn committed it raw in a directory that a sparse index holds as one entry", async () => {
+        const { git, base, path, inPath, stageRaw } = withFilter(UPPER);
+        mkdirSync(join(path, "d/e"), { recursive: true });
+        stageRaw("d/e/away.key", "secret\n");
+        inPath("commit", "--quiet", "--message", "the turn's own");
+        // As git leaves it with the filter failing: with it, the file would be another than the index's, and stay.
+        inPath("-c", "filter.x.clean=", "sparse-checkout", "set", "--cone", "--sparse-index", "s");
+        expect(inPath("ls-files", "--sparse")).toContain("d/\n");
+
+        await expect(git.commitAll(path, "turn", undefined, base)).rejects.toThrow('the turn staged "d/e/away.key"');
+      });
+
+      test.each([
+        ["", "100644"],
+        [", also with another mode", "100755"],
+      ])("commits one the turn put under the filter converted%s", async (_, mode) => {
+        const { repo, git, base, path, inPath } = putUnder(false);
+        if (mode === "100755") inPath("update-index", "--chmod=+x", "base.key");
+        repo.git("config", "filter.x.clean", "tr A-Z a-z");
+        leavesOut(path, inPath, "base.key");
+
+        await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+        expect(inPath("show", "HEAD:base.key")).toBe("base\n");
+        expect(inPath("ls-tree", "HEAD", "base.key").slice(0, 6)).toBe(mode);
+        expect(git.tree(path)).toBe(inPath("rev-parse", "HEAD^{tree}").trim());
+      });
+
+      test("commits one the turn put under the filter converted in a directory that cannot be written, whose mode it keeps", async () => {
+        const { git, path, inPath } = withFilter(UPPER);
+        mkdirSync(join(path, "ro"));
+        writeFileSync(join(path, "ro/a.txt"), "a\n");
+        inPath("add", "ro/a.txt");
+        inPath("commit", "--quiet", "--message", "an earlier turn's");
+        const before = git.head(path);
+        appendFileSync(join(path, ".gitattributes"), "a.txt filter=x\n");
+        leavesOut(path, inPath, "ro/a.txt");
+        chmodSync(join(path, "ro"), 0o555);
+        onTestFinished(() => chmodSync(join(path, "ro"), 0o755));
+
+        await git.commitAll(path, "turn", undefined, before);
+
+        expect(inPath("show", "HEAD:ro/a.txt")).toBe("A\n");
+        expect(lstatSync(join(path, "ro")).mode & 0o777).toBe(0o555);
+      });
+
+      test("commits the link that leads nowhere which the turn left in its place, and not what it had staged", async () => {
+        const { git, base, path, inPath, stageRaw } = withFilter(UPPER);
+        stageRaw("away.key", "secret\n");
+        leavesOut(path, inPath, "away.key");
+        symlinkSync("nowhere", join(path, "away.key"));
+
+        await git.commitAll(path, "turn", undefined, base);
+
+        expect(inPath("ls-tree", "HEAD", "away.key").slice(0, 6)).toBe("120000");
+        expect(inPath("show", "HEAD:away.key")).toBe("nowhere");
+      });
+
+      test("commits nothing when a link git ignores stands in place of its directory", async () => {
+        const { git, base, path, inPath, stageRaw } = withFilter(UPPER);
+        mkdirSync(join(path, "d"));
+        stageRaw("d/away.key", "secret\n");
+        inPath("update-index", "--skip-worktree", "d/away.key");
+        rmSync(join(path, "d"), { recursive: true });
+        symlinkSync("nowhere", join(path, "d"));
+        writeFileSync(join(path, ".gitignore"), "d\n");
+
+        await expect(git.commitAll(path, "turn", undefined, base)).rejects.toThrow('the turn staged "d/away.key"');
+
+        expect(git.head(path)).toBe(base);
+      });
+
+      test.each([
+        ["file", (at: string): void => writeFileSync(at, "one page\n"), "one page\n"],
+        ["link", (at: string): void => symlinkSync("a.txt", at), "a.txt"],
+      ])("commits the %s the turn left in place of its directory, and keeps it on disk", async (_, leaves, held) => {
+        const { git, base, path, inPath } = withFilter(UPPER);
+        mkdirSync(join(path, "d"));
+        writeFileSync(join(path, "d/away.key"), "secret\n");
+        inPath("add", "--force", "d/away.key");
+        inPath("commit", "--quiet", "--message", "the turn's own");
+        inPath("update-index", "--skip-worktree", "d/away.key");
+        rmSync(join(path, "d"), { recursive: true });
+        leaves(join(path, "d"));
+
+        await git.commitAll(path, "turn", undefined, base);
+
+        expect(inPath("diff", "--name-only", base, "HEAD")).toBe("d\n");
+        expect(inPath("show", "HEAD:d")).toBe(held);
+        expect(lstatSync(join(path, "d")).isDirectory()).toBe(false);
+        expect(git.tree(path)).toBe(inPath("rev-parse", "HEAD^{tree}").trim());
+      });
+
+      test.each([
+        ["staged raw, off the disk, behind a link git ignores", true],
+        ["on disk, in a directory git ignores", false],
+      ])("commits nothing when a .gitattributes git ignores takes it from its filter: %s", async (_, isOff) => {
+        const { repo, git, base, path, inPath, stageRaw } = withFilter(UPPER);
+        appendFileSync(join(repo.dir, ".git/info/exclude"), "d\n");
+        mkdirSync(join(path, "d"));
+        stageRaw("d/away.key", "secret\n");
+        const rules = join(isOff ? join(repo.stateHome, "elsewhere") : join(path, "d"), ".gitattributes");
+        if (isOff) {
+          inPath("update-index", "--skip-worktree", "d/away.key");
+          rmSync(join(path, "d"), { recursive: true });
+          mkdirSync(dirname(rules));
+          symlinkSync(dirname(rules), join(path, "d"));
+        }
+        writeFileSync(rules, "away.key -filter\n");
+
+        await expect(git.commitAll(path, "turn", undefined, base)).rejects.toThrow(
+          '"d/.gitattributes", which git ignores, takes "d/away.key" from the clean filter',
+        );
+
+        expect(git.head(path)).toBe(base);
+      });
+
+      test("commits a turn that left a directory nobody can search in place of a sparse one", async () => {
+        const { git, base, path, inPath } = withFilter(UPPER);
+        mkdirSync(join(path, "d"));
+        writeFileSync(join(path, "d/a.txt"), "a\n");
+        inPath("add", "d/a.txt");
+        inPath("commit", "--quiet", "--message", "the turn's own");
+        inPath("update-index", "--skip-worktree", "d/a.txt");
+        rmSync(join(path, "d/a.txt"));
+        chmodSync(join(path, "d"), 0);
+        onTestFinished(() => chmodSync(join(path, "d"), 0o755));
+
+        await git.commitAll(path, "turn", undefined, base);
+
+        expect(inPath("show", "HEAD:d/a.txt")).toBe("a\n");
+      });
+
+      test("starts no filter for one the turn left alone, nor for a symbolic link it puts under one", async () => {
+        const { repo, git, path } = withFilterOf("*.key filter=x\n");
+        const inPath = (...args: string[]): string =>
+          repo.git("-C", path, "-c", "user.name=agent", "-c", "user.email=agent@example.invalid", ...args);
+        symlinkSync("base.key", join(path, "link"));
+        inPath("add", "--all");
+        inPath("commit", "--quiet", "--message", "a link");
+        const base = git.head(path);
+        repo.git("config", "filter.x.clean", "exit 1");
+        writeFileSync(join(path, ".gitattributes"), "*.key filter=x\nlink filter=x\n");
+        for (const file of ["base.key", "link"]) leavesOut(path, inPath, file);
+
+        await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+        expect(inPath("diff", "--name-only", base, "HEAD")).toBe(".gitattributes\n");
+      });
+
+      test.each([
+        ["encrypted, leaves it so", true],
+        ["in plaintext, commits nothing", false],
+      ])("under git-crypt, staged by the turn %s", async (_, encrypts) => {
+        const repo = createFixtureRepo({ ".gitattributes": "*.secret filter=git-crypt\n" });
+        onTestFinished(repo.cleanup);
+        installFakeCrypt(repo, { "a.secret": "one\n" });
+        const git = createGit(repo.env);
+        const base = git.head(repo.dir);
+        const path = join(repo.stateHome, "worktrees", RUN);
+        const conversions = git.addWorktree(repo.dir, path, BRANCH, base);
+        const inPath = (...args: string[]): string => repo.git("-C", path, ...args);
+        writeFileSync(join(path, "b.secret"), "two\n");
+        const off = ["-c", "filter.git-crypt.clean=", "-c", "filter.git-crypt.required=false"];
+        inPath(...(encrypts ? [] : off), "add", "b.secret");
+        const staged = inPath("rev-parse", ":b.secret");
+        leavesOut(path, inPath, "b.secret");
+
+        const committed = git.commitAll(path, "turn", conversions, base);
+
+        if (encrypts) await committed;
+        else
+          await expect(committed).rejects.toThrow(
+            'the turn staged "b.secret" otherwise than its clean filter leaves it',
+          );
+        if (encrypts) expect(inPath("rev-parse", "HEAD:b.secret")).toBe(staged);
+        else expect(git.head(path)).toBe(base);
+      });
     });
   });
 });
@@ -2505,6 +3128,545 @@ describe("canCommit", () => {
     repo.git("config", "--unset", "user.name");
     repo.git("config", "user.useConfigOnly", "true");
     expect(git.canCommit(repo.dir)).toBe(false);
+  });
+});
+
+describe("the branch a turn's commit goes to (CORE-1643)", () => {
+  /** A run's worktree with a change, its git directories, and what commits it on the run's branch. */
+  function turned() {
+    const setup = withWorktree();
+    const { repo, git, path } = setup;
+    writeFileSync(join(path, "a.txt"), "a\n");
+    const inPath = (...args: string[]) => repo.git("-C", path, ...args).trim();
+    const place = { root: join(repo.dir, ".git"), branch: BRANCH };
+    const commit = (): Promise<void> => git.commitAll(path, "turn", undefined, undefined, undefined, undefined, place);
+    return { ...setup, inPath, commit, own: inPath("rev-parse", "--absolute-git-dir") };
+  }
+
+  test.each<[string, (setup: ReturnType<typeof turned>) => void]>([
+    ["a branch that no worktree has checked out", ({ inPath }) => inPath("checkout", "--quiet", "-b", "theirs")],
+    ["no branch", ({ inPath }) => inPath("checkout", "--quiet", "--detach")],
+    [
+      "a branch, by a link in the place of HEAD",
+      ({ inPath, own }) => {
+        inPath("branch", "theirs");
+        rmSync(join(own, "HEAD"));
+        symlinkSync("refs/heads/theirs", join(own, "HEAD"));
+      },
+    ],
+    [
+      "no branch, with the run's own gone",
+      ({ inPath }) => {
+        inPath("checkout", "--quiet", "--detach");
+        inPath("branch", "--quiet", "-D", BRANCH);
+      },
+    ],
+    [
+      "another branch, a filter's doing",
+      ({ repo, inPath }) => {
+        inPath("branch", "theirs");
+        mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+        writeFileSync(join(repo.dir, ".git/info/attributes"), "a.txt filter=x\n");
+        repo.git("config", "filter.x.clean", "git symbolic-ref HEAD refs/heads/theirs; cat");
+      },
+    ],
+  ])("is the run's, whatever HEAD names: %s", async (_, moves) => {
+    const setup = turned();
+    const { repo, base, inPath, commit } = setup;
+    moves(setup);
+    await commit();
+    expect(inPath("symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+    expect(inPath("rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([base]);
+    expect(inPath("diff", "--name-only", base, "HEAD")).toBe("a.txt");
+    expect(inPath("status", "--porcelain")).toBe("");
+    const others = repo.git(
+      "for-each-ref",
+      "--format=%(refname) %(objectname)%(symref)",
+      "refs/heads/main",
+      "refs/heads/theirs",
+    );
+    for (const line of others.trim().split("\n")) expect(line.split(" ")[1]).toBe(base);
+  });
+
+  test("is not made when git cannot move the run's: nothing else moves", async () => {
+    const { repo, base, inPath, commit } = turned();
+    inPath("checkout", "--quiet", "--detach");
+    inPath("branch", "--quiet", "-D", BRANCH);
+    // git writes no ref where one is below it.
+    repo.git("branch", `${BRANCH}/x`);
+    await expect(commit()).rejects.toThrow(`cannot lock ref 'refs/heads/${BRANCH}'`);
+    expect(inPath("rev-parse", "HEAD", "main", `${BRANCH}/x`).split("\n")).toEqual([base, base, base]);
+  });
+
+  test("is not made when `.git` of the worktree names the checkout's git directory, whose HEAD stays detached", async () => {
+    const { repo, git, base, path, commit } = turned();
+    repo.git("checkout", "--quiet", "--detach");
+    writeFileSync(join(path, ".git"), `gitdir: ${join(repo.dir, ".git")}\n`);
+    await expect(commit()).rejects.toThrow("is not the worktree git records there: its .git names another");
+    expect(git.headRef(repo.dir)).toBeNull();
+    expect(repo.git("rev-parse", "HEAD", "main", BRANCH).trim().split("\n")).toEqual([base, base, base]);
+    expect(repo.git("status", "--porcelain")).toBe("");
+  });
+
+  test("is not made when git cannot put HEAD back: the run's branch is where it was", async () => {
+    const { base, inPath, own, commit } = turned();
+    inPath("checkout", "--quiet", "--detach");
+    writeFileSync(join(own, "HEAD.lock"), "");
+    await expect(commit()).rejects.toThrow("HEAD.lock");
+    expect(inPath("rev-parse", "HEAD", "main", BRANCH).split("\n")).toEqual([base, base, base]);
+    expect(inPath("diff", "--cached", "--name-only")).toBe("");
+    rmSync(join(own, "HEAD.lock"));
+    // With no branch before it, there is none after it.
+    inPath("branch", "--quiet", "-D", BRANCH);
+    writeFileSync(join(own, "HEAD.lock"), "");
+    await expect(commit()).rejects.toThrow("HEAD.lock");
+    expect(inPath("branch", "--list", BRANCH)).toBe("");
+  });
+
+  test("is not made when HEAD left the commit the turn started from: the run's branch keeps that commit", async () => {
+    const { repo, git, base, path, inPath, commit } = turned();
+    await commit();
+    const first = inPath("rev-parse", "HEAD");
+    writeFileSync(join(path, "b.txt"), "b\n");
+    inPath("checkout", "--quiet", "--detach", base);
+    const place = { root: join(repo.dir, ".git"), branch: BRANCH };
+    await expect(git.commitAll(path, "turn", undefined, first, undefined, undefined, place)).rejects.toThrow(
+      `HEAD is at ${base.slice(0, 7)}, which does not descend from ${first.slice(0, 7)}, the commit the step before it left`,
+    );
+    expect(inPath("rev-parse", BRANCH, "main", "HEAD").split("\n")).toEqual([first, base, base]);
+  });
+
+  describe("of a turn that committed everything itself, off the run's branch (CORE-1660)", () => {
+    /** As `turned`, with the change committed by the turn after `git checkout --quiet` with `leaves`. */
+    function committed(...leaves: string[]) {
+      const setup = turned();
+      const { repo, git, path, inPath } = setup;
+      const commits = (file: string): string => {
+        writeFileSync(join(path, file), `${file}\n`);
+        inPath("add", file);
+        inPath("commit", "--quiet", "-m", "theirs");
+        return inPath("rev-parse", "HEAD");
+      };
+      inPath("checkout", "--quiet", ...leaves);
+      const place = { root: join(repo.dir, ".git"), branch: BRANCH };
+      const commitFrom = (before: string, ledTo: string[] = []): Promise<void> =>
+        git.commitAll(path, "turn", undefined, before, undefined, undefined, place, undefined, ledTo);
+      const parentsOf = (commit: string): string[] =>
+        inPath("rev-list", "--parents", "-n", "1", commit).split(" ").slice(1);
+      return { ...setup, commits, commitFrom, parentsOf, theirs: commits("a.txt") };
+    }
+
+    test.each([["a branch it made", ["-b", "feature/x"]] as const, ["no branch", ["--detach"]] as const])(
+      "is on top of the turn's own, with HEAD on %s",
+      async (_, leaves) => {
+        const { base, inPath, commit, parentsOf, theirs } = committed(...leaves);
+        await commit();
+        expect(parentsOf("HEAD")).toEqual([theirs]);
+        expect(inPath("log", "-1", "--format=%s")).toBe("turn");
+        expect(inPath("rev-parse", "HEAD^{tree}")).toBe(inPath("rev-parse", `${theirs}^{tree}`));
+        expect(inPath("rev-parse", "main")).toBe(base);
+        expect(inPath("symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+        expect(inPath("status", "--porcelain")).toBe("");
+      },
+    );
+
+    test("goes on a join with the run's branch for each later turn that goes back to that branch, also one that changes nothing", async () => {
+      const { base, inPath, commit, commits, commitFrom, parentsOf } = committed("-b", "feature/x");
+      await commit();
+      for (const file of ["b.txt", null, "c.txt"]) {
+        const before = inPath("rev-parse", BRANCH);
+        inPath("checkout", "--quiet", "feature/x");
+        if (file !== null) commits(file);
+        const theirs = inPath("rev-parse", "feature/x");
+        await commitFrom(before);
+        const [join = "", ...more] = parentsOf("HEAD");
+        expect(more).toEqual([]);
+        expect(parentsOf(join)).toEqual([theirs, before]);
+        const trees = inPath("rev-parse", "HEAD^{tree}", `${join}^{tree}`, `${theirs}^{tree}`).split("\n");
+        expect(new Set(trees).size).toBe(1);
+      }
+      expect(inPath("diff", "--name-only", base, "HEAD").split("\n")).toEqual(["a.txt", "b.txt", "c.txt"]);
+      expect(inPath("rev-parse", "main")).toBe(base);
+      expect(inPath("symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+      expect(inPath("status", "--porcelain")).toBe("");
+    });
+
+    test("holds, on a join, what the later turn left uncommitted, and is the last one that is no merge", async () => {
+      const { path, inPath, commit, commits, commitFrom } = committed("-b", "feature/x");
+      await commit();
+      const before = inPath("rev-parse", "HEAD");
+      inPath("checkout", "--quiet", "feature/x");
+      commits("b.txt");
+      writeFileSync(join(path, "c.txt"), "c\n");
+      await commitFrom(before);
+      expect(inPath("diff", "--name-only", "HEAD~1", "HEAD")).toBe("c.txt");
+      expect(inPath("rev-list", "--no-merges", "-n", "1", "HEAD")).toBe(inPath("rev-parse", "HEAD"));
+    });
+
+    /** Each leaves HEAD on feature/x, which lacks what the run's branch holds, and gives the commit the run's branch is at. */
+    const LOST: [string, (setup: ReturnType<typeof committed>) => Promise<string>][] = [
+      [
+        "a file the earlier turn left uncommitted",
+        async ({ path, inPath, commit }) => {
+          writeFileSync(join(path, "b.txt"), "b\n");
+          await commit();
+          return inPath("rev-parse", BRANCH);
+        },
+      ],
+      [
+        // The base has the same files as the run's branch then, and the last commit the two share has not.
+        "the removal of a file by a turn on the run's branch since",
+        async ({ inPath, commit, commitFrom }) => {
+          await commit();
+          inPath("rm", "--quiet", "a.txt");
+          await commitFrom(inPath("rev-parse", BRANCH));
+          return inPath("rev-parse", BRANCH);
+        },
+      ],
+      [
+        // The two share two last commits then, and one of them has the same files as the run's branch.
+        "what a merge on the run's branch left out of another branch, which HEAD's has merged",
+        async ({ inPath, commit, commits, commitFrom }) => {
+          await commit();
+          const first = inPath("rev-parse", BRANCH);
+          inPath("checkout", "--quiet", "-b", "side", "feature/x");
+          commits("b.txt");
+          inPath("checkout", "--quiet", BRANCH);
+          inPath("merge", "--quiet", "--no-edit", "-s", "ours", "side");
+          await commitFrom(first);
+          inPath("checkout", "--quiet", "--detach", first);
+          inPath("merge", "--quiet", "--no-edit", "side");
+          inPath("branch", "--quiet", "--force", "feature/x", "HEAD");
+          return inPath("rev-parse", BRANCH);
+        },
+      ],
+    ];
+
+    test.each(LOST)("is not made when the branch the turn went back to lacks %s", async (_, plays) => {
+      const setup = committed("-b", "feature/x");
+      const { inPath, commitFrom } = setup;
+      const before = await plays(setup);
+      inPath("checkout", "--quiet", "feature/x");
+      await expect(commitFrom(before)).rejects.toThrow(
+        new RegExp(
+          `^HEAD is at \\w+, which does not descend from ${before.slice(0, 7)}, the commit the step before it left$`,
+        ),
+      );
+      expect(inPath("rev-parse", BRANCH)).toBe(before);
+    });
+
+    test("is not made when the turn committed on the run's branch first, and is once that branch no longer holds it", async () => {
+      const { base, inPath, commit, commits, commitFrom, parentsOf, theirs } = committed("-b", "feature/x");
+      await commit();
+      const before = inPath("rev-parse", BRANCH);
+      const lost = commits("b.txt");
+      inPath("checkout", "--quiet", "feature/x");
+      await expect(commitFrom(before)).rejects.toThrow(
+        `HEAD is at ${theirs.slice(0, 7)}, which does not descend from ${lost.slice(0, 7)}, where the turn left the run's branch`,
+      );
+      expect(inPath("rev-parse", BRANCH)).toBe(lost);
+      inPath("branch", "--quiet", "--force", BRANCH, base);
+      await commitFrom(before);
+      expect(parentsOf("HEAD~1")).toEqual([theirs, before]);
+    });
+
+    test("is not made when the branch the turn went back to holds a commit that a ref led to before the turn", async () => {
+      const { inPath, commit, commits, commitFrom, parentsOf, theirs } = committed("-b", "feature/x");
+      await commit();
+      const before = inPath("rev-parse", BRANCH);
+      const tree = inPath("rev-parse", `${theirs}^{tree}`);
+      const foreign = inPath("commit-tree", tree, "-p", theirs, "-m", "someone else's");
+      inPath("update-ref", "refs/heads/feature/x", foreign);
+      inPath("checkout", "--quiet", "feature/x");
+      const second = commits("b.txt");
+      // A ref can lead to a tree too, and to an object that is gone.
+      const others = [tree, "1".repeat(40)];
+      await expect(commitFrom(before, [foreign, ...others])).rejects.toThrow(
+        `the commit the step before it left, and holds ${foreign.slice(0, 7)}, which a ref led to before the turn`,
+      );
+      expect(inPath("rev-parse", BRANCH)).toBe(before);
+      await commitFrom(before, [theirs, before, ...others]);
+      expect(parentsOf("HEAD~1")).toEqual([second, before]);
+    });
+
+    test("gets one on top that holds what the turn left uncommitted, and the turn's branch stays", async () => {
+      const { path, inPath, commit, theirs } = committed("-b", "feature/x");
+      writeFileSync(join(path, "b.txt"), "b\n");
+      await commit();
+      expect(inPath("rev-parse", `${BRANCH}~1`, "feature/x").split("\n")).toEqual([theirs, theirs]);
+      expect(inPath("diff", "--name-only", theirs, BRANCH)).toBe("b.txt");
+    });
+
+    test("is made when other refs and HEAD of another worktree are at the turn's own already, and none of them moves", async () => {
+      const { repo, inPath, commit, theirs } = committed("-b", "feature/x");
+      repo.git("checkout", "--quiet", "--detach", theirs);
+      const refs = ["refs/tags/v1", "refs/remotes/origin/x", "refs/heads/main"];
+      for (const ref of refs) repo.git("update-ref", ref, theirs);
+      await commit();
+      expect(inPath("rev-parse", `${BRANCH}~1`, ...refs).split("\n")).toEqual([theirs, theirs, theirs, theirs]);
+      expect(repo.git("rev-parse", "HEAD").trim()).toBe(theirs);
+    });
+
+    test("does not move the run's branch when a symbolic ref names it, and names that ref alone", async () => {
+      const { repo, inPath, commit, theirs } = committed("-b", "feature/x");
+      repo.git("checkout", "--quiet", "--detach");
+      inPath("branch", "--quiet", "-D", BRANCH);
+      repo.git("symbolic-ref", "refs/heads/main", `refs/heads/${BRANCH}`);
+      await expect(commit()).rejects.toThrow(/to which these lead too: refs\/heads\/main$/);
+      expect(inPath("branch", "--list", BRANCH)).toBe("");
+      expect(inPath("symbolic-ref", "HEAD")).toBe("refs/heads/feature/x");
+      expect(inPath("rev-parse", "HEAD")).toBe(theirs);
+    });
+
+    test("is taken back when a ref that was at that commit already leads to the run's branch once it moved", async () => {
+      const { repo, base, inPath, commit, theirs } = committed("-b", "feature/x");
+      repo.git("branch", "theirs", theirs);
+      repo.git("pack-refs", "--all");
+      const heads = join(repo.dir, ".git/refs/heads");
+      mkdirSync(heads, { recursive: true });
+      // The link goes through the directory of the run's branch, which is there only once the branch moves: until then git
+      // reads the packed ref, and from then on the file, a symbolic ref to the run's branch.
+      writeFileSync(join(repo.dir, ".git/names-it"), `ref: refs/heads/${BRANCH}\n`);
+      rmSync(join(heads, dirname(BRANCH)), { recursive: true, force: true });
+      rmSync(join(heads, "theirs"), { force: true });
+      symlinkSync(`${dirname(BRANCH)}/../../../names-it`, join(heads, "theirs"));
+      expect(repo.git("for-each-ref", "--format=%(objectname)%(symref)", "refs/heads/theirs").trim()).toBe(theirs);
+      await expect(commit()).rejects.toThrow(/to which these lead too: refs\/heads\/theirs$/);
+      expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([base, base]);
+      expect(inPath("symbolic-ref", "HEAD")).toBe("refs/heads/feature/x");
+    });
+
+    test("is taken back when git cannot put HEAD back", async () => {
+      const { base, inPath, own, commit, theirs } = committed("-b", "feature/x");
+      writeFileSync(join(own, "HEAD.lock"), "");
+      await expect(commit()).rejects.toThrow("HEAD.lock");
+      expect(inPath("rev-parse", BRANCH, "feature/x").split("\n")).toEqual([base, theirs]);
+      expect(inPath("symbolic-ref", "HEAD")).toBe("refs/heads/feature/x");
+    });
+
+    test("is taken back from a join too when git cannot put HEAD back", async () => {
+      const { inPath, own, commit, commitFrom, theirs } = committed("-b", "feature/x");
+      await commit();
+      const before = inPath("rev-parse", BRANCH);
+      inPath("checkout", "--quiet", "feature/x");
+      writeFileSync(join(own, "HEAD.lock"), "");
+      await expect(commitFrom(before)).rejects.toThrow("HEAD.lock");
+      expect(inPath("rev-parse", BRANCH, "feature/x").split("\n")).toEqual([before, theirs]);
+      expect(inPath("symbolic-ref", "HEAD")).toBe("refs/heads/feature/x");
+    });
+  });
+
+  test("waits no longer for a lock than a second, whatever git's configuration says", async () => {
+    const { repo, base, inPath, commit } = turned();
+    repo.git("config", "core.filesRefLockTimeout", "60000");
+    writeFileSync(join(repo.dir, ".git/refs/heads", `${BRANCH}.lock`), "");
+    const start = performance.now();
+    await expect(commit()).rejects.toThrow(`${BRANCH}.lock`);
+    expect(performance.now() - start).toBeLessThan(30_000);
+    expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([base, base]);
+  });
+
+  test.each<[string, (setup: ReturnType<typeof turned>) => void, string]>([
+    [
+      "a link to the file of the run's, which git packed, leads there",
+      ({ repo }) => {
+        repo.git("pack-refs", "--all");
+        mkdirSync(join(repo.dir, ".git/refs/heads"), { recursive: true });
+        rmSync(join(repo.dir, ".git/refs/heads/main"), { force: true });
+        symlinkSync(BRANCH, join(repo.dir, ".git/refs/heads/main"));
+      },
+      "the link refs/heads/main",
+    ],
+    [
+      "a symbolic ref names the run's, which is gone",
+      ({ repo, inPath }) => {
+        repo.git("checkout", "--quiet", "--detach");
+        inPath("branch", "-m", "elsewhere");
+        repo.git("symbolic-ref", "refs/heads/main", `refs/heads/${BRANCH}`);
+      },
+      "refs/heads/main",
+    ],
+    [
+      "a link to the directory of the run's gives it another name",
+      ({ repo }) => symlinkSync(dirname(BRANCH), join(repo.dir, ".git/refs/heads/theirs")),
+      "the link refs/heads/theirs",
+    ],
+    [
+      // git reads the refs of that directory as the repository's, and the link leads nowhere until the branch moves.
+      "a link in a directory that another link leads to names the file of the run's, which git packed",
+      ({ repo }) => {
+        repo.git("branch", "feature/x");
+        repo.git("pack-refs", "--all");
+        const elsewhere = join(repo.stateHome, "elsewhere");
+        mkdirSync(elsewhere, { recursive: true });
+        symlinkSync(join(repo.dir, ".git/refs/heads", BRANCH), join(elsewhere, "x"));
+        // A loop is followed once.
+        symlinkSync(elsewhere, join(elsewhere, "loop"));
+        symlinkSync("itself", join(elsewhere, "itself"));
+        mkdirSync(join(repo.dir, ".git/refs/heads"), { recursive: true });
+        rmSync(join(repo.dir, ".git/refs/heads/feature"), { recursive: true, force: true });
+        symlinkSync(elsewhere, join(repo.dir, ".git/refs/heads/feature"));
+      },
+      "the link refs/heads/feature/x",
+    ],
+    [
+      // The system follows `l` first, and takes the directory above where it leads.
+      "a link leads to the file of the run's, which git packed, by a `..` after another link",
+      ({ repo }) => {
+        const elsewhere = join(repo.stateHome, "elsewhere");
+        mkdirSync(join(elsewhere, "sub"), { recursive: true });
+        symlinkSync(join(elsewhere, "sub"), join(repo.stateHome, "l"));
+        symlinkSync(join(repo.dir, ".git/refs/heads", dirname(BRANCH)), join(elsewhere, "up"));
+        repo.git("pack-refs", "--all");
+        mkdirSync(join(repo.dir, ".git/refs/heads"), { recursive: true });
+        rmSync(join(repo.dir, ".git/refs/heads/main"), { force: true });
+        symlinkSync(`${repo.stateHome}/l/../up/${basename(BRANCH)}`, join(repo.dir, ".git/refs/heads/main"));
+      },
+      "the link refs/heads/main",
+    ],
+    [
+      "a symbolic ref names the run's, which is gone, with HEAD detached",
+      ({ repo, inPath }) => {
+        repo.git("checkout", "--quiet", "--detach");
+        inPath("checkout", "--quiet", "--detach");
+        inPath("branch", "--quiet", "-D", BRANCH);
+        repo.git("symbolic-ref", "refs/heads/main", `refs/heads/${BRANCH}`);
+      },
+      "refs/heads/main",
+    ],
+    ...(process.platform === "darwin"
+      ? [
+          [
+            "a link names the file of the run's in capitals",
+            ({ repo }: ReturnType<typeof turned>) => {
+              rmSync(join(repo.dir, ".git/refs/heads/main"), { force: true });
+              symlinkSync(BRANCH.toUpperCase(), join(repo.dir, ".git/refs/heads/main"));
+            },
+            "the link refs/heads/main",
+          ] as [string, (setup: ReturnType<typeof turned>) => void, string],
+        ]
+      : []),
+  ])("is not made when %s, and nothing moves", async (_, moves, named) => {
+    const setup = turned();
+    const { repo, git, base, path, inPath, commit } = setup;
+    moves(setup);
+    const refs = () => [
+      repo.git("for-each-ref", "--format=%(refname) %(objectname)"),
+      ...[repo.dir, path].map((dir) => git.headRef(dir)),
+    ];
+    const before = refs();
+    await expect(commit()).rejects.toThrow(`to which these lead too: ${named}`);
+    expect(refs()).toEqual(before);
+    expect(inPath("rev-parse", "HEAD")).toBe(base);
+    // The index is as the turn left it.
+    expect(inPath("diff", "--cached", "--name-only")).toBe("");
+  });
+
+  // Whichever of the two the driver reads first, the other is another directory.
+  test.runIf(!findsAnyLetterCase()).each(["theirs", "THEIRS"])(
+    "a link in one of two directories that differ in letter case alone, each behind a link, is named: the one in %s",
+    (holds) => {
+      const { repo, git } = turned();
+      for (const name of ["theirs", "THEIRS"]) {
+        mkdirSync(join(repo.stateHome, name));
+        symlinkSync(join(repo.stateHome, name), join(repo.dir, ".git/refs/heads", name));
+      }
+      symlinkSync(join(repo.dir, ".git/refs/heads", BRANCH), join(repo.stateHome, holds, "x"));
+      expect(git.leadTo(join(repo.dir, ".git"), BRANCH)).toContain(`the link refs/heads/${holds}/x`);
+    },
+  );
+
+  test("moves the run's branch alone when main shares its file by a hard link: git writes another file", async () => {
+    const { repo, base, inPath, commit } = turned();
+    const [theirs, ours] = ["main", BRANCH].map((name) => join(repo.dir, ".git/refs/heads", name)) as [string, string];
+    rmSync(theirs);
+    linkSync(ours, theirs);
+    await commit();
+    expect(inPath("rev-parse", "main", `${BRANCH}~1`).split("\n")).toEqual([base, base]);
+  });
+
+  test("is not made when HEAD left what the turn committed on the run's: the run's branch keeps that commit", async () => {
+    const { base, inPath, commit } = turned();
+    inPath("add", "a.txt");
+    inPath("commit", "--quiet", "-m", "theirs");
+    const theirs = inPath("rev-parse", "HEAD");
+    inPath("checkout", "--quiet", "--detach", base);
+    await expect(commit()).rejects.toThrow(
+      `HEAD is at ${base.slice(0, 7)}, which does not descend from ${theirs.slice(0, 7)}, where the turn left the run's branch`,
+    );
+    expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([theirs, base]);
+  });
+
+  test("is not made when HEAD is on a branch with no commit, and says so", async () => {
+    const { base, inPath, commit } = turned();
+    inPath("checkout", "--quiet", "--orphan", "fresh");
+    await expect(commit()).rejects.toThrow(
+      "HEAD of the run's worktree names no commit: it is on refs/heads/fresh, which has none",
+    );
+    expect(inPath("rev-parse", BRANCH, "main").split("\n")).toEqual([base, base]);
+  });
+
+  test.each<[string, (setup: ReturnType<typeof turned>) => string, boolean]>([
+    ["HEAD", ({ own }) => join(own, "logs/HEAD"), true],
+    ["HEAD, once the branch moved", ({ own }) => join(own, "logs/HEAD"), false],
+    ["the run's branch", ({ repo }) => join(repo.dir, ".git/logs/refs/heads", BRANCH), true],
+  ])(
+    "is given up, with no lock left, when a FIFO is in the place of the reflog of %s",
+    { timeout: 60_000 },
+    async (_, at, on) => {
+      const setup = turned();
+      const { repo, git, base, path, inPath, own } = setup;
+      if (!on) inPath("checkout", "--quiet", "--detach");
+      const fifo = at(setup);
+      rmSync(fifo, { force: true });
+      execFileSync("mkfifo", [fifo]);
+      // Read in the end, so that a git with no limit fails the test and does not hold it for ever.
+      const reader = spawn("sh", ["-c", 'sleep 15; exec cat "$0"', fifo], { stdio: "ignore" });
+      onTestFinished(() => void reader.kill("SIGKILL"));
+      const place = { root: join(repo.dir, ".git"), branch: BRANCH };
+      await expect(git.commitAll(path, "turn", undefined, undefined, 2_000, undefined, place)).rejects.toThrow(
+        "was killed at its limit of 2s",
+      );
+      expect(inPath("rev-parse", BRANCH, "HEAD", "main").split("\n")).toEqual([base, base, base]);
+      expect(existsSync(join(own, "HEAD.lock"))).toBe(false);
+      expect(existsSync(join(repo.dir, ".git/refs/heads", `${BRANCH}.lock`))).toBe(false);
+    },
+  );
+
+  test("ends a merge the turn left open with one parent, the commit the turn started from", async () => {
+    const { repo, base, path, inPath, commit } = turned();
+    const theirs = repo.git("commit-tree", `${base}^{tree}`, "-p", base, "-m", "theirs").trim();
+    inPath("merge", "--quiet", "--no-ff", "--no-commit", theirs);
+    expect(inPath("status")).toContain("merging");
+    await commit();
+    expect(inPath("rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([base]);
+    // With no reset, which a round does: the next turn can start before one.
+    expect(inPath("status")).not.toContain("merging");
+    expect(inPath("status", "--porcelain")).toBe("");
+    expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("a\n");
+  });
+
+  test.each([
+    ["cherry-pick", "CHERRY_PICK_HEAD", "cherry-picking"],
+    ["revert", "REVERT_HEAD", "reverting"],
+  ])("ends a %s the turn left open", async (_, name, says) => {
+    const { base, inPath, commit } = turned();
+    inPath("update-ref", name, base);
+    expect(inPath("status")).toContain(says);
+    await commit();
+    expect(inPath("status")).not.toContain(says);
+    expect(inPath("diff", "--name-only", base, "HEAD")).toBe("a.txt");
+  });
+
+  test("takes no hook that a filter sets meanwhile", async () => {
+    const { repo, commit } = turned();
+    const mark = join(repo.stateHome, "hooked");
+    mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+    writeFileSync(join(repo.dir, ".git/info/attributes"), "a.txt filter=x\n");
+    const sets = `git config hook.x.command "touch '${mark}'"; git config hook.x.event reference-transaction; cat`;
+    repo.git("config", "filter.x.clean", sets);
+    await commit();
+    expect(existsSync(mark)).toBe(false);
   });
 });
 
@@ -2538,7 +3700,7 @@ describe("squash", () => {
     const candidate = `${dirname(REF)}/candidate`;
     const main = repo.git("rev-parse", "main");
     for (const ref of [REF, candidate]) repo.git("symbolic-ref", ref, "refs/heads/main");
-    const request = { branch: BRANCH, base, tip, ref: REF, candidate, message: "pharn-loop: squashed" };
+    const request = { branch: BRANCH, worktree: path, base, tip, ref: REF, candidate, message: "pharn-loop: squashed" };
     const commit = git.squashCommit(path, request);
     // The squash is kept, and nothing else moved yet.
     expect(repo.git("rev-parse", candidate).trim()).toBe(commit);
@@ -2553,10 +3715,306 @@ describe("squash", () => {
     expect(repo.git("rev-parse", "main")).toBe(main);
   });
 
+  test("moves the run's branch alone, though a turn made it a name for one of the person's (CORE-1643)", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    repo.git("branch", "theirs", tip);
+    repo.git("symbolic-ref", `refs/heads/${BRANCH}`, "refs/heads/theirs");
+    const squashed = squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
+    expect(repo.git("rev-parse", "theirs").trim()).toBe(tip);
+    expect(repo.git("for-each-ref", "--format=%(objectname)%(symref)", `refs/heads/${BRANCH}`).trim()).toBe(squashed);
+  });
+
+  test.each<[string, string, (own: string, theirs: string, repo: FixtureRepo) => void]>([
+    ["a link to the ref that keeps the squash", "candidate", (own, theirs) => symlinkSync(own, theirs)],
+    ["a link to the ref that keeps the iterations", "iterations", (own, theirs) => symlinkSync(own, theirs)],
+    [
+      "a name for the ref that keeps the squash, not there yet",
+      "candidate",
+      (own, _, repo) => repo.git("symbolic-ref", "refs/heads/theirs", own.slice(own.indexOf("refs/"))),
+    ],
+    [
+      "a name for the ref that keeps the iterations, not there yet",
+      "iterations",
+      (own, _, repo) => repo.git("symbolic-ref", "refs/heads/theirs", own.slice(own.indexOf("refs/"))),
+    ],
+  ])("is not made when a branch of the person's is %s: it does not move (CORE-1643)", async (_, own, makes) => {
+    const { repo, git, base, path, tip } = await iterated();
+    repo.git("branch", "theirs", base);
+    repo.git("pack-refs", "--all");
+    mkdirSync(join(repo.dir, ".git/refs/heads"), { recursive: true });
+    rmSync(join(repo.dir, ".git/refs/heads/theirs"), { force: true });
+    makes(join(repo.dir, ".git", dirname(REF), own), join(repo.dir, ".git/refs/heads/theirs"), repo);
+    const branches = (): string => repo.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+    const before = branches();
+    expect(() => squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" })).toThrow(
+      `it would move more than the run's own ${dirname(REF)}/${own}, to which these lead too: `,
+    );
+    expect(branches()).toBe(before);
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
+    expect(repo.git("for-each-ref", `${dirname(REF)}/${own}`)).toBe("");
+  });
+
+  test.each(
+    ["candidate", "iterations"].flatMap((own) =>
+      ["is not there", "is at another commit", "is not there, and is the short name of a branch"].map((how) => [
+        own,
+        how,
+      ]),
+    ),
+  )(
+    "is not made when a branch of the person's leads to the run's ref %s, which %s, by a file beside refs that is a link to its file (CORE-1643)",
+    async (own, how) => {
+      const { repo, git, base, path, tip } = await iterated();
+      if (how === "is at another commit") repo.git("update-ref", `${dirname(REF)}/${own}`, base);
+      if (how?.endsWith("a branch")) repo.git("branch", `${dirname(REF)}/${own}`, tip);
+      const theirs = join(repo.dir, ".git/refs/heads/theirs");
+      symlinkSync(join(repo.dir, ".git", dirname(REF), own), join(repo.dir, ".git/BESIDE"));
+      writeFileSync(theirs, "ref: BESIDE\n");
+      const refs = (): string =>
+        repo.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/theirs", `${dirname(REF)}/${own}`);
+      const before = refs();
+      const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+      expect(() => squash(git, join(repo.dir, ".git"), request)).toThrow(
+        `it would move more than the run's own ${dirname(REF)}/${own}, to which these lead too: refs/heads/theirs`,
+      );
+      // Both are as before, and the run's branch did not move.
+      expect(refs()).toBe(before);
+      expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+    },
+  );
+
+  // Neither name finds anything until the branch has a file again, so git lists none that leads there before.
+  test.each([
+    "by a file beside refs that is a link to its file",
+    ...(findsAnyLetterCase() ? ["by its name in capitals"] : []),
+  ])(
+    "is taken back when a branch of the person's leads to the run's, which git packed, %s (CORE-1643)",
+    async (how) => {
+      const { repo, git, base, path, tip } = await iterated();
+      repo.git("pack-refs", "--all");
+      const theirs = join(repo.dir, ".git/refs/heads/theirs");
+      mkdirSync(dirname(theirs), { recursive: true });
+      const named = how.endsWith("capitals") ? `refs/heads/${BRANCH.toUpperCase()}` : "BESIDE";
+      symlinkSync(join(repo.dir, ".git/refs/heads", BRANCH), join(repo.dir, ".git/BESIDE"));
+      writeFileSync(theirs, `ref: ${named}\n`);
+      const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+      // At the repository's git directory, as the command line has it: a worktree has files of its own beside refs.
+      const root = join(repo.dir, ".git");
+      expect(git.leadTo(root, BRANCH, path)).toEqual([]);
+      expect(() => squash(git, root, request)).toThrow(
+        `it moved more than the run's branch ${BRANCH}, to which these lead too: refs/heads/theirs`,
+      );
+      expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+      // Once that is undone, the squash is made.
+      rmSync(theirs);
+      const squashed = squash(git, root, request);
+      expect(repo.git("rev-parse", BRANCH, `${BRANCH}^`).trim().split("\n")).toEqual([squashed, base]);
+    },
+  );
+
+  test("is taken back when the driver cannot look what else moved with the run's branch (CORE-1643)", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    repo.git("pack-refs", "--all");
+    const heads = join(repo.dir, ".git/refs/heads");
+    mkdirSync(heads, { recursive: true });
+    symlinkSync(join(heads, BRANCH), join(repo.dir, ".git/BESIDE"));
+    writeFileSync(join(heads, "theirs"), "ref: BESIDE\n");
+    // The system reads the name, which is too long, once the directory before it is there: when the branch has a file.
+    symlinkSync(join(heads, dirname(BRANCH), "x".repeat(300)), join(heads, "long"));
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    expect(() => squash(git, join(repo.dir, ".git"), request)).toThrow(
+      /^ENAMETOOLONG: .*; the branch is back at the run's last commit$/,
+    );
+    expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+  });
+
+  /** What the squash of two iterations throws, with FIFOs made in the place of `files` of the git directory once the branch moved. */
+  async function heldLook(files: (branch: string) => string[]) {
+    const setup = await iterated();
+    const { repo, base, path, tip } = setup;
+    const root = join(repo.dir, ".git");
+    const fifos = files(BRANCH).map((file) => join(root, file));
+    const plants = fifos.map((fifo) => `rm -f ${shellQuote(fifo)}; mkfifo ${shellQuote(fifo)}`).join("; ");
+    for (const fifo of fifos) letGoOf(fifo, 30);
+    const git = createGit(gitThatSquashes(repo, plants), { squashLookLimitMs: 3_000 });
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    let said = "";
+    try {
+      squash(git, root, request);
+    } catch (error) {
+      said = (error as Error).message;
+    }
+    for (const fifo of fifos) rmSync(fifo);
+    return { ...setup, root, request, said };
+  }
+
+  test("is taken back when a FIFO holds the look at what moved with the run's branch past its limit (CORE-1668)", async () => {
+    const { repo, git, base, tip, root, request, said } = await heldLook(() => ["packed-refs"]);
+    expect(said).toMatch(
+      /^the look at what moved with the run's branch was killed at its limit of 3s, in git for-each-ref .*; the branch is back at the run's last commit$/,
+    );
+    expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+    // Once the FIFO is gone, the squash is made.
+    const squashed = squash(git, root, request);
+    expect(repo.git("rev-parse", BRANCH, `${BRANCH}^`).trim().split("\n")).toEqual([squashed, base]);
+  });
+
+  test("is taken back when a FIFO holds the list of the worktrees there past the limit (CORE-1668)", async () => {
+    const { repo, base, tip, said } = await heldLook(() => [`worktrees/${RUN}/HEAD`]);
+    expect(said).toMatch(/was killed at its limit of 3s, in git worktree list .*; the branch is back at/);
+    expect(repo.git("rev-parse", BRANCH, "main").trim().split("\n")).toEqual([tip, base]);
+  });
+
+  test("names the commit the branch may still be at, and leaves no lock, when a FIFO holds what puts it back too (CORE-1668)", async () => {
+    const { repo, git, tip, root, said } = await heldLook((branch) => ["packed-refs", `logs/refs/heads/${branch}`]);
+    const squashed = repo.git("rev-parse", BRANCH).trim();
+    expect(squashed).not.toBe(tip);
+    const puts = `git update-ref --no-deref refs/heads/${BRANCH} ${tip} ${squashed}`;
+    expect(said).toMatch(/^the look at what moved with the run's branch was killed at its limit of 3s, /);
+    expect(said).toContain(`; and the run's branch ${BRANCH} may still be at the squash ${squashed}: `);
+    expect(said).toContain("what puts the run's branch back was killed at its limit of 3s, in git update-ref ");
+    expect(said).toContain(`; \`${puts}\` puts it back`);
+    const order = "run it before pharn-loop resume or pharn-loop clean, which do not look again";
+    expect(said.endsWith(`\`${puts}\` puts it back: ${order}`)).toBe(true);
+    expect(existsSync(join(root, "refs/heads", `${BRANCH}.lock`))).toBe(false);
+    const refs = { branch: BRANCH, candidate: `${dirname(REF)}/candidate`, tip };
+    expect(git.leftAtSquash(root, refs)).toBe(squashed);
+    repo.git(...puts.split(" ").slice(1));
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+  });
+
+  test("what takes it back and never ends goes on without the driver up to its limit, and is ended then (CORE-1668)", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    const root = join(repo.dir, ".git");
+    const held = join(repo.stateHome, "held");
+    const candidate = `${dirname(REF)}/candidate`;
+    const request = { branch: BRANCH, worktree: path, base, tip, ref: REF, candidate, message: "pharn-loop: squashed" };
+    const commit = git.squashCommit(root, request);
+    const then = `cd ${shellQuote(root)} && git symbolic-ref refs/heads/main refs/heads/${BRANCH}`;
+    const made = `${held}.new`;
+    const waits = `echo $$ > ${shellQuote(made)}; mv ${shellQuote(made)} ${shellQuote(held)}; exec sleep 60`;
+    // A process of its own squashes, as the driver does: a signal ends it while it waits for git.
+    const squashes =
+      `import { createGit } from ${JSON.stringify(BUILT_GIT)}; ` +
+      "createGit(process.env, { squashLookLimitMs: 5_000 }).squash(...JSON.parse(process.argv[1]));";
+    const args = ["--input-type=module", "-e", squashes, JSON.stringify([root, { ...request, commit }])];
+    const env = gitThatSquashes(repo, then, waits);
+    const driver = spawn(process.execPath, args, { env, stdio: "ignore", detached: true });
+    onTestFinished(() => void driver.kill("SIGKILL"));
+    const exited = once(driver, "exit");
+    await waitFor(() => existsSync(held), "what takes the branch back to start", 30_000);
+    const pid = Number(readFileSync(held, "utf8"));
+    onTestFinished(() => {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    // To the driver's whole group, as Ctrl-C in a terminal.
+    process.kill(-(driver.pid as number), "SIGINT");
+    expect(await exited).toEqual([null, "SIGINT"]);
+    await sleep(1_000);
+    expect(isAlive(pid)).toBe(true);
+    await waitFor(() => !isAlive(pid), "it to be ended at its limit", 20_000);
+  });
+
+  test("is taken back also where the PATH holds no sleep, which counts the limit of the git that does it (CORE-1668)", async () => {
+    const { repo, base, path, tip } = await iterated();
+    const root = join(repo.dir, ".git");
+    // Neither needs the PATH. The second is longer than a git that is ended as it starts has.
+    const then = `printf 'ref: refs/heads/%s\\n' ${BRANCH} > ${shellQuote(join(root, "refs/heads/main"))}`;
+    const env = gitThatSquashes(repo, then, "/bin/sleep 1");
+    env.PATH = env.PATH?.split(delimiter)[0];
+    expect(spawnSync("/bin/sh", ["-c", "command -v sleep"], { env }).status).not.toBe(0);
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    expect(() => squash(createGit(env), root, request)).toThrow(
+      /^it moved more than the run's branch .* lead too: refs\/heads\/main, .*; the branch is back at the run's last commit$/,
+    );
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
+  });
+
+  test.each<[string, (repo: FixtureRepo, heads: string) => void, string]>([
+    [
+      "a worktree's path",
+      (repo) => {
+        const theirs = join(repo.stateHome, "x\n\u001b[2Kfake");
+        repo.git("worktree", "add", "--quiet", "-b", "theirs", theirs);
+        repo.git("-C", theirs, "symbolic-ref", "HEAD", `refs/heads/${BRANCH}`);
+      },
+      "x\\u000a\\u001b[2Kfake",
+    ],
+    [
+      "a link's name",
+      (_, heads) => symlinkSync(join(heads, BRANCH), join(heads, "x\n\u001b[2Kfake")),
+      "the link refs/heads/x\\u000a\\u001b[2Kfake",
+    ],
+    [
+      "a branch's name, which git takes with a C1 control character",
+      (repo) => void repo.git("symbolic-ref", "refs/heads/x\u009b2Kfake", `refs/heads/${BRANCH}`),
+      "refs/heads/x\\u009b2Kfake",
+    ],
+    [
+      "the name of a link the system cannot follow",
+      (_, heads) => symlinkSync("x".repeat(300), join(heads, "x\n\u001b[2Kfake")),
+      "refs/heads/x\\u000a\\u001b[2Kfake'",
+    ],
+  ])("says why it is not made with the control characters of %s escaped (CORE-1668)", async (_, makes, named) => {
+    const { repo, git, base, path, tip } = await iterated();
+    makes(repo, join(repo.dir, ".git/refs/heads"));
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    let said = "";
+    try {
+      squash(git, join(repo.dir, ".git"), request);
+    } catch (error) {
+      said = (error as Error).message;
+    }
+    expect(said).toContain(named);
+    expect(holdsControlCharacter(said)).toBe(false);
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
+  });
+
+  test("says that the branch is at a squash only while the ref that keeps it names it too (CORE-1668)", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    const root = join(repo.dir, ".git");
+    const candidate = `${dirname(REF)}/candidate`;
+    const refs = { branch: BRANCH, candidate, tip };
+    const request = { ...refs, base, ref: REF, message: "pharn-loop: squashed", worktree: path };
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+    const commit = git.squashCommit(root, request) as string;
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+    git.squash(root, { ...request, commit });
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(commit);
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+
+    repo.git("update-ref", candidate, commit);
+    expect(git.leftAtSquash(root, refs)).toBe(commit);
+    repo.git("pack-refs", "--all");
+    expect(git.leftAtSquash(root, refs)).toBe(commit);
+
+    // As a turn could plant them: the branch is at no squash.
+    for (const ref of [`refs/heads/${BRANCH}`, candidate]) repo.git("update-ref", ref, tip);
+    expect(git.leftAtSquash(root, refs)).toBeNull();
+
+    const file = join(root, "refs/heads", BRANCH);
+    rmSync(file);
+    plantFifo(file);
+    let thrown: unknown;
+    try {
+      git.leftAtSquash(root, refs, 300);
+    } catch (error) {
+      thrown = error;
+    }
+    rmSync(file);
+    expect(thrown).toBeInstanceOf(ReadTimeLimitError);
+    expect((thrown as Error).message).toBe(
+      `git did not say in 0.3s which commit the branch ${BRANCH} is at: the file of that branch or of ${candidate}, or ` +
+        "packed-refs, may be a pipe",
+    );
+  });
+
   test("has another id each time it is made, by a random trailer after those it is given", async () => {
     const { repo, git, base, path, tip } = await iterated();
     const candidate = `${dirname(REF)}/candidate`;
-    const request = { branch: BRANCH, base, tip, ref: REF, candidate, message: "squashed\n\nPharn-Loop-Run: x\n" };
+    const message = "squashed\n\nPharn-Loop-Run: x\n";
+    const request = { branch: BRANCH, worktree: path, base, tip, ref: REF, candidate, message };
     const env = { ...repo.env, GIT_AUTHOR_DATE: "2026-12-24T10:00:00Z", GIT_COMMITTER_DATE: "2026-12-24T10:00:00Z" };
     // At the same second, with all else the same.
     const made = [createGit(env), createGit(env)].map((one) => one.squashCommit(path, request) ?? "");
@@ -2605,7 +4063,8 @@ describe("squash", () => {
   test("needs no worktree: it runs from the git directory, with the run's worktree gone", async () => {
     const { repo, git, base, path, tip } = await iterated();
     rmSync(path, { recursive: true, force: true });
-    const squashed = squash(git, join(repo.dir, ".git"), { branch: BRANCH, base, tip, ref: REF, message: "m" });
+    const request = { branch: BRANCH, worktree: path, base, tip, ref: REF, message: "m" };
+    const squashed = squash(git, join(repo.dir, ".git"), request);
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
     expect(repo.git("rev-list", "--parents", "-n", "1", `${squashed}`).trim()).toBe(`${squashed} ${base}`);
     expect(repo.git("rev-parse", REF).trim()).toBe(tip);
@@ -3616,5 +5075,36 @@ describe("hooks", () => {
     // git run by hand in that repository runs it, as before.
     repo.git("-C", nested, "status", "--porcelain");
     expect(existsSync(marker)).toBe(true);
+  });
+});
+
+describe("head", () => {
+  test("gives up at its limit where git does not say which commit HEAD names, as when the configuration includes a pipe (CORE-1625)", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const commit = repo.git("rev-parse", "HEAD").trim();
+    expect(git.head(repo.dir)).toBe(commit);
+    repo.git("config", "include.path", "pipe");
+    execFileSync("mkfifo", [join(repo.dir, ".git/pipe")]);
+    let error: unknown;
+    try {
+      git.head(repo.dir, 300);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ReadTimeLimitError);
+    expect((error as Error).message).toBe(
+      "git did not say in 0.3s which commit HEAD names: a file it reads, such as .git/config or one that includes, may be a pipe",
+    );
+    rmSync(join(repo.dir, ".git/pipe"));
+    expect(git.head(repo.dir)).toBe(commit);
+  });
+
+  test("gives git's own error where there is no commit", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("symbolic-ref", "HEAD", "refs/heads/none");
+    expect(() => createGit(repo.env).head(repo.dir)).toThrow(/git rev-parse HEAD failed: /);
   });
 });

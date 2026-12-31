@@ -5,9 +5,19 @@
 // what a killed process does. With the built binary, the process group is killed with SIGKILL.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
@@ -17,10 +27,11 @@ import { isAlive, processStart } from "../../src/command-ports.js";
 import { resumeBlocker, resumeRun, startRun } from "../../src/driver/driver.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { Store } from "../../src/driver/run-store.js";
-import type { RunState } from "../../src/driver/state.js";
+import { type RunState, STATE_VERSION } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { gitProgram } from "../../src/git.js";
 import { lockPath } from "../../src/lock.js";
+import { swapPath } from "../../src/work-tree-files.js";
 import {
   configLines,
   driverRepo,
@@ -31,8 +42,11 @@ import {
   printedRunId,
   readRunLog,
   readRunState,
+  runBinary,
   runCli,
   stepTrace,
+  stopShown,
+  swapLines,
   TEST_COVERAGE,
   TEST_LCOV,
   testFirstLines,
@@ -44,6 +58,8 @@ import {
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
+import { installFakeCrypt } from "../support/fake-filters.js";
+import { gitThatSquashes } from "../support/fake-git.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { plantPs } from "../support/planted-ps.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
@@ -135,6 +151,46 @@ const TRACKED_REPORT_STOP = (reports: string) => ({
   stop: "blocked-at-entry",
   cause: "gate-changed-files-at-entry",
   step: `entry gate "true": ${reports} changed by the command`,
+});
+
+test("resume removes the base tree a swap check left when its driver was killed, and runs the swap check again", async () => {
+  const runner = fileURLToPath(new URL("../support/fake-test-runner.mjs", import.meta.url));
+  const tests = `${shellQuote(process.execPath)} ${shellQuote(runner)} junit.xml`;
+  const repo = driverRepo({
+    ".gitignore": `${TEST_COVERAGE}\njunit.xml\n`,
+    "code.txt": "ok\n",
+    "test/base.test.mjs":
+      'import assert from "node:assert/strict";\n\ntest("base", () => {\n  assert.equal(1, 1);\n});\n',
+  });
+  onTestFinished(repo.cleanup);
+  const stub = writeScenario({ steps: [{ write: "code.txt", content: "fixed\n" }] });
+  onTestFinished(stub.cleanup);
+  const ports = fixturePorts(repo);
+  const run = fixtureRun(repo, {
+    agent: stubAgentCommand(stub.path),
+    gates: [tests],
+    junit: ["junit.xml"],
+    testFirst: "never",
+  });
+  // Steps: 1 entry, 2 the check at entry, 3 build, 4 gate, 5 check, 6 the swap check, killed as it starts.
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 6, "at-start") })).rejects.toThrow(Killed);
+  expect(readRunState(repo, run.id).inFlight).toMatchObject({ kind: "swap", seq: 6, pid: null });
+  // What a driver killed with SIGKILL during the base run leaves: the base tree beside the worktree.
+  const left = join(swapPath(run.root), "pharn-guard-swap-left", "base");
+  mkdirSync(left, { recursive: true });
+  writeFileSync(join(left, "code.txt"), "ok\n");
+
+  const resumed = await resumeRun(run.id, fixturePorts(repo));
+  expect(resumed.kind).toBe("stopped");
+  if (resumed.kind !== "stopped") return;
+  expect(resumed.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+  expect(resumed.state.swap).toMatchObject({ kind: "checked", result: "not-applicable" });
+  expect(existsSync(swapPath(run.root))).toBe(false);
+  const worktrees = repo
+    .git("worktree", "list", "--porcelain")
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "));
+  expect(worktrees).toEqual([`worktree ${repo.dir}`, `worktree ${run.root}`]);
 });
 
 test("resume goes on when the driver removed a tracked coverage report and died before the command", async () => {
@@ -320,11 +376,16 @@ describe("resume at the first command of a round, which removes the reports an e
       const resumed = await resumeRun(run.id, failing);
       expect(resumed).toMatchObject({ kind: "stopped", ran: true });
       if (resumed.kind !== "stopped") return;
+      const why = "cannot read the work tree without its reports before this step: fatal: forced";
       expect(resumed.state.stop).toEqual({
         stop: "terminal",
         cause: "git-error",
         step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+        why,
       });
+      expect(await stopShown(repo, resumed.state.id)).toBe(
+        `stop: terminal (git-error): gate ${JSON.stringify(gate)} (iteration 1): ${why}`,
+      );
       expect(resumed.state.inFlight).toBeNull();
       expect(resumed.state.steps).toHaveLength(3);
       expect(readFileSync(marker, "utf8")).toBe("ran\n");
@@ -577,7 +638,7 @@ describe("a squash that fails", () => {
         `not squashed: pharn-loop resume ${id}\n` +
           // `git branch -D` writes it.
           "git directory: written since the run's first agent turn: config: read them before you run git here, a push included\n" +
-          `${testIntegrityLines(state)}${gateSandboxLine(state)}${configLines(state)}${testFirstLines(state)}`,
+          `${testIntegrityLines(state)}${gateSandboxLine(state)}${configLines(state)}${testFirstLines(state)}${swapLines(state)}`,
       ),
     ).toBe(true);
     expect(result.stderr).toContain(
@@ -728,7 +789,7 @@ describe("resume refuses", () => {
     writeRunState(repo, { ...readRunState(repo, id), version: 28 } as unknown as RunState);
     const before = readFileSync(statePath(repo, id), "utf8");
     const reason =
-      "cannot read its state: version is 28, not 32: the pharn-loop that started the run can go on with it or clean it, " +
+      `cannot read its state: version is 28, not ${STATE_VERSION}: the pharn-loop that started the run can go on with it or clean it, ` +
       "or remove it by hand as docs/LIMITS.md says";
     expect(await resumeRun(id, fixturePorts(repo))).toEqual({ kind: "refused", reason });
     expect(await runCli(["resume", id], repo)).toEqual({
@@ -814,6 +875,7 @@ describe("pharn-loop resume, in process", () => {
       phase: "build",
       stop: null,
       squash: null,
+      swap: null,
       driverPid: sleeper.pid,
       driverStart: processStart(sleeper.pid),
     });
@@ -837,6 +899,30 @@ describe("pharn-loop resume, in process", () => {
     rmSync(lockPath(join(repo.dir, ".git"), id), { recursive: true });
     expect((await runCli(["resume", id], repo)).code).toBe(EXIT_OK);
   });
+
+  // Root writes in any directory; CI runners are not root.
+  test.skipIf(process.getuid?.() === 0)(
+    "resume and clean refuse where the run's lock cannot be written, say why, and change nothing; resume goes on once it can (CORE-1641)",
+    async () => {
+      const { repo, id } = await startAndKill(4, "before-step");
+      const before = readRunState(repo, id);
+      const lock = lockPath(join(repo.dir, ".git"), id);
+      mkdirSync(lock, { recursive: true });
+      chmodSync(lock, 0o555);
+      onTestFinished(() => chmodSync(lock, 0o755));
+      const why = `the system refuses to write in the run's lock directory ${lock} (EACCES), because of the owner and mode of that directory or of one above it, or as a sandbox can: run this command outside that one. With no sandbox here, the owner and mode are for a person to change\n`;
+      for (const command of ["resume", "clean"]) {
+        const refused = { code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}` };
+        expect(await runCli([command, id], repo)).toEqual(refused);
+      }
+      const all = await runCli(["clean"], repo);
+      expect(all.code).toBe(EXIT_STOPPED);
+      expect(all.stderr).toBe(`pharn-loop: cannot clean run ${id}: ${why}`);
+      expect(readRunState(repo, id)).toEqual(before);
+      chmodSync(lock, 0o755);
+      expect((await runCli(["resume", id], repo)).code).toBe(EXIT_OK);
+    },
+  );
 
   test("says when the run had already stopped", async () => {
     const { repo, id } = await startAndKill(3, "before-result");
@@ -931,6 +1017,31 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(existsSync(readRunState(repo, id).root)).toBe(true);
   });
+
+  test.runIf(process.platform === "darwin")(
+    "during an agent turn, resumed inside a sandbox where ps does not start: the run ends terminal, and says to start a new one outside it",
+    async () => {
+      const repo = driverRepo({ ".pharn/loop.json": '{ "gateSandbox": false }\n' });
+      onTestFinished(repo.cleanup);
+      const marker = markerPath();
+      const stub = writeScenario({ steps: [{ hang: marker }] });
+      onTestFinished(stub.cleanup);
+      const args = ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE];
+      const id = await startAndKillBinary(repo, args, marker);
+
+      const inside = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"];
+      const resumed = await runBinary(["resume", id], repo, repo.env, ":", inside);
+      expect(resumed.code).toBe(EXIT_STOPPED);
+      const stop =
+        "stop: terminal (interrupted-agent-turn): build (iteration 1): it cannot tell whether its step build (iteration 1) " +
+        "left something running: ps does not start here, as in a sandbox, and what runs outside that one can be hidden. " +
+        "This run does not go on: outside that sandbox, end what is not yours, then start a new run\n";
+      expect(resumed.stdout).toContain(stop);
+      // A resume outside it goes on from nothing.
+      expect(pharnLoop(repo, "resume", id).stdout).toContain(`run ${id} had already stopped\n${stop}`);
+    },
+    60_000,
+  );
 
   test("a driver killed alone leaves its agent turn running: status names it and resume waits for it", async () => {
     const repo = driverRepo({ "code.txt": "ok\n" });
@@ -1047,6 +1158,96 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     expect(resumed.stdout).toContain("stop: terminal (interrupted-agent-turn): build (iteration 1)\n");
   });
 
+  // The driver waits in such a git, with no handler of its own running, so the end of the driver is what ends it.
+  test.each([
+    ["SIGTERM", "while it reads the work tree after a turn", READS_TREE, INTERRUPTED],
+    ["SIGKILL", "while it reads the work tree after a turn", READS_TREE, INTERRUPTED],
+    ["SIGTERM", "during a round's checkout", CHECKS_OUT, "stop: green (gate-passed): gate (iteration 1)\n"],
+  ] as const)("%s to the driver %s ends git and the filter it runs (CORE-1606)", async (signal, _, hangs, stop) => {
+    const { repo, marker, flag, turn } = hangingCrypt(hangs);
+    const { driver, exited, id } = await startUntil(
+      repo,
+      ["--agent-command", turn, "--gate", WRITES_COVERAGE, "--max-iter", "1"],
+      marker,
+      // The round at entry, the turn and its commit go before.
+      30_000,
+    );
+    const pids = readFileSync(marker, "utf8").trim().split(" ").map(Number);
+    onTestFinished(() => {
+      // The group of the git, and with it the filter, when it leads one; and each by itself.
+      for (const pid of pids) killGroupOf(pid);
+      spawnSync("kill", ["-9", ...pids.map(String)]);
+    });
+    // The filter, the git that started it, and what the filter started.
+    expect(pids.map((pid) => isAlive(pid))).toEqual([true, true, true]);
+    driver.kill(signal);
+    expect(await exited).toEqual([null, signal]);
+    await waitFor(() => !pids.some((pid) => isAlive(pid)), "git, its filter and what that started to be gone");
+    rmSync(flag);
+    expect(pharnLoop(repo, "resume", id).stdout).toContain(stop);
+  });
+
+  // Nothing ever writes to it, so git waits for it until something ends git.
+  const PLANTS = "mkdir sub && touch sub/a.txt && mkfifo sub/.gitignore";
+  test.each([
+    ["an agent turn", PLANTS, "true"],
+    ["a gate command", "true", `[ ! -e feature.txt ] || { ${PLANTS}; }`],
+  ])(
+    "SIGTERM to the driver ends it and the git that waits for a FIFO which %s left as a .gitignore (CORE-1606)",
+    async (_, turn, gate) => {
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      // With a clean filter the commit of the turn lists the files git does not track once more.
+      repo.git("config", "filter.x.clean", "cat");
+      const marker = markerPath();
+      const marks = `if [ -p sub/.gitignore ]; then touch ${shellQuote(marker)}; fi`;
+      const agent = `echo built > feature.txt; ${turn}; ${marks}`;
+      const gates = `${WRITES_COVERAGE} && { ${gate}; } && ${marks}`;
+      const { driver, exited } = await startUntil(repo, ["--agent-command", agent, "--gate", gates], marker, 30_000);
+      const pids = await waitingBelow(driver.pid as number);
+      onTestFinished(() => void spawnSync("kill", ["-9", ...pids.map(String)]));
+      driver.kill("SIGTERM");
+      expect(await exited).toEqual([null, "SIGTERM"]);
+      await waitFor(
+        () => !pids.some((pid) => isAlive(pid)),
+        "the git that waits, and what stands beside it, to be gone",
+      );
+    },
+  );
+
+  test("SIGTERM to the driver does not stop the git that takes the run's branch back from its squash (CORE-1668)", async () => {
+    const repo = driverRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    const marker = markerPath();
+    const [made, go] = [`${marker}.new`, `${marker}.go`];
+    // Once the branch moved, main leads to it, so the look does not pass. What takes it back waits until the driver is gone.
+    const then =
+      `cd ${shellQuote(join(repo.dir, ".git"))} && ` +
+      "b=$(git for-each-ref --format='%(refname)' refs/heads/pharn-loop) && git symbolic-ref refs/heads/main \"$b\"";
+    const waits =
+      `echo $$ > ${shellQuote(made)}; mv ${shellQuote(made)} ${shellQuote(marker)}; ` +
+      `until [ -e ${shellQuote(go)} ]; do sleep 0.05; done`;
+    const env = gitThatSquashes(repo, then, waits);
+    const stub = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
+    onTestFinished(stub.cleanup);
+    const args = ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE];
+    // A whole run comes before the marker, and a CI runner can be slow.
+    const { driver, exited, id } = await startUntil({ ...repo, env }, args, marker, 90_000);
+    const pid = Number(readFileSync(marker, "utf8"));
+    onTestFinished(() => {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    const { branch, steps } = readRunState(repo, id);
+    const at = (): string => repo.git("rev-parse", `refs/heads/${branch}`).trim();
+    const tip = steps.at(-1)?.commit as string;
+    expect(at()).not.toBe(tip);
+    driver.kill("SIGTERM");
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    writeFileSync(go, "");
+    await waitFor(() => at() === tip, "the branch to be back at the run's last commit");
+    expect(pharnLoop(repo, "status", id).stdout).toContain(`\nnot squashed: pharn-loop resume ${id}\n`);
+  }, 150_000);
+
   test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {
     const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
@@ -1115,6 +1316,13 @@ async function startAndKillBinary(repo: FixtureRepo, args: string[], marker: str
 
 /** Starts `pharn-loop run` as its own process group and waits for `marker` and for the step's process id in the state. */
 async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
+  const started = await startUntil(repo, args, marker);
+  await waitFor(() => readRunState(repo, started.id).inFlight?.pid != null, "the step's process id in the state");
+  return { ...started, stepPid: readRunState(repo, started.id).inFlight?.pid as number };
+}
+
+/** Starts `pharn-loop run` as its own process group and waits for `marker`: the round at entry goes before, 5 s on a slow machine. */
+async function startUntil(repo: FixtureRepo, args: string[], marker: string, timeoutMs = 30_000) {
   // The built binary calls the pinned pharn-guard itself, on the coverage report the gate commands write.
   const driver = spawn(process.execPath, [BIN, "run", "Remove the bug", "--coverage", TEST_COVERAGE, ...args], {
     cwd: repo.dir,
@@ -1128,13 +1336,65 @@ async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
     killGroup(driver);
     killRecordedSteps(repo);
   });
-  await waitFor(() => existsSync(marker), "the step to start");
+  await waitFor(() => existsSync(marker), "the step to start", timeoutMs);
 
   const [id] = readdirSync(fixtureRunsDir(repo));
   if (id === undefined) throw new Error("no run directory");
-  await waitFor(() => readRunState(repo, id).inFlight?.pid != null, "the step's process id in the state");
-  const stepPid = readRunState(repo, id).inFlight?.pid as number;
-  return { driver, exited, id, stepPid };
+  return { driver, exited, id };
+}
+
+/** What runs below the process `driver`, once a git there that lists or stages files has run for half a second: it waits. */
+async function waitingBelow(driver: number): Promise<number[]> {
+  const since = new Map<number, number>();
+  const below = new Set<number>();
+  await waitFor(() => {
+    below.clear();
+    below.add(driver);
+    const seen = spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).stdout.split("\n");
+    const rows = seen.map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? []);
+    for (let size = 0; size !== below.size; ) {
+      size = below.size;
+      for (const [, pid, parent] of rows) if (below.has(Number(parent))) below.add(Number(pid));
+    }
+    below.delete(driver);
+    const gits = rows.filter(([, pid, , command = ""]) => {
+      return below.has(Number(pid)) && /^\S*git .*(?: ls-files | add )/.test(command);
+    });
+    return gits.some(([, pid]) => {
+      const first = since.get(Number(pid)) ?? Date.now();
+      since.set(Number(pid), first);
+      return Date.now() - first > 500;
+    });
+  }, "a git of the driver that waits");
+  return [...below];
+}
+
+const INTERRUPTED = "stop: terminal (interrupted-agent-turn): build (iteration 1)\n";
+/** Which calls of git-crypt hang, as a pattern of a shell's `case` for its first argument and the index of its git. */
+const READS_TREE = "clean:*pharn-loop-index-*";
+const CHECKS_OUT = "smudge:*";
+
+/**
+ * A repository with a file under git-crypt, whose turn writes one more and touches that one. From the end of the turn on, as
+ * long as `flag` is there, each git-crypt that `hangs` names writes the ids of itself, of its git and of a process it
+ * started to `marker`, and does not end.
+ */
+function hangingCrypt(hangs: string) {
+  const repo = driverRepo({ "code.txt": "ok\n", ".gitattributes": "secret.txt filter=git-crypt\n" });
+  onTestFinished(repo.cleanup);
+  installFakeCrypt(repo, { "secret.txt": "secret\n" });
+  const program = join(dirname(repo.dir), "bin/git-crypt");
+  renameSync(program, `${program}.real`);
+  const marker = markerPath();
+  const flag = `${marker}.flag`;
+  const script =
+    `if [ -e ${shellQuote(flag)} ]; then case "$1:$GIT_INDEX_FILE" in ${hangs}) sleep 600 & ` +
+    `echo $$ $PPID $! > ${shellQuote(`${marker}.new`)}; mv ${shellQuote(`${marker}.new`)} ${shellQuote(marker)}; wait;; ` +
+    `esac; fi\nexec ${shellQuote(`${program}.real`)} "$@"\n`;
+  writeFileSync(program, `#!/bin/sh\n${script}`, { mode: 0o755 });
+  // A time later than any index has git read the file again.
+  const turn = `echo built > feature.txt; touch -t 203001010000 secret.txt; touch ${shellQuote(flag)}`;
+  return { repo, marker, flag, turn };
 }
 
 /** Kills the process group of every step the runs of `repo` record in flight. */

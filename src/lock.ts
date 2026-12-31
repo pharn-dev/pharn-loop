@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE, FILE_MODE, readRegularFile } from "./driver/run-store.js";
+import { writing } from "./refused-write.js";
 
 // One process at a time for a run. Each run has its own lock, so runs in one repository go on side by side, each in its
 // own worktree. `run`, `resume`, `answer` and `clean` take the run's lock before they look at the run and hold it until
@@ -37,7 +38,7 @@ export function acquireLock(
   holder: Holder,
   isAlive: (pid: number, start: string | null) => boolean,
 ): LockResult {
-  mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  writingLock(dir, () => mkdirSync(dir, { recursive: true, mode: DIR_MODE }));
   const text = JSON.stringify(holder);
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const top = highest(dir);
@@ -98,11 +99,17 @@ function highest(dir: string): number {
   return top;
 }
 
+/** Does `write` in the directory `dir` of a lock, or says why it cannot be done there. */
+function writingLock<T>(dir: string, write: () => T): T {
+  return writing(`the run's lock directory ${dir}`, "run this command outside that one", write);
+}
+
 /** Creates `path` holding `text`, unless it exists. Written to a file of its own and linked, it appears whole or not at all. */
 function createNew(path: string, text: string): boolean {
   const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(temp, text, { mode: FILE_MODE, flag: "wx" });
+  writingLock(dirname(path), () => writeFileSync(temp, text, { mode: FILE_MODE, flag: "wx" }));
   try {
+    // Not in writingLock: a file system that has no links gives EPERM too, and that is no sandbox.
     linkSync(temp, path);
     return true;
   } catch (error) {

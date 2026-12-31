@@ -1,7 +1,7 @@
 name: Claude Code MCP
 
 # Runs measurements/claude-code-mcp.mjs on a GitHub-hosted Linux VM against the Claude Code version the adapter supports
-# (README): with the adapter's arguments, Claude Code must start no MCP server that a repository, the user's settings or
+# (docs/agents.md): with the adapter's arguments, Claude Code must start no MCP server that a repository, the user's settings or
 # a plugin names; and where an organization deploys a managed-mcp.json, which needs root and so is measured here and not
 # on a workstation, it must start and start only the file's servers. The runs use an invalid API key: the servers start
 # before the first model call, so no account and no secret is needed.

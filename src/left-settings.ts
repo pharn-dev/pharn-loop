@@ -1,9 +1,11 @@
 import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { LeftRef } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { makeDirDurably, readRegularFile, replaceFile } from "./driver/run-store.js";
 import { checkSettings, type GitSetting } from "./driver/state.js";
 import { gitSettings, type SettingChange, settingChanges } from "./gate/git-settings.js";
+import { stillThere } from "./gate/refs.js";
 import { worktreeEnv } from "./git.js";
 import { sealsDir } from "./run-seal.js";
 
@@ -15,8 +17,15 @@ import { sealsDir } from "./run-seal.js";
 // until a person undoes it or takes it as theirs (`pharn-loop git-settings accept`). It is held against what was there before
 // the turn, not against what the run left: a hook that a turn wrote can change itself once the person's own git starts it.
 //
-// When it goes: once nothing of the run runs and a whole comparison finds nothing, or once a person took what they were
-// shown. Nothing else removes it: not a step that was not compared, nor a list of what the run changed. A turn can hide one
+// A run beside this one asks the same just before its own first turn, once it has read its record, and so while this one still
+// goes on (CORE-1626): what a turn of this run set by then is in that record.
+//
+// A run that ends keeps there too the refs it left holding part of its change (CORE-1611): the next one would record them as
+// a person's. Those are held against what the run left, and count while git still finds them there. A list of every ref that
+// moved would have the next `run` refuse after each fetch and each commit of a person's.
+//
+// When it goes: once nothing of the run runs, a whole comparison finds nothing and none of those refs is there, or once a
+// person took what they were shown. Nothing else removes it: not a step that was not compared, nor a list of what the run changed. A turn can hide one
 // change behind another, as a hook in a directory that nobody may list, so such a list would not be whole.
 //
 // Where: `<run id>.git-settings.json` beside the run's seal (run-seal.ts), outside the repository, where an agent's sandbox
@@ -26,7 +35,14 @@ import { sealsDir } from "./run-seal.js";
 // writes it again from memory before each step and at the run's end, so that helps only one that ends the driver too.
 
 /** The version of the file's form, and of what `gitSettings` gives: its names, and what each hash is of. */
-export const KEPT_VERSION = 1;
+export const KEPT_VERSION = 3;
+
+/** True for one of the refs such a file keeps: an id, and no name with a line break, which git would take for two. */
+const isLeftRef = (value: unknown): value is LeftRef => {
+  const { ref, is, name, says } = (value ?? {}) as Record<string, unknown>;
+  const texts = [ref, is, name, says].every((text) => typeof text === "string" && text !== "");
+  return texts && !/[\n\0]/.test(ref as string) && /^[0-9a-f]{40,64}$/.test(is as string);
+};
 
 /** What a file of this kind has after the run's id. A run's seal has no such name, and the run store lists none of these. */
 const END = ".git-settings.json";
@@ -38,31 +54,40 @@ interface Kept {
   ended: boolean;
   /** What was there before the run's first agent turn. */
   before: Record<string, GitSetting>;
+  /**
+   * The refs that hid part of the run's change once it ended, or as it stopped for them; none before. "unreadable" when git
+   * could not say which did.
+   */
+  refs: LeftRef[] | "unreadable";
 }
 
 export interface LeftSettings {
   /**
    * Keeps for run `id` what is there now, or what it kept already, when it goes on. Called again, it writes the same
-   * again: a turn can have removed or rewritten the file. Rejects when it cannot.
+   * again: a turn can have removed or rewritten the file. `refs` are those that hide part of the change of a run that is about
+   * to stop for them, so that they are kept also when its driver is killed before `close`. Rejects when it cannot.
    */
-  open: (id: string) => Promise<void>;
+  open: (id: string, refs?: readonly LeftRef[]) => Promise<void>;
   /**
-   * Ends what `open` kept: removes it when nothing differs. `mayStillRun` says whether something of the run may still run,
-   * and so change them later: it then stays. Never rejects.
+   * Ends what `open` kept, with `refs`, those that hide part of the run's change: removes it when nothing differs and there
+   * is none of those. `mayStillRun` says whether something of the run may still run, and so change them later: it then stays,
+   * as it does with refs that nobody could read. True when nothing differs and nothing can change it later. Never rejects.
    */
-  close: (id: string, mayStillRun: boolean) => Promise<void>;
+  close: (id: string, mayStillRun: boolean, refs?: readonly LeftRef[] | "unreadable") => Promise<boolean>;
   /** The runs that kept something, oldest first. Throws when nothing can say so. */
   runs: () => string[];
   /** What run `id` kept, or null when it kept nothing. Throws when that cannot be read. */
-  found: (id: string) => { ended: boolean; before: Record<string, GitSetting> } | null;
+  found: (id: string) => Pick<Kept, "ended" | "before" | "refs"> | null;
+  /** Those of `refs`, what a run kept, by which git still finds what that run left there. Rejects when git cannot say. */
+  refsThere: (refs: readonly LeftRef[]) => Promise<LeftRef[]>;
   /**
    * What is there now and is not as `before` holds it. Rejects when git cannot read the repository and, with `whole`, when
    * nobody may read or list something there: it would be named, and what it holds would not.
    */
   changes: (before: Record<string, GitSetting>, whole?: boolean) => Promise<SettingChange[]>;
   /**
-   * All that is there now, each in a line for people, for a person whose run's file cannot be read. Rejects as `changes`
-   * with `whole`.
+   * All that is there now but what starts nothing, each in a line for people, for a person whose run's file cannot be read:
+   * also each file that a setting or a variable names (CORE-1670). Rejects as `changes` with `whole`.
    */
   all: () => Promise<string[]>;
   /** Removes what run `id` kept, whatever is in its place. */
@@ -112,10 +137,11 @@ export function leftSettings(
       throw error;
     }
     try {
-      const { version, run, ended, before } = JSON.parse(bytes.toString("utf8"));
+      const { version, run, ended, before, refs } = JSON.parse(bytes.toString("utf8"));
       if (version !== KEPT_VERSION || run !== id || typeof ended !== "boolean") throw new Error("another form");
       checkSettings(before, "before");
-      return { version, run, ended, before };
+      if (refs !== "unreadable" && !(Array.isArray(refs) && refs.every(isLeftRef))) throw new Error("another form");
+      return { version, run, ended, before, refs };
     } catch {
       throw new Error(`${pathOf(id)} is not one this pharn-loop writes`);
     }
@@ -123,24 +149,27 @@ export function leftSettings(
   const drop = (id: string): void => rmSync(pathOf(id), { force: true, recursive: true });
 
   return {
-    open: async (id) => {
+    open: async (id, refs = []) => {
       const before = (opened.get(id) ?? found(id))?.before ?? (await read());
-      const kept: Kept = { version: KEPT_VERSION, run: id, ended: false, before };
+      const kept: Kept = { version: KEPT_VERSION, run: id, ended: false, before, refs: [...refs] };
       write(kept);
       opened.set(id, kept);
     },
-    close: async (id, mayStillRun) => {
+    close: async (id, mayStillRun, refs = []) => {
       try {
         const kept = opened.get(id);
         if (kept === undefined) throw new Error("this run kept none");
         // Written first: it stays when the comparison fails.
-        write({ ...kept, ended: !mayStillRun });
-        if (!mayStillRun && (await changes(kept.before)).length === 0) drop(id);
+        write({ ...kept, ended: !mayStillRun, refs: refs === "unreadable" ? refs : [...refs] });
+        if (refs === "unreadable" || mayStillRun || (await changes(kept.before)).length > 0) return false;
+        if (refs.length === 0) drop(id);
+        return true;
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
         say(
           `pharn-loop: cannot tell whether the git settings are as this run found them, and the next run asks: ${why}\n`,
         );
+        return false;
       }
     },
     runs: () => {
@@ -161,12 +190,12 @@ export function leftSettings(
         .sort();
     },
     found,
+    refsThere: (refs) => stillThere(commonDir, worktreeEnv(env), refs),
     changes,
     all: async () =>
-      Object.entries(await read({}, true))
-        // A sample hook, or another worktree: none of them starts anything.
-        .filter(([, { passes }]) => passes !== "added or removed")
-        .map(([name, { shows }]) => `${name}: ${shows}`),
+      Object.entries(await gitSettings(commonDir, worktreeEnv(env), { shared: true, record: true, list: true })).map(
+        ([name, { shows }]) => `${name}: ${shows}`,
+      ),
     drop,
   };
 }

@@ -1,6 +1,7 @@
 // The stops and causes are closed lists, and the state validator refuses any value that is not in them.
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { parseState, StateError, validateState } from "../../src/driver/state.js";
+import { parseState, STATE_VERSION, StateError, validateState } from "../../src/driver/state.js";
 import { CAUSES, isCause, isStop, STOPS, stopReason } from "../../src/driver/stops.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
@@ -19,6 +20,24 @@ const left = (more: Record<string, unknown>): Record<string, unknown> => ({
 
 const USAGE = { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 0, costUsd: 0.5 };
 
+describe("why a run stopped", () => {
+  const stopped = (more: Record<string, unknown>) =>
+    sampleState({
+      phase: "stopped",
+      stop: { stop: "terminal", cause: "git-error", step: "build (iteration 1)", ...more },
+      steps: [sampleStep({ kind: "build", iteration: 1 })],
+    });
+
+  test("is kept with a git-error, and a state of a run that recorded none is read too (CORE-1659)", () => {
+    expect(validateState(stopped({ why: "bad object" })).stop?.why).toBe("bad object");
+    expect(validateState(stopped({})).stop?.why).toBeUndefined();
+  });
+
+  test("is a text", () => {
+    expect(() => validateState(stopped({ why: 1 }))).toThrow(StateError);
+  });
+});
+
 describe("the closed lists", () => {
   test("the stops are exactly the five of the design", () => {
     expect([...STOPS]).toEqual(["green", "cap", "terminal", "needs-person", "blocked-at-entry"]);
@@ -29,6 +48,16 @@ describe("the closed lists", () => {
       expect(isCause(cause), cause).toBe(true);
       expect(isStop(stop), `${cause} -> ${stop}`).toBe(true);
     }
+  });
+
+  test("docs/stops.md has a row for each cause but the green one, under its stop", () => {
+    const page = readFileSync(new URL("../../docs/stops.md", import.meta.url), "utf8");
+    const rows = page.split(/^## /m).flatMap((section) => {
+      const stop = /^`([\w-]+)`/.exec(section)?.[1];
+      return [...section.matchAll(/^\| `([\w-]+)` /gm)].flatMap(([, cause]) => (stop ? [`${cause} -> ${stop}`] : []));
+    });
+    const causes = Object.entries(CAUSES).filter(([, stop]) => stop !== "green");
+    expect(rows.sort()).toEqual(causes.map(([cause, stop]) => `${cause} -> ${stop}`).sort());
   });
 
   test.each([["red"], ["Green"], [""], [null], [1]])("%j is not a stop", (value) => {
@@ -95,6 +124,10 @@ describe("the closed lists", () => {
 /** A file of the base that a filter converts, as the state records it. */
 const CONVERTED = { filter: "git-crypt", blob: "ab".repeat(20), sha256: "cd".repeat(32), size: 6 };
 
+/** What the refusal of a state of `version` says, whatever the version is now. */
+const notNow = (version: number, then = ""): RegExp => new RegExp(`version is ${version}, not ${STATE_VERSION}${then}`);
+const LEFT_TO_DO = ": the pharn-loop that started the run can go on with it or clean it, or remove it by hand";
+
 describe("validateState", () => {
   test("accepts a running state, one in setup and a stopped one", () => {
     expect(validateState(sampleState())).toEqual(sampleState());
@@ -104,12 +137,14 @@ describe("validateState", () => {
       phase: "stopped",
       stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
       squash: "0123456789abcdef0123456789abcdef01234567",
+      swap: { kind: "off", why: "no-test-command" },
     });
     expect(validateState(squashed)).toEqual(squashed);
     const stopped = sampleState({
       phase: "stopped",
       steps: [sampleStep(), sampleStep({ seq: 2, exitCode: null, spawnError: "spawn sh ENOENT" })],
       stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
+      swap: { kind: "off", why: "not-one-command" },
       inFlight: {
         seq: 3,
         kind: "build",
@@ -171,90 +206,62 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 32/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 32/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 32/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 32/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 32/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 32/],
-    [
-      "version 10, from before a run could stop on an agent it does not start",
-      { version: 10 },
-      /version is 10, not 32/,
-    ],
-    [
-      "version 11, from before a run compared the gate's definition with its base",
-      { version: 11 },
-      /version is 11, not 32/,
-    ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 32/],
-    [
-      "version 13, from before the check ran test integrity in block mode with a policy",
-      { version: 13 },
-      /version is 13, not 32/,
-    ],
-    [
-      "version 14, from before a check held the coverage report against the base round's",
-      { version: 14 },
-      /version is 14, not 32/,
-    ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 32/],
-    [
-      "version 16, from before a step recorded the files a gate command changed",
-      { version: 16 },
-      /version is 16, not 32/,
-    ],
+    ["version 1, from before runs had a worktree", { version: 1 }, notNow(1)],
+    ["version 5, from before a step recorded what was red", { version: 5 }, notNow(5)],
+    ["version 6, from before a run named JUnit files", { version: 6 }, notNow(6)],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, notNow(7)],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, notNow(8)],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, notNow(9)],
+    ["version 10, from before a run could stop on an agent it does not start", { version: 10 }, notNow(10)],
+    ["version 11, from before a run compared the gate's definition with its base", { version: 11 }, notNow(11)],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, notNow(12)],
+    ["version 13, from before the check ran test integrity in block mode with a policy", { version: 13 }, notNow(13)],
+    ["version 14, from before a check held the coverage report against the base round's", { version: 14 }, notNow(14)],
+    ["version 15, from before a run could write its tests first", { version: 15 }, notNow(15)],
+    ["version 16, from before a step recorded the files a gate command changed", { version: 16 }, notNow(16)],
     [
       "version 17, from before a run compared submodules with the commit that records them",
       { version: 17 },
-      /version is 17, not 32/,
+      notNow(17),
     ],
     [
       "version 18, from before a step recorded the files a gate command wrote and put back",
       { version: 18 },
-      /version is 18, not 32/,
+      notNow(18),
     ],
-    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 32/],
-    [
-      "version 20, from before a run recorded the submodules that are not checked out",
-      { version: 20 },
-      /version is 20, not 32/,
-    ],
-    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 32/],
-    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 32/],
-    [
-      "version 23, from before a run kept the digest of the base round's coverage report",
-      { version: 23 },
-      /version is 23, not 32/,
-    ],
-    ["version 24, from before a run recorded the filters of its base", { version: 24 }, /version is 24, not 32/],
+    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, notNow(19)],
+    ["version 20, from before a run recorded the submodules that are not checked out", { version: 20 }, notNow(20)],
+    ["version 21, from before each round started from the commit alone", { version: 21 }, notNow(21)],
+    ["version 22, from before a run kept the git it started with", { version: 22 }, notNow(22)],
+    ["version 23, from before a run kept the digest of the base round's coverage report", { version: 23 }, notNow(23)],
+    ["version 24, from before a run recorded the filters of its base", { version: 24 }, notNow(24)],
     [
       "version 25, from before a run recorded the submodules whose files are not as committed",
       { version: 25 },
-      /version is 25, not 32/,
+      notNow(25),
     ],
-    [
-      "version 26, from before a run recorded what a sparse submodule leaves out",
-      { version: 26 },
-      /version is 26, not 32/,
-    ],
+    ["version 26, from before a run recorded what a sparse submodule leaves out", { version: 26 }, notNow(26)],
     [
       "version 27, from before a run recorded the submodules where git tracks other files than their commits hold",
       { version: 27 },
-      /version is 27, not 32/,
+      notNow(27),
     ],
     [
       "version 28, from before a run recorded the person's replace refs, which says what to do with the run",
       { version: 28 },
-      /version is 28, not 32: the pharn-loop that started the run can go on with it or clean it, or remove it by hand/,
+      notNow(28, LEFT_TO_DO),
     ],
     [
       "version 29, from before a run recorded the repository's hooks and git settings",
       { version: 29 },
-      /version is 29, not 32: the pharn-loop that started the run can go on with it or clean it, or remove it by hand/,
+      notNow(29, LEFT_TO_DO),
     ],
-    ["version 30, from before a run recorded what its steps are marked with", { version: 30 }, /version is 30, not 32/],
-    ["version 31, from before a run recorded where the refs lead", { version: 31 }, /version is 31, not 32/],
+    ["version 30, from before a run recorded what its steps are marked with", { version: 30 }, notNow(30)],
+    ["version 31, from before a run recorded where the refs lead", { version: 31 }, notNow(31)],
+    ["version 32, from before a run kept which refs moved", { version: 32 }, notNow(32)],
+    ["version 33, from before a run recorded what info/exclude names", { version: 33 }, notNow(33)],
+    ["version 34, from before a run kept where an earlier run found the refs", { version: 34 }, notNow(34)],
+    ["version 35, from before a run ran the swap check", { version: 35 }, notNow(35)],
     ["no mark of its steps", { stepMark: undefined }, /stepMark is not a whole number/],
     ["a mark that is no whole number", { stepMark: 6.5 }, /stepMark is not a whole number/],
     ["a list of processes a step left with none", left({ left: [] }), /stop\.left is not a list of processes/],
@@ -589,8 +596,26 @@ describe("validateState", () => {
       { refsBeforeTurns: { "refs/heads/main": "main" } },
       /refsBeforeTurns has an entry that is not a ref and an id: "refs\/heads\/main"/,
     ],
+    ["no word of the refs an earlier run found elsewhere", { refsEarlier: undefined }, /refsEarlier is not a list/],
+    ...[
+      { ref: "", names: ["v1"], was: null, led: null },
+      { ref: "a\nb", names: ["v1"], was: null, led: null },
+      { ref: "refs/tags/v1", was: null, led: null },
+      { ref: "refs/tags/v1", names: [], was: null, led: null },
+      { ref: "refs/tags/v1", names: [""], was: null, led: null },
+      { ref: "refs/tags/v1", names: ["a\nb"], was: null, led: null },
+      { ref: "refs/tags/v1", names: ["v1"], was: "main", led: null },
+      { ref: "refs/tags/v1", names: ["v1"], was: null },
+      { ref: "refs/tags/v1", names: ["v1"], was: null, led: null, inHistory: false },
+    ].map((wrong): [string, Record<string, unknown>, RegExp] => [
+      `${JSON.stringify(wrong)} for one of those`,
+      { refsEarlier: [wrong] },
+      /refsEarlier\[0\] is not a ref and where it led/,
+    ]),
     ["no word of the refs that hide the change", { refChanges: undefined }, /refChanges is not a list/],
     ["one of those that is no text", { refChanges: [1] }, /refChanges\[0\] is not a (text|string)/],
+    ["no word of the refs that moved", { refsMoved: undefined }, /refsMoved is not a list/],
+    ["one of those that is no text", { refsMoved: [null] }, /refsMoved\[0\] is not a (text|string)/],
     ["a squash that is not a string", { squash: 1 }, /squash is not a string/],
     ["a squash on a run that has not stopped", { squash: "abc" }, /did not stop green/],
     [
@@ -967,7 +992,12 @@ describe("validateState", () => {
       },
       gitSettingChanges: ['git setting "core.pager": was "less" in ".git/config"; is not there'],
       refsBeforeTurns: { "refs/heads/main": "a".repeat(40), "origin/main": "b".repeat(64) },
+      refsEarlier: [
+        { ref: "refs/heads/main", names: ["heads/main", "main"], was: "c".repeat(40), led: "c".repeat(40) },
+        { ref: "refs/tags/v1", names: ["refs/tags/v1"], was: null, led: null, inHistory: true },
+      ],
       refChanges: ['git ref "refs/heads/main": was not there; is x, which holds the commit x of the run\'s branch'],
+      refsMoved: ['"refs/heads/main" (was x, is y)', "2 other refs, as git fetch moves remote-tracking ones"],
       steps: [
         sampleStep({ kind: "build", iteration: 1, unrecordedSubmodules: [] }),
         sampleStep({ seq: 2, kind: "setup", iteration: 1, unrecordedSubmodules: ["lib"] }),
@@ -1224,5 +1254,163 @@ describe("parseState", () => {
 
   test("refuses text that is not JSON", () => {
     expect(() => parseState("{")).toThrow(/^not JSON: /);
+  });
+});
+
+describe("validateState: the swap check", () => {
+  const GREEN = { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" } as const;
+  const OUTCOMES = { "assertion-failed": 1, "exception-failed": 0, passed: 2, "cannot-run": 0, indeterminate: 0 };
+  /** A summary of a swap report, with `fields` replaced. */
+  function summary(fields: Record<string, unknown> = {}) {
+    return {
+      result: "proof",
+      reason: null,
+      runner: "vitest",
+      lockfileChanged: false,
+      outcomes: { ...OUTCOMES },
+      truncated: false,
+      ...fields,
+    } as const;
+  }
+  const SWAP_STEP = sampleStep({ kind: "swap", iteration: 1, command: "test", swap: summary() as never });
+  /** A run stopped green after its swap check ended with `swap`. */
+  function greenWith(swap: unknown) {
+    return { phase: "stopped", stop: GREEN, steps: [SWAP_STEP], swap } as never;
+  }
+
+  test.each<[string, object]>([
+    ["green, with the swap check off", greenWith({ kind: "off", why: "no-test-command" })],
+    ["green, with the swap check off for a file in a filter", greenWith({ kind: "off", why: "filtered-file" })],
+    ["green, with a proof", greenWith({ kind: "checked", ...summary() })],
+    [
+      "green, with no-proof and its reason",
+      greenWith({ kind: "checked", ...summary({ result: "no-proof", reason: "cannot-run" }) }),
+    ],
+    [
+      "stopped for a person on tests-do-not-detect-change after the swap check",
+      {
+        phase: "stopped",
+        stop: { stop: "needs-person", cause: "tests-do-not-detect-change", step: "s" },
+        steps: [SWAP_STEP],
+        swap: { kind: "checked", ...summary({ result: "tests-do-not-detect-change" }) },
+      },
+    ],
+    [
+      "stopped by the look at what git shows after its swap check",
+      {
+        phase: "stopped",
+        stop: { stop: "terminal", cause: "git-error", step: "s" },
+        steps: [SWAP_STEP],
+        swap: { kind: "checked", ...summary() },
+      },
+    ],
+    ...(["gate-command-changed", "gate-changed-files"] as const).map(
+      (cause): [string, object] =>
+        [
+          `stopped ${cause} by the swap check, with no result settled`,
+          {
+            phase: "stopped",
+            stop: { stop: "needs-person", cause, step: "s" },
+            steps: [{ ...SWAP_STEP, gateChanges: ['file "a"'], changedFiles: ["b"], writtenFiles: [] }],
+          },
+        ] satisfies [string, object],
+    ),
+    [
+      "at the swap check",
+      {
+        phase: "swap",
+        iteration: 1,
+        gateTimeoutsMs: [1, 1],
+        testFirst: { mode: "never", command: 1, entryTests: 2, result: null },
+      },
+    ],
+  ])("accepts a run %s", (_name, overrides) => {
+    const state = { ...sampleState(), ...(overrides as object) };
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test.each([
+    ["green with no swap settled", { phase: "stopped", stop: GREEN }, /its swap check is not settled/],
+    [
+      "a swap settled on a run that has not stopped",
+      { swap: { kind: "off", why: "no-test-command" } },
+      /swap is set, and the run has not passed its last check/,
+    ],
+    ["a swap of an unknown kind", greenWith({ kind: "maybe" }), /swap\.kind is not off or checked/],
+    ["a swap off for an unknown reason", greenWith({ kind: "off", why: "busy" }), /swap\.why is not a known reason/],
+    ["an unknown result", greenWith({ kind: "checked", ...summary({ result: "pass" }) }), /swap\.result is not/],
+    [
+      "a reason with a proof",
+      greenWith({ kind: "checked", ...summary({ reason: "cannot-run" }) }),
+      /swap\.reason is set, and the result proof has none/,
+    ],
+    [
+      "no reason with no-proof",
+      greenWith({ kind: "checked", ...summary({ result: "no-proof" }) }),
+      /swap\.reason is not a swap check reason/,
+    ],
+    ["an unknown runner", greenWith({ kind: "checked", ...summary({ runner: "mocha" }) }), /swap\.runner/],
+    [
+      "a negative count",
+      greenWith({ kind: "checked", ...summary({ outcomes: { ...OUTCOMES, passed: -1 } }) }),
+      /swap\.outcomes\.passed is not an integer >= 0/,
+    ],
+    [
+      "an unknown outcome",
+      greenWith({ kind: "checked", ...summary({ outcomes: { ...OUTCOMES, skipped: 1 } }) }),
+      /swap\.outcomes has an unknown outcome "skipped"/,
+    ],
+    [
+      "a lockfileChanged that is not a boolean",
+      greenWith({ kind: "checked", ...summary({ lockfileChanged: 1 }) }),
+      /lockfileChanged/,
+    ],
+    [
+      "green with tests-do-not-detect-change",
+      greenWith({ kind: "checked", ...summary({ result: "tests-do-not-detect-change" }) }),
+      /tests-do-not-detect-change and a stop on it after the swap check do not go together/,
+    ],
+    [
+      "a stop on tests-do-not-detect-change after the swap check with another result",
+      {
+        phase: "stopped",
+        stop: { stop: "needs-person", cause: "tests-do-not-detect-change", step: "s" },
+        steps: [SWAP_STEP],
+        swap: { kind: "checked", ...summary() },
+      },
+      /do not go together/,
+    ],
+    [
+      "the swap check with no test command",
+      { phase: "swap", iteration: 1, gateTimeoutsMs: [1, 1] },
+      /phase is swap, and the run found no test command/,
+    ],
+    [
+      "the swap check with no measured time limits",
+      { phase: "swap", iteration: 1, testFirst: { mode: "never", command: 1, entryTests: 2, result: null } },
+      /phase is swap, and the run has no gate timeouts/,
+    ],
+    [
+      "a swap summary on a step that is not the swap check",
+      { steps: [sampleStep({ kind: "check", swap: summary() as never })] },
+      /steps\[0\]\.swap is set, and the step is not the swap check/,
+    ],
+    [
+      "a swap settled on a run that stopped in the swap check",
+      {
+        phase: "stopped",
+        stop: { stop: "terminal", cause: "check-error", step: "s" },
+        steps: [SWAP_STEP],
+        swap: { kind: "checked", ...summary() },
+      },
+      /swap is set, and the run has not passed its last check/,
+    ],
+    [
+      "a step with no swap field",
+      { steps: [{ ...sampleStep(), swap: undefined }] },
+      /steps\[0\]\.swap is not an object/,
+    ],
+  ])("refuses %s", (_name, overrides, message) => {
+    expect(() => validateState({ ...sampleState(), ...(overrides as object) })).toThrow(message);
   });
 });

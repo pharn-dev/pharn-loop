@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname } from "node:path";
-import { pathBytes } from "./git.js";
+import { pathBytes, pathText } from "./git.js";
 
 // What a gate round does to the files of a run's worktree before it checks the turn's commit out (CORE-1266). `git.ts`
 // checks first that the directory is the run's own worktree. Every name is read as its bytes, no symbolic link is
@@ -39,6 +39,40 @@ export function mountPoints(text: string): string[] {
     .map((path) => path.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8))));
 }
 
+/** The list in `list`, as latin1, or no text where there is none: only Linux, `platform`, has one, and must be able to read it. */
+function listedMounts(list: string, platform: NodeJS.Platform): string {
+  try {
+    return readFileSync(list, "latin1");
+  } catch (error) {
+    if (platform === "linux") throw new Error(`cannot read the mount points in ${list}: ${(error as Error).message}`);
+    return "";
+  }
+}
+
+/**
+ * A directory below `real`, a path with no symbolic link in it, that Linux's list of mount points, `list`, names, or null
+ * when it names none there. Throws as listedMounts does.
+ */
+function listedBelow(real: string, list: string, platform: NodeJS.Platform): Buffer | null {
+  const inside = Buffer.from(`${real === "/" ? "" : real}/`).toString("latin1");
+  const mounted = mountPoints(listedMounts(list, platform)).find((path) => path.startsWith(inside) && path !== inside);
+  return mounted === undefined ? null : Buffer.from(mounted, "latin1");
+}
+
+/**
+ * True when another file system, or another directory of this one, is mounted at the directory `dir` itself: mountPointIn
+ * finds those below one. Throws as that does.
+ */
+export function isMountPoint(
+  dir: string,
+  list = "/proc/self/mountinfo",
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const real = realpathSync(dir);
+  const listed = mountPoints(listedMounts(list, platform)).includes(Buffer.from(real).toString("latin1"));
+  return listed || lstatSync(real).dev !== lstatSync(dirname(real)).dev;
+}
+
 /**
  * A directory below `root` that another file system, or another directory of this one, is mounted at, or null when there
  * is none: removing the files below `root` would remove that one's too. A directory on another device is one. A bind
@@ -51,16 +85,8 @@ export function mountPointIn(
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   const real = realpathSync(root);
-  let listed = "";
-  try {
-    listed = readFileSync(list, "latin1");
-  } catch (error) {
-    if (platform === "linux") throw new Error(`cannot read the mount points in ${list}: ${(error as Error).message}`);
-    // No such list: not Linux.
-  }
-  const inside = Buffer.from(`${real === "/" ? "" : real}/`).toString("latin1");
-  const mounted = mountPoints(listed).find((path) => path.startsWith(inside) && path !== inside);
-  if (mounted !== undefined) return Buffer.from(mounted, "latin1").toString();
+  const listed = listedBelow(real, list, platform);
+  if (listed !== null) return listed.toString();
   const top = Buffer.from(real);
   const { dev } = lstatSync(top);
   const pending: Buffer[] = [top];
@@ -117,6 +143,59 @@ export function removeStamp(root: string): void {
 }
 
 /**
+ * The directory beside the worktree at `root` that holds the swap check's base tree while that check runs
+ * (src/gate/swap.ts). Its last part is not the run's id alone, so nothing takes it for the run's worktree.
+ */
+export function swapPath(root: string): string {
+  return `${root}.swap`;
+}
+
+/**
+ * What removeSwap throws for a file system mounted at `dir`. The message has its path, for the output. The cause, which a
+ * stop shows, has none: a turn can choose it.
+ */
+function mountedAt(dir: Buffer): Error {
+  const cause = "another file system is mounted in its directory beside the worktree; the output says where";
+  return new Error(`another file system is mounted at ${JSON.stringify(pathText(dir))}`, { cause });
+}
+
+/**
+ * Removes the swap check's directory beside the worktree at `root`, with whatever a check that did not end, a test or a
+ * turn left in it, a `.git` right in it included: nothing when there is none. A directory in it that `user`, the run's
+ * user, owns and made read-only is opened first, a symbolic link is removed and never followed. Throws when it cannot be
+ * removed, and before it removes anything when another file system is mounted at it or in it, whose files would go too:
+ * each directory is asked about before it is opened or read, by its device and, on Linux, `platform`, by the list of mount
+ * points, `list`, as mountPointIn does. Those opened until then stay opened: they are the check's own, and only wait to be
+ * removed.
+ */
+export function removeSwap(
+  root: string,
+  list = "/proc/self/mountinfo",
+  platform: NodeJS.Platform = process.platform,
+  user: number = process.getuid?.() ?? -1,
+): void {
+  const dir = swapPath(root);
+  const there = lstatSync(dir, { throwIfNoEntry: false });
+  if (there === undefined) return;
+  if (there.isDirectory()) {
+    const top = Buffer.from(dir);
+    // First: opening a directory changes it.
+    if (isMountPoint(dir, list, platform)) throw mountedAt(top);
+    const listed = listedBelow(realpathSync(dir), list, platform);
+    if (listed !== null) throw mountedAt(listed);
+    const isOurs = (below: Buffer): boolean => {
+      if (lstatSync(below).dev !== there.dev) throw mountedAt(below);
+      return true;
+    };
+    // For a stop, as in mountedAt.
+    const cause =
+      "its directory beside the worktree holds one the run's user does not own and cannot write; the output says which";
+    openBelow(top, user, isOurs, cause);
+  }
+  rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+}
+
+/**
  * True when anything below `root`, its own `.git` left out, was made, changed, renamed or moved there after the mark
  * `markIdle` made beside it, or at the same time: no one can set a change time back, and both times come from the clock
  * of the file system that holds them. True as well when there is no mark, or when `root` is on another file system than
@@ -139,19 +218,17 @@ export function touchedSince(root: string): boolean {
 }
 
 /**
- * Opens for the run's user, `user`, each directory below `root`, `root` itself included and its own `.git` and the paths
- * of `spared`, relative to `root`, left out, so that what it holds can be removed: a turn may have made one read-only. A
- * directory the user owns that it cannot read, write or enter is given those rights, and its mode is recorded; no
- * symbolic link is followed. Returns the mode each opened directory had, by its path as `latin1` text of its bytes.
- * Throws before it changes anything below a directory the user does not own and cannot write and enter, and when a
- * directory cannot be read; those it opened until then stay opened.
+ * Opens for `user` the directory `top` and each one below it, as openDirectories says, and returns what it returns.
+ * `enters` is asked about each one below before it is opened or read, by its path, and by that path relative to `top` as
+ * latin1 text of its bytes: one it says false of is left as it is, with what it holds. `cause`, when given, is the cause of
+ * the error for a directory the user does not own and cannot write and enter.
  */
-export function openDirectories(
-  root: string,
-  spared: readonly string[],
-  user: number = process.getuid?.() ?? -1,
+function openBelow(
+  top: Buffer,
+  user: number,
+  enters: (dir: Buffer, path: string) => boolean,
+  cause?: string,
 ): Map<string, number> {
-  const skipped = new Set(spared.map((path) => pathBytes(path).toString("latin1")));
   const opened = new Map<string, number>();
   const open = (dir: Buffer): void => {
     const { uid, mode } = lstatSync(dir);
@@ -164,23 +241,43 @@ export function openDirectories(
     try {
       accessSync(dir, constants.W_OK | constants.X_OK);
     } catch {
-      throw new Error(`cannot remove what ${dir.toString()} holds: the run's user does not own it and cannot write it`);
+      const what = JSON.stringify(pathText(dir));
+      const why = `cannot remove what ${what} holds: the run's user does not own it and cannot write it`;
+      throw new Error(why, { cause });
     }
   };
-  const top = Buffer.from(root);
   open(top);
   const pending: [Buffer, string][] = [[top, ""]];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const [dir, prefix] = next;
-    for (const entry of entriesOf(dir, top)) {
+    for (const entry of readdirSync(dir, { encoding: "buffer", withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
       const path = `${prefix}${entry.name.toString("latin1")}`;
-      if (!entry.isDirectory() || skipped.has(path)) continue;
       const below = at(dir, entry.name);
+      if (!enters(below, path)) continue;
       open(below);
       pending.push([below, `${path}/`]);
     }
   }
   return opened;
+}
+
+/**
+ * Opens for the run's user, `user`, each directory below `root`, `root` itself included and its own `.git` and the paths
+ * of `spared`, relative to `root`, left out, so that what it holds can be removed: a turn may have made one read-only. A
+ * directory the user owns that it cannot read, write or enter is given those rights, and its mode is recorded; no
+ * symbolic link is followed. Returns the mode each opened directory had, by its path as `latin1` text of its bytes.
+ * Throws before it changes anything below a directory the user does not own and cannot write and enter, and when a
+ * directory cannot be read; those it opened until then stay opened.
+ */
+export function openDirectories(
+  root: string,
+  spared: readonly string[],
+  user: number = process.getuid?.() ?? -1,
+): Map<string, number> {
+  // Its own `.git`, and the spared paths.
+  const skipped = new Set([".git", ...spared.map((path) => pathBytes(path).toString("latin1"))]);
+  return openBelow(Buffer.from(root), user, (_, path) => !skipped.has(path));
 }
 
 /**

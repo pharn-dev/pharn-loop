@@ -180,7 +180,7 @@ jobs:
           bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true
           echo "bubblewrap creates a sandbox"
 
-      # Pinned to the versions the adapters were checked against (README). The auto-updater and the non-essential
+      # Pinned to the versions the adapters were checked against (docs/agents.md). The auto-updater and the non-essential
       # traffic are off, so the version stays and no telemetry is sent (https://code.claude.com/docs/en/env-vars).
       - name: Install the agent
         id: agent

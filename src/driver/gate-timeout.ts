@@ -24,3 +24,13 @@ export function gateTimeoutMs(entryMs: number, floorMs: number = GATE_TIMEOUT_FL
   const scaled = Math.ceil(Math.max(0, entryMs) * GATE_TIMEOUT_FACTOR);
   return Math.min(MAX_AGENT_TIMEOUT_MS, Math.max(GATE_TIMEOUT_FLOOR_MS, floorMs, scaled));
 }
+
+/**
+ * The limits of the swap check, from `baseMs`, the test command's limit measured at entry: the base run of the changed
+ * tests gets that limit, as the test command does after entry, and the step that runs the swap check gets it and the
+ * check's own limit on top, for the base tree the check makes, links and removes. The swap check thus stays inside the
+ * limits the entry round measured.
+ */
+export function swapTimeoutsMs(baseMs: number): { base: number; step: number } {
+  return { base: baseMs, step: Math.min(MAX_AGENT_TIMEOUT_MS, baseMs + CHECK_TIMEOUT_MS) };
+}

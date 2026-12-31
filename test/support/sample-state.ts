@@ -38,7 +38,9 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     gitSettingChanges: [],
     replacedBeforeTurns: null,
     refsBeforeTurns: null,
+    refsEarlier: [],
     refChanges: [],
+    refsMoved: [],
     baseCoverage: null,
     submodulesBeforeTurns: null,
     alteredSubmodulesBeforeTurns: null,
@@ -65,6 +67,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     stop: null,
     squash: null,
     answers: null,
+    swap: null,
     startedAt: "2026-12-11T10:35:00.123Z",
     ...overrides,
   };
@@ -106,6 +109,7 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     unrecordedSubmodules: null,
     notCheckedOut: null,
     writtenFiles: null,
+    swap: null,
     ...overrides,
   };
 }

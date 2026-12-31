@@ -180,6 +180,7 @@ describe("a sandbox that cannot start", () => {
       iteration: 1,
       stop: null,
       squash: null,
+      swap: null,
       inFlight: null,
       driverStart: "Thu Jan  1 00:00:00 2026",
     } as RunState);

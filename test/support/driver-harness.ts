@@ -14,7 +14,14 @@ import type { RunOptions } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir, type Store } from "../../src/driver/run-store.js";
-import { type GateSandbox, isAgentTurn, parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
+import {
+  type GateSandbox,
+  isAgentTurn,
+  parseState,
+  type RunState,
+  type StepRecord,
+  SWAP_OUTCOMES,
+} from "../../src/driver/state.js";
 import { gitSettings, settingChanges } from "../../src/gate/git-settings.js";
 import { clearJunit, readJunit } from "../../src/gate/junit.js";
 import {
@@ -26,12 +33,14 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "../../src/gate/pharn-guard.js";
-import { hidingRefs, refsOf } from "../../src/gate/refs.js";
+import { hidingRefs, refIds, refsLeft, refsOf } from "../../src/gate/refs.js";
 import { findSandbox } from "../../src/gate/sandbox.js";
 import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.js";
-import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
+import { createSwapPort, FILTERED_FILE, NOT_ONE_COMMAND } from "../../src/gate/swap.js";
+import { createGateChangesPort, createWatchAfterSetupPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
+import { type LeftRefs, leftRefs } from "../../src/left-refs.js";
 import { leftSince, stepMark } from "../../src/left-running.js";
 import { type LeftSettings, leftSettings } from "../../src/left-settings.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
@@ -145,7 +154,7 @@ export async function runBinary(
   under: readonly string[] = [],
 ): Promise<CliResult> {
   if (!existsSync(BIN)) throw new Error(`${BIN} is missing: run \`pnpm build\` (\`pnpm test\` does it first)`);
-  const args = argv.includes("--coverage") ? argv : [...argv, "--coverage", TEST_COVERAGE];
+  const args = argv[0] !== "run" || argv.includes("--coverage") ? argv : [...argv, "--coverage", TEST_COVERAGE];
   const stdio: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
   const child = spawn("/bin/sh", ["-c", `${first}\n"$@"`, "sh", ...under, process.execPath, BIN, ...args], {
     cwd: repo.dir,
@@ -171,6 +180,12 @@ export function fixtureRunsDir(repo: FixtureRepo): string {
   return runsDir(join(repo.dir, ".git"));
 }
 
+/** The line with which `status` says how the run `id` stopped. */
+export async function stopShown(repo: FixtureRepo, id: string): Promise<string> {
+  const { stdout } = await runCli(["status", id], repo);
+  return stdout.split("\n").find((line) => line.startsWith("stop: ")) ?? stdout;
+}
+
 export function readRunState(repo: FixtureRepo, id: string): RunState {
   return parseState(readFileSync(join(fixtureRunsDir(repo), id, "state.json"), "utf8"));
 }
@@ -185,6 +200,11 @@ export function fixtureStore(repo: FixtureRepo): Store {
 export function fixtureLeft(repo: FixtureRepo, say?: (text: string) => void): LeftSettings {
   const commonDir = join(repo.dir, ".git");
   return leftSettings(sealsDir(repo.home, commonDir), commonDir, repo.env, say);
+}
+
+/** What the runs of the fixture repository keep of where they found its refs, beside that. */
+export function fixtureLeftRefs(repo: FixtureRepo, say?: (text: string) => void): LeftRefs {
+  return leftRefs(sealsDir(repo.home, join(repo.dir, ".git")), say);
 }
 
 /**
@@ -212,10 +232,10 @@ export function readRunLog(repo: FixtureRepo, id: string): StepRecord[] {
 export function fixturePorts(
   repo: FixtureRepo,
   overrides: Partial<Ports> = {},
-  { writesCoverage = true }: { writesCoverage?: boolean } = {},
+  { writesCoverage = true, filtersLimitMs }: { writesCoverage?: boolean; filtersLimitMs?: number } = {},
 ): Ports & { collected: () => string } {
   const env = repo.env;
-  const git = createGit(env);
+  const git = createGit(env, { ...(filtersLimitMs !== undefined && { filtersLimitMs }) });
   let collected = "";
   const { gate } = createCommandPorts(env);
   return {
@@ -239,10 +259,14 @@ export function fixturePorts(
         }
       : gate,
     check: createCheckPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
+    swap: createSwapPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
     store: fixtureStore(repo),
-    commit: (root, message, conversions, before, programs) =>
-      git.commitAll(root, message, conversions, before, undefined, programs),
+    commit: (root, branch, message, conversions, before, programs, unlisted, ledTo) => {
+      const place = { root: join(repo.dir, ".git"), branch };
+      return git.commitAll(root, message, conversions, before, undefined, programs, place, unlisted, ledTo);
+    },
     cleanPrograms: (root) => git.cleanPrograms(root),
+    unlisted: (root) => git.unlisted(root),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(join(repo.dir, ".git"), root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, join(repo.dir, ".git"), commits, trees),
     copyTrees: ({ commits, trees }) =>
@@ -259,16 +283,24 @@ export function fixturePorts(
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
+    watchAfterSetup: createWatchAfterSetupPort(git),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: async ({ root, of, keep, before, leaves }) =>
       settingChanges(before, await gitSettings(root, env, { of, keep, before }), leaves),
-    refs: ({ root }) => refsOf(root, env),
+    refs: ({ root }) => refsOf(root, env, undefined, fixtureLeftRefs(repo).known()),
+    refIds: ({ root }) => refIds(root, env),
     hidingRefs: ({ root, ...request }) => hidingRefs(root, env, request),
+    refsLeft: ({ root, ...request }) => refsLeft(root, env, request),
+    changedBeside: async () => null,
     settingsLeft: fixtureLeft(repo, (text) => {
       collected += text;
     }),
+    foundRefs: fixtureLeftRefs(repo, (text) => {
+      collected += text;
+    }),
+    foundByRuns: ({ id, now }) => fixtureLeftRefs(repo).takeOver(id, now, (_, does) => does()),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
@@ -371,13 +403,47 @@ export function whereLines(state: RunState): string {
       lines += `check report: ${last.report}\n`;
     }
   }
-  return lines + testIntegrityLines(state) + gateSandboxLine(state) + configLines(state) + testFirstLines(state);
+  return (
+    lines +
+    testIntegrityLines(state) +
+    gateSandboxLine(state) +
+    configLines(state) +
+    testFirstLines(state) +
+    swapLines(state)
+  );
 }
 
 /** The line of a run's summary about the sandbox its gate commands run in, as the command line writes it. */
 export function gateSandboxLine(state: RunState): string {
   if (state.gateSandbox === null) return `gate sandbox: off: gateSandbox is false in ${CONFIG_PATH} at ${state.base}\n`;
   return `gate sandbox: ${state.gateSandbox.kind === "bwrap" ? "bubblewrap" : "sandbox-exec"}\n`;
+}
+
+/** The lines of a run's summary about the swap check, as the command line writes them. */
+export function swapLines(state: RunState): string {
+  const swap = state.swap;
+  if (swap === null) return "";
+  if (swap.kind === "off") {
+    const why = {
+      "no-test-command": "no test command",
+      "not-one-command": NOT_ONE_COMMAND,
+      "filtered-file": FILTERED_FILE,
+    }[swap.why];
+    return `swap: off, ${why}\n`;
+  }
+  const counted = SWAP_OUTCOMES.filter((outcome) => swap.outcomes[outcome] > 0).map(
+    (outcome) => `${swap.outcomes[outcome]} ${outcome}`,
+  );
+  const more = swap.truncated ? ", and more not listed" : "";
+  const cases = counted.length === 0 ? "" : `; on the base: ${counted.join(", ")}${more}`;
+  const report = state.steps.findLast((step) => step.kind === "swap")?.report ?? null;
+  return (
+    `swap: ${swap.result}${swap.reason === null ? "" : ` (${swap.reason})`}${cases}\n` +
+    (counted.length > 0 && swap.lockfileChanged
+      ? "swap dependencies: a lockfile changed, and the old code ran with the run's installed packages\n"
+      : "") +
+    (report === null ? "" : `swap report: ${report}\n`)
+  );
 }
 
 /** The lines of a run's summary about test-first, as the command line writes them. */

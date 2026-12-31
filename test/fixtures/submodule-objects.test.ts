@@ -75,7 +75,7 @@ function withLib(files: Record<string, string> = { "lib.js": "1\n", "src/a.js": 
 
 /** What a read says of `id`, stored in lib's repository with a content that is not its own. */
 const notIts = (id: string, lib: string): string =>
-  `git's objects ${id} do not hold what their ids name, in the repository of the submodule checked out at ${lib}`;
+  `git's objects ${id} do not hold what their ids name, in the repository of the submodule checked out at ${JSON.stringify(lib)}`;
 
 describe("a file of a submodule with another stored under its id", () => {
   test("is found by the comparison after a setup command, though git writes the same bytes from that object", async () => {
@@ -330,7 +330,7 @@ test("a copy that git cannot finish is killed at its limit, and says which submo
   writeFileSync(join(lib, "lib.js"), "2\n");
   const git = createGit(repo.env, { copyLimitMs: 1500 });
   expect(() => git.alteredSubmodules(root, base, objects)).toThrow(
-    `the copy of the objects of the submodule checked out at ${lib} was killed at its limit of 1.5s`,
+    `the copy of the objects of the submodule checked out at ${JSON.stringify(lib)} was killed at its limit of 1.5s`,
   );
 });
 

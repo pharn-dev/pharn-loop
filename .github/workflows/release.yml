@@ -55,7 +55,9 @@ jobs:
   build:
     name: Release build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # As CI (Linux) in ci.yml, whose tests this job runs too: on 30 December 2026 that job took 19 to 33 minutes on
+    # `main` and the open pull requests, so 20 minutes would cut a release off during the tests.
+    timeout-minutes: 45
     permissions:
       contents: read # no id-token here: this job installs dependencies and runs their code
     env:
@@ -111,7 +113,7 @@ jobs:
 
       # The gate's sandbox on Linux is bubblewrap: every run the tests start runs its gate commands in it. ubuntu-latest is
       # Ubuntu 26.04, which loads the AppArmor profile that lets bubblewrap make the user namespaces it needs, so
-      # installing it is enough, as the README says (CORE-1352). The last line fails the job where that is not so.
+      # installing it is enough, as docs/quick-start.md says (CORE-1352). The last line fails the job where that is not so.
       - name: Set up the gate's sandbox
         run: |
           sudo apt-get update -qq

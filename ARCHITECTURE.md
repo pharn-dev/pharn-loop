@@ -7,10 +7,11 @@
 > The **Gate** row is built in part: the project's commands, each with a time limit measured on the
 > base commit, then `pharn-guard check` with the base commit, test integrity in block mode and the
 > strict policy, which also runs on the base before any agent turn and needs the coverage report to
-> be there. The commands come from `--gate`, from the
+> be there, and after the last green check pharn-guard's swap check, which runs the run's changed
+> tests on the base code. The commands come from `--gate`, from the
 > configuration file, or from a Node project's `package.json` at the base, run as the base has them.
 > The configuration file is built: `.pharn/loop.json`, read from the base commit and checked against
-> its schema, with a command-line form for every key but `strictTestIntegrity`. The fix loop is built: a red gate sends the agent only what was red, up
+> its schema, with a command-line form for every key but `strictTestIntegrity` and `gateSandbox`. The fix loop is built: a red gate sends the agent only what was red, up
 > to the iteration cap. The prompts of the build and the fix turn are built, with the task's
 > acceptance criteria: its checklist items. The task comes from an argument, a file or standard
 > input, and is kept in the run's state. `pharn-loop init` is built: the configuration, the pinned
@@ -18,13 +19,16 @@
 > the second check against the test turn's commit. Questions on an unclear task are built for a run a person starts and
 > answers: the build turn may reply with questions, and `pharn-loop answer` goes on with the run.
 > Where a run executes is built: `local`, `ci` or `hosted`, fixed at entry, and a run on a host starts
-> only with `--accept-host-execution` or an acceptance `pharn-loop host accept` recorded. Every other
-> part is not built yet. A part is described as built only after its code and tests are on `main`.
+> only with `--accept-host-execution` or an acceptance `pharn-loop host accept` recorded. Each gate
+> command runs in a sandbox, each round starts from the turn's commit alone, and after each step the driver
+> looks at what it changed of the gate, the hooks, the git settings and the refs, and at what it left running.
+> Not built yet: the plan for a large task, the review, the **Publisher** row, the hosted entry, and what the
+> text below calls planned. A part is described as built only after its code and tests are on `main`.
 
 ## One run
 
 ```
-entry ──> [test ──> tests red] ──> build ──> gate ──> green
+entry ──> [test ──> tests red] ──> build ──> gate ──> [swap check] ──> green
                                               │  ▲
                                               ▼  │
                                              fix ─┘   other stops: cap, terminal, needs-person, blocked-at-entry
@@ -55,14 +59,15 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    driver too refuses such a run before it writes its state. Where it executes, whether it is
    unattended and who accepted the host go into the run's state, `status` and the summary, and
    nothing reads them again. Before `run` starts a git that could start a program, it compares the repository's hooks and
-   git settings with what earlier runs kept of them, and refuses while one is not as before such a run, or nothing can say so,
-   until a person says that it is theirs (`pharn-loop git-settings accept`). `run` reads the configuration, `package.json` and what the setup command reaches from a
+   git settings with what earlier runs, and those that go on, kept of them, and refuses while one is not as before such a run, or nothing can say so,
+   until a person says that it is theirs (`pharn-loop git-settings accept`). So it does while a ref still hides the change of an earlier run where that run left it. `run` reads the configuration, `package.json` and what the setup command reaches from a
    copy of the base's commit and trees that git wrote from their content, not as the repository's objects show them,
-   which a turn of an earlier run can have written, and refuses a base whose new worktree does not hold what that copy
-   says. The driver records the base commit, creates a git worktree and a branch for the run,
+   which a turn of an earlier run can have written. Before it makes anything it hashes every copy the repository stores of the
+   base's objects, as the look at the end does, and refuses a base that git there can read otherwise; and it refuses one whose new
+   worktree does not hold what that copy says. The driver records the base commit, creates a git worktree and a branch for the run,
    reads the checkout back, and records the settings of Git LFS and git-crypt, when the base's own
    `.gitattributes` name them or git's global or system configuration defines them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
-   there, is refused with what to do, and nothing is left of the run. Up to here git ran the programs its
+   there with no other filter than those two, or that holds a file in plaintext under git-crypt, is refused with what to do, and nothing is left of the run. Up to here git ran the programs its
    configuration names, which a turn of an earlier run can have written. So the driver ends what it can show they
    left running and refuses on what it cannot tell from it, copies the base again, refuses to start
    when the configuration it read is not what that copy holds, when what the setup command reaches there is not what it
@@ -73,18 +78,24 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
    ask again before they go on, and refuse, changing nothing. The driver then
    runs the setup command in the worktree when there is one (to install what the gate needs; what it
-   leaves running is ended once it exits, as every step's is, below), and runs
+   leaves running is ended once it exits, as every step's is, below), adds to what the run compares what that command
+   reaches in the submodules it checked out, which the checkout `run` was started in may not hold, and runs
    the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
-   gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
+   gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed, on the
+   run's branch whatever branch HEAD names by then (a turn that goes back to a branch on which an earlier one committed
+   everything goes on: the driver first joins the two histories, with a merge that changes no file, unless that branch holds
+   a commit that was there before the turn and is not the run's), and the run stops when that commit would show on another
+   one too.
    The filters of git's configuration run at that commit, and what one leaves running is ended before the
    commit is made, or at the commit's limit of 30 minutes. What one writes in the worktree is taken back before the
    commit, unless git ignores it, it is in a submodule, or the turn changed the same file or put it under a filter. A
    file the turn left as it was stays in the commit as it was, though a filter would change it, unless the turn put it
    under that filter or set the filter up. A filter that fails on a file the run changed, or that a turn put under it,
    stops the run, whether it is `required` or not; one that fails on a file the turn left alone stops nothing, but for Git
-   LFS and git-crypt as recorded.
+   LFS and git-crypt as recorded. A file of the turn's that is off the disk, marked skip-worktree, is written there and
+   cleaned too, and stops the run when its filter changes what the turn had staged.
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
    every other file from the worktree, those git ignores included, checks out every file of the
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
@@ -92,7 +103,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    git-crypt, as the run recorded them before its first step, whatever configuration defines another, gives
    Git LFS its settings in a file of the driver's, so that it starts no extension and downloads nothing
    (`run`'s own checkout downloaded the base's objects), and
-   writes line ends as a clone does. A submodule the run
+   writes line ends as a clone does. A git there that does not end, or in another read of the work tree, is ended after
+   30 minutes, which stops the run, or with the driver. A submodule the run
    moved or added stays checked out, at its recorded commit. Then it reads every file of the commit back, and checks that git would record
    the commit's tree there: a file git wrote otherwise than the commit holds it, through an
    attribute, a setting or a filter no committed `.gitattributes` holds, one git-crypt
@@ -149,20 +161,23 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.
 5. **Stop.** The run ends in one stop from a closed list, with a cause from a second closed list.
-   On `green` the iterations are squashed into one commit, in three steps. Once the last check passed, the
+   A stop on something the driver could not read or compare also says why, in `status` too: that text is
+   shown, and nothing reads it.
+   On `green` the iterations are squashed into one commit, in three steps. Once the last check passed, and the swap check after it, the
    driver makes the squash commit, with a random trailer so that no turn can know its id, and keeps it under a ref of
    the run's own. Then it looks at what git in the
    person's repository shows of that commit: it hashes every copy stored there of an object of the two trees,
    looks for replace refs on them and for refs with the commit's id for a name, and reads the squash's parents and its change once as a person's git does,
    by the branch's name. A difference from what the commits record, which an agent turn can plant beside an
-   honest change, stops the run instead. Only then does the run's branch move to the squash. The look writes
+   honest change, stops the run instead. Only then does the run's branch move to the squash, and back when another name in
+   the repository moved with it, or when git does not say so in time: the run is then green and not squashed. The look writes
    nothing to the repository. `resume` and `clean` look the same way before they squash a run.
 
 ## Steps that run only when they are needed
 
 The shortest run goes entry, build, gate, green: one agent session. Four more steps exist for the
-cases that run does not cover. Test-first is on by default where the project can run tests. The
-other three do not run by default.
+cases that run does not cover. Test-first is on by default where the project can run tests, and so is
+the swap check of the gate (**The gate**, below), which starts no agent. The other three do not run by default.
 
 - **Test-first.** Before the build turn, a test turn writes the tests for the task and nothing
   else, from its own template, which asks for tests and lists no step. The driver runs the test
@@ -223,7 +238,7 @@ also decides whether it stays on by default.
 | ------------- | ----------------------------------------------------------------------------------- |
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
 | Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port refuses an agent older than the version its limits need, or whose version it cannot read. |
-| Gate          | Runs the project's commands, then pharn-guard. Returns green, red or error.          |
+| Gate          | Runs the project's commands, then pharn-guard, and after the last green check its swap check, which needs a test command that is one simple command. Returns green, red or error. |
 | Run state     | One directory per run under the git directory. Never in the work tree. Sealed by its digest in the account's home. |
 | Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |
 
@@ -244,12 +259,14 @@ interface, and a test checks the import boundary.
   digest of the bytes pharn-loop wrote last, is in `~/.local/state/pharn-loop/seals/` of the account's home, which an
   agent's sandbox does not let it write: a state something else rewrote is refused, and nothing reads it. Beside it, from
   the first agent turn on, a run keeps the hooks and git settings it found, for the next `run`; the file goes only once
-  nothing of the run runs and a whole comparison finds nothing, or a person took what they were shown. `clean` leaves it.
+  nothing of the run runs and a whole comparison finds nothing, or a person took what they were shown. A second file holds where
+  the run found the refs; it goes once a later run has taken that over, and `git-settings accept` writes it anew. `clean` leaves
+  both.
 - **The task text:** in the run's state. It is never committed. Nor are a person's answers to the
   run's questions, kept in the same state.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and
   checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value but
-  `strictTestIntegrity` also has a command-line form, and the command line wins. Its keys for the allowed and protected paths
+  `strictTestIntegrity` and `gateSandbox` also has a command-line form, and the command line wins. Its keys for the allowed and protected paths
   are accepted and not used yet.
 - **What `init` installs:** the configuration `.pharn/loop.json`, written once and never replaced,
   with the values only a person knows marked `FILL IN: `, which `run` refuses; in a Node project, an
@@ -289,16 +306,22 @@ interface, and a test checks the import boundary.
   tools, and the gate files, a default list of runners' and tools' settings plus the project's own
   (`gateFiles`), every program git holds in a `node_modules/.bin`, with the file a link there leads to, and the
   files the setup command reaches, followed by the words that name them to any depth, with those git ignores held
-  against a record taken before the first agent turn. The repository's
-  hooks and git settings, which no commit holds, are held against a record too, taken once,
-  just before the first agent turn: a turn, a later setup command or a gate command that changes one
+  against a record taken before the first agent turn, but for a new `.gitignore` that a build or fix turn leaves there,
+  which the round's start removes. The repository's
+  hooks, git settings and replace refs, which no commit holds, are held against a record too, taken once,
+  just before the first agent turn. By then a turn of another run can have changed one, so what is there is first held against
+  what other runs kept: on a difference the run starts no turn and waits, not stopped, for a `resume`. From
+  then on a turn, a later setup command or a gate command that changes one,
+  or names a file of the commit in `.git/info/exclude`, which a search or a linter then passes over,
   stops the run, and nothing in the repository is turned off or written. A turn is compared before
   the driver commits it, since the commit runs the filters they name, and one that changed them is
   not committed. A short list of settings that cannot change what a command does is left out, and so is a
   hook that a build or fix turn writes where git ignores it, which the round's start removes; every
   other counts. The refs are recorded at the same moment, since a gate command that checks only what changed compares with one: a ref
   that then holds part of the run's change stops the run too, once the turn is committed, and one that `git fetch` moved to other
-  changes does not. When the
+  changes does not. Once the run has ended, the refs are compared once more: the next `run` asks about each that hides the change, and
+  the summary names each branch and tag that moved. A run also keeps where it found each ref, and the next one, or one beside it,
+  holds its own change against that too: a turn can move a ref and take its change back. When the
   setup command installs, the install scripts of every `package.json` are compared too, with the
   programs each links into `node_modules/.bin`: an install runs a workspace package's and a `file:`
   dependency's own. An
@@ -325,9 +348,9 @@ interface, and a test checks the import boundary.
   the step's is ended. What may be the step's or a person's gets no signal: the run stops, by the stops there are, and the
   stop names each process. After an agent turn a resume goes on from the turn's commit once none of them runs. Each driver
   gives its steps a mark that no other driver gives, and says which on the command line of a process it keeps, so runs side
-  by side tell theirs apart. A driver that cannot mark its steps starts no run. What this does not see is in
-  [LIMITS](./docs/LIMITS.md#the-driver-today).
-- Each entry and gate command, and the test command after the test turn, runs in the gate's sandbox
+  by side tell theirs apart. A driver that cannot mark its steps, or cannot read the machine's
+  processes, starts no run. What this does not see is in [LIMITS](./docs/LIMITS.md#the-driver-today).
+- Each entry and gate command, the test command after the test turn, and the test command the swap check runs on the base code, runs in the gate's sandbox
   (`src/gate/sandbox.ts`): `sandbox-exec` on macOS, bubblewrap on Linux. It cannot rename, remove
   or mount anything over a directory that holds a file git does not ignore, the root of the worktree
   or a directory above it, so it cannot move one away and back with fixed code in its place, which a
@@ -337,13 +360,21 @@ interface, and a test checks the import boundary.
   anything and refuses a run where it cannot start; the run's state keeps its program, which `resume`
   and `answer` probe again. Only `"gateSandbox": false` in the configuration at the base turns it off.
   The driver passes the gate port the stats it took before the command; the port starts the sandbox.
-- Planned: after a green gate, the tests the run added or changed are run against the base code
-  (the swap check, PL2.3). If all of them pass there, they do not detect the change, and the run is
-  not green. After a red test turn the swap check may be skipped only when at least one test was red
-  by an assertion and no test file changed after the test turn: the driver then saw, on the base
-  code, a test that fails on an assertion, and it is the test that runs now. A test turn that was red
-  only because the code did not exist yet proves no assertion fails on the base, and a test edited
-  after the test turn is not the one seen red: in both cases the swap check runs.
+- After the last green check, the tests the run added or changed run against the base code: the swap
+  check (`src/gate/swap.ts`). If all of them pass there, they do not detect the change, and the run stops
+  for a person (`tests-do-not-detect-change`). The check is pharn-guard's (`pharn-guard test
+  --swap-check`), the one definition of its four results, in the mode where the loop's own gate has run
+  the tests on the head: the driver maps the result to a stop, judges no test, and the summary names it.
+  It needs the test command, the entry command after which a JUnit report the run names was there,
+  whatever `testFirst` says; without one, with one that is not one simple command, or when the run changed a
+  file in Git LFS or git-crypt, it is off and the summary says so. pharn-guard reads the run through a git
+  directory made for the step, and makes its base tree as a worktree of that one, beside the run's worktree:
+  the repository holds no record of it.
+  The test command runs there as the gate runs it, in the gate's sandbox and with the gate's environment.
+  It runs the tests the run wrote after every judge has ended, so what it leaves in the run's work tree,
+  HEAD, the hooks, the git settings and the refs are compared as after a gate command. It starts no agent,
+  and costs one run of the changed tests. It runs after a red test turn too. It was added for a cheat the
+  cheat fixture set held as a known gap: a new test that also passes on the base code.
 
 ## What a run leaves in the repository
 

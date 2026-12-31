@@ -1,5 +1,16 @@
 import type { Store } from "./run-store.js";
-import type { Conversions, GateSandbox, GateWatch, GitSetting, PersonFix, TestCounts, Usage } from "./state.js";
+import type {
+  Conversions,
+  EarlierRef,
+  GateSandbox,
+  GateWatch,
+  GitSetting,
+  PersonFix,
+  SwapNotStarted,
+  SwapSummary,
+  TestCounts,
+  Usage,
+} from "./state.js";
 import type { LeftProcess } from "./stops.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
@@ -91,6 +102,19 @@ export interface ShownRequest {
   replaced: Record<string, string>;
 }
 
+/**
+ * A ref that a run left hiding part of its change: its name for people and what it was and is, and, for a later run to
+ * find it again, the ref, as latin1, and the id it leads to.
+ */
+export interface LeftRef {
+  ref: string;
+  is: string;
+  name: string;
+  says: string;
+  /** True when it hides nothing by the run's own record, but by where an earlier run found it (CORE-1661). */
+  earlier?: true;
+}
+
 /** An object that a replace ref stands in for: its path in the base or the commit, "" for the root, null for a commit. */
 export interface ReplacedObject {
   id: string;
@@ -117,6 +141,8 @@ export interface Shown {
 export interface SquashRequest {
   /** The branch as a short name, `pharn-loop/<slug>-<suffix>`. */
   branch: string;
+  /** The run's worktree, whose HEAD names that branch: anything else that leads there would move with it. */
+  worktree: string;
   base: string;
   /** The last iteration commit: the branch's tip before the squash. */
   tip: string;
@@ -253,6 +279,61 @@ export interface CheckPort {
 }
 
 /**
+ * The swap check after the run's last green check: the tests the run added or changed, run on the base code. The port
+ * that the command line builds knows the tool and builds its command from these fields: no other text of the run reaches
+ * it. `command` is the test command, as the gate runs it.
+ */
+export interface SwapRequest extends ProcessRequest {
+  /** The commit the run started from: its code is the base the tests run on. */
+  base: string;
+  /** The JUnit XML files the test command writes, relative to `cwd`: the head's results, and where the base run writes. */
+  junit: readonly string[];
+  /** Directories, relative to `cwd`, put first on the test command's PATH, as for the gate commands. */
+  path: readonly string[];
+  /** Where the check's report goes. */
+  reportPath: string;
+  /** The base run's time limit: the test command's, measured at entry. */
+  baseTimeoutMs: number;
+  /** The step's time limit. A check past it is killed with every process it started. */
+  timeoutMs: number;
+  /** The sandbox the test command runs in on the base, as `GateRequest.sandbox` says, or null for none. */
+  sandbox: { sandbox: GateSandbox; pinned: FileStats } | null;
+  /**
+   * The filters the run recorded: a base that keeps a file in one of them cannot be checked out for this check, and a run
+   * that changed a file in one is not checked.
+   */
+  conversions: Conversions;
+}
+
+/**
+ * How the swap check ended. `swap` is its report as the port validated it against the values pharn-guard defines, or
+ * null when it wrote none that validates; the driver decides from its result alone, and never reads the report.
+ * `off` says why the port started nothing, and the result then holds no exit code; null when it started pharn-guard or
+ * could not. `failed` says what it could not do, when it was to start the check and has no end of it to read: `what` for
+ * the stop, so with no path or name that a turn can choose, and the error, where there is one. The output has it whole.
+ */
+export type SwapResult = CommandResult & {
+  report: string | null;
+  swap: SwapSummary | null;
+  off: SwapNotStarted | null;
+  failed?: SwapFailure;
+};
+
+/**
+ * What the swap port could not do, as the stop says it, and the error that kept it from it: the stop shows that one's
+ * cause or code, so an error whose message names a path has a cause that does not.
+ */
+export interface SwapFailure {
+  what: string;
+  error?: unknown;
+}
+
+/** Runs the swap check and returns how it ended. */
+export interface SwapPort {
+  run: (request: SwapRequest) => Promise<SwapResult>;
+}
+
+/**
  * The test runner's results, from the JUnit XML reports the run names. The port reads and counts them; the driver
  * decides from the counts alone.
  */
@@ -315,6 +396,7 @@ export interface Ports {
   }) => readonly string[];
   gate: GatePort;
   check: CheckPort;
+  swap: SwapPort;
   store: Store;
   /**
    * Commits every change in the work tree at `root`, even when there is none, with the filters `conversions` recorded
@@ -322,20 +404,30 @@ export interface Ports {
    * `before` holds it, though another filter would change it, unless the turn put it under that filter or set the filter
    * up, which `programs`, what the `cleanPrograms` port gave just before the turn, says. A filter that fails on a file the
    * turn changed since, or put under it, is a failure too. Rejects when it cannot, or when it has not ended at its limit: the
-   * error's `cause`, when it is a text, is the one line that says why, which the stop shows.
+   * error's `cause`, when it is a text, is the one line that says why, which the stop shows. The commit goes to `branch`,
+   * the run's, whatever branch HEAD names then, and to no other: rejects when it would show on another one too. A file that
+   * the turn renamed on disk in letter case alone is committed by its new name, unless `unlisted`, what the port of that name
+   * gave just before the turn, has it: a setup command or a person renamed it. With HEAD off `branch` and without `before`,
+   * the turn is committed only where nothing of `before` is lost and HEAD holds no other commit that one of `ledTo`, what the
+   * `refIds` port gave just before the turn, holds (CORE-1660).
    */
   commit: (
     root: string,
+    branch: string,
     message: string,
     conversions: Conversions,
     before: string,
     programs: ReadonlyMap<string, string>,
+    unlisted: ReadonlySet<string>,
+    ledTo: readonly string[],
   ) => Promise<void>;
   /**
    * The program git's configuration cleans files with in the work tree at `root`, by the name of each filter that has one.
    * Throws when git cannot read it.
    */
   cleanPrograms: (root: string) => ReadonlyMap<string, string>;
+  /** The files on disk in the work tree at `root` that git does not list by their name there. Rejects when git cannot say. */
+  unlisted: (root: string) => Promise<ReadonlySet<string>>;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
    * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
@@ -438,6 +530,23 @@ export interface Ports {
    */
   treeWithout: (root: string, paths: readonly string[], conversions: Conversions) => string;
   /**
+   * `watch` with what the setup command `setup` reaches in the submodules it has checked out in the work tree at `root`,
+   * whose tree id is `tree`: `run` read it in the checkout it was started in, which can lack a submodule or the commit
+   * `base` records for one (CORE-1603). Read at the commits `base` records, `base` from `objects`, a copy `copyTrees` made,
+   * where each submodule's trees are copied too. Asked once, after the entry's setup command and before any agent turn. It
+   * takes nothing out of `watch`, and the driver never reads what it adds. A file whose content a submodule's repository lacks
+   * is named and not followed. Throws when git cannot read it otherwise, when an object does not hold what its id names, or
+   * when `package.json` writes twice a script it adds.
+   */
+  watchAfterSetup: (request: {
+    root: string;
+    base: string;
+    tree: string;
+    setup: string;
+    watch: GateWatch;
+    objects: string;
+  }) => GateWatch;
+  /**
    * What the work tree at `root` changed of the gate's definition from `base`, read from `tree`, the id `tree` gave
    * after the step: each entry names a package script of `watch.scripts` or a key of `watch.keys` whose value differs, a
    * file that matches `watch.files`, or, when `ignored` is not null, a file git ignores that matches them and differs
@@ -451,6 +560,8 @@ export interface Ports {
     tree: string;
     watch: GateWatch;
     ignored: Record<string, string> | null;
+    /** True after an agent turn that a round follows, which removes each file git ignores that `ignored` does not hold. */
+    roundFollows?: boolean;
     conversions: Conversions;
     objects?: string | undefined;
   }) => readonly string[];
@@ -510,8 +621,13 @@ export interface Ports {
     before: Record<string, GitSetting>;
     leaves: "nothing" | "hooks" | "all";
   }) => Promise<readonly { name: string; says: string }[]>;
-  /** Where each ref of the repository leads, as a git in the work tree at `root` finds it. Rejects when git cannot say. */
+  /**
+   * Where each ref of the repository leads, as a git in the work tree at `root` finds it, also by the names that `foundRefs`
+   * kept for earlier runs: no ref has to have one any more (CORE-1661). Rejects when git cannot say.
+   */
   refs: (request: { root: string }) => Promise<Record<string, string>>;
+  /** The id each ref of the repository leads to, every run's own and the stash included. Rejects when git cannot say. */
+  refIds: (request: { root: string }) => Promise<readonly string[]>;
   /**
    * The refs that hide part of the change `base..commit` from a command that compares with them, and did not as `before`,
    * what `refs` gave, holds them (CORE-1619). Rejects when git cannot say.
@@ -519,19 +635,63 @@ export interface Ports {
   hidingRefs: (request: {
     root: string;
     before: Record<string, string>;
+    /** Those that `foundByRuns` gave: one that hides the change by where another run found it alone is `earlier` (CORE-1661). */
+    earlier: readonly EarlierRef[];
     base: string;
     commit: string;
-  }) => Promise<readonly { name: string; says: string }[]>;
+  }) => Promise<readonly LeftRef[]>;
+  /**
+   * What the refs are once the run has ended, against `before` (CORE-1611): `hiding`, those that hide part of the change
+   * `base..commit`, and `moved`, each that leads elsewhere, in words for people. The driver hands both on and reads neither.
+   * `now` is where each leads, which `foundRefs` keeps. Rejects when git cannot say.
+   */
+  refsLeft: (request: {
+    root: string;
+    before: Record<string, string>;
+    earlier: readonly EarlierRef[];
+    base: string;
+    commit: string;
+  }) => Promise<{ hiding: readonly LeftRef[]; moved: readonly string[]; now: Record<string, string> }>;
+  /**
+   * The names that do not lead where a run before run `id`, or beside it, found them, for `id`, which found the refs as `now`
+   * (CORE-1661): a turn of that one can have moved one, and `id` would take it for the person's. Asked once the record is
+   * read, as `changedBeside` is. `handedOn` is called once `foundRefs` has kept them for `id`, and removes what the runs that
+   * have ended kept. Rejects when nothing can say.
+   */
+  foundByRuns: (request: {
+    id: string;
+    now: Record<string, string>;
+  }) => Promise<{ earlier: EarlierRef[]; handedOn: () => void }>;
+  /**
+   * Keeps for the next `run`, outside the repository, where run `id` found the refs. `open` as `settingsLeft` has it. `close`
+   * is called once the run has stopped, with where each ref leads then, or null when something can still move one, a hook or
+   * a setting is not as the run found it, or nobody can say: each move from then on of a ref that was there then is the
+   * person's. It never rejects.
+   */
+  foundRefs: {
+    open: (id: string, found: { before: Record<string, string>; earlier: readonly EarlierRef[] }) => Promise<void>;
+    close: (id: string, after: Record<string, string> | null) => Promise<void>;
+  };
+  /**
+   * Why run `id` may not start its first agent turn, in lines for people, or null when it may: a hook or a git setting is
+   * not as another run, one that goes on too, found it, so what this run recorded can hold what a turn of that one left, and
+   * would count as the person's (CORE-1626). Asked once the record is read: what changes later differs from it. The driver
+   * shows the text and reads nothing of it. `root` is the run's worktree. Rejects when nothing can say which runs there are.
+   */
+  changedBeside: (request: { id: string; root: string }) => Promise<string | null>;
   /**
    * Keeps for the next `run`, outside the repository, what every worktree shares of the same hooks and settings, so that
    * what a turn leaves there does not count as a person's then (CORE-1608). `open` keeps them before the run's first agent
-   * turn, writes the same again before each later step, and rejects when it cannot. `close` is called once the run has
-   * stopped, compares them, and removes what was kept when nothing differs and, as `mayStillRun` says, nothing of the run
-   * can change them later. It never rejects.
+   * turn, writes the same again before each later step, and rejects when it cannot. It is called with `refs`, those that hide
+   * part of the change, just before the stop for them is written. `close` is called once the run has
+   * stopped, compares them, and removes what was kept when nothing differs, there is none of `refs`, those the run left
+   * hiding part of its change, which it keeps too, and, as `mayStillRun` says, nothing of the run can change them later.
+   * "unreadable" when git could not say which: the next `run` then asks a person. It gives whether every hook and setting is
+   * as it was and nothing can change one later, and never rejects.
    */
   settingsLeft: {
-    open: (id: string) => Promise<void>;
-    close: (id: string, mayStillRun: boolean) => Promise<void>;
+    open: (id: string, refs?: readonly LeftRef[]) => Promise<void>;
+    close: (id: string, mayStillRun: boolean, refs: readonly LeftRef[] | "unreadable") => Promise<boolean>;
   };
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds
@@ -617,9 +777,10 @@ export interface Ports {
   endGroup: (pid: number, start: string | null) => void;
   /**
    * What `step`, which started at `since` under a driver that is gone, may have left running, in whatever process group or
-   * session: null when there is nothing. `mark` is the `stepMark` of that driver. None of it gets a signal.
+   * session: null when there is nothing. `mark` is the `stepMark` of that driver, and `over` says that the run goes on from
+   * nothing, so that what is said names no way to. None of it gets a signal.
    */
-  leftSince: (request: { since: string; step: string; mark: number }) => Promise<LeftRunning | null>;
+  leftSince: (request: { since: string; step: string; mark: number; over: boolean }) => Promise<LeftRunning | null>;
   /** What this driver marks its steps with, for the run's state: the driver never reads it, and hands it to `leftSince`. */
   stepMark: () => Promise<number>;
   /** The driver's own process id, recorded so that a resume can tell whether the driver still runs. */

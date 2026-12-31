@@ -498,12 +498,13 @@ async function submodule(dir, count, mean) {
 
 /**
  * Prints the row of `repo`: what `run` does with the base before its first step, without and with the base's copy; with
- * `setup`, reading what that setup command reaches too.
+ * `setup`, reading what that setup command reaches too, and then a row of what the driver reads of that again, once the
+ * setup command has checked the submodules out in the run's worktree.
  */
 async function entry(repo, setup) {
   const { createGit } = await import("../dist/git.js");
   const { copyRepositoryObjects } = await import("../dist/objects.js");
-  const { setupBaseOf, setupReach } = await import("../dist/gate/watch.js");
+  const { createWatchAfterSetupPort, setupBaseOf, setupReach } = await import("../dist/gate/watch.js");
   const scratch = mkdtempSync(join(tmpdir(), "object-copy-entry-"));
   try {
     const root = join(scratch, "clone");
@@ -539,7 +540,34 @@ async function entry(repo, setup) {
     const files = own.filesOf(root, base).paths.size;
     const [without, copied] = Object.values(runs).map((times) => times.sort((a, b) => a - b)[4]);
     const cells = [basename(repo), files.toLocaleString("en"), without, copied, copied - without];
-    console.log(`| ${cells.map((cell) => (typeof cell === "number" ? `${cell.toFixed(2)} s` : cell)).join(" | ")} |`);
+    const print = (row) =>
+      console.log(`| ${row.map((cell) => (typeof cell === "number" ? `${cell.toFixed(2)} s` : cell)).join(" | ")} |`);
+    print(cells);
+    if (setup === undefined) return;
+    const path = join(scratch, "after-setup");
+    git(root, "worktree", "add", "--quiet", "--detach", path);
+    git(path, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init");
+    const driver = createGit(env);
+    const [tree, watch] = [driver.tree(path), { scripts: [], keys: [], files: [] }];
+    const times = [];
+    let reached;
+    for (let at = 0; at < 9; at++) {
+      // The driver has this copy already: it compares the tree the setup command left from it.
+      const copy = await copyRepositoryObjects(env, join(root, ".git"), [base], [], undefined, false);
+      try {
+        const start = performance.now();
+        reached = createWatchAfterSetupPort(driver)({ root: path, base, tree, setup, watch, objects: copy.objects });
+        times.push((performance.now() - start) / 1000);
+      } finally {
+        // The copy is in a directory of its own, which the scratch directory's removal does not take.
+        copy.remove();
+      }
+    }
+    print([
+      `${basename(repo)}, files reached: ${reached.files.length}`,
+      files.toLocaleString("en"),
+      times.sort((a, b) => a - b)[4],
+    ]);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

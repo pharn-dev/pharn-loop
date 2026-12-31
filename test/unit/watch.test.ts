@@ -17,6 +17,8 @@ import {
   MANIFEST_KEYS,
   manifestChanges,
   manifestRepeats,
+  namesGitDirectory,
+  repeatsProblem,
   type SetupBase,
   setupReach,
   watchedScripts,
@@ -276,6 +278,32 @@ describe("gateFileMatcher", () => {
   });
 });
 
+describe("namesGitDirectory", () => {
+  test.each([".git", ".git/x.sh", ".GIT/x", "src/.git/x", "sub/.git/hooks/x", "*/.Git/x", ".git/"])(
+    "%s has a .git part, which no commit holds",
+    (pattern) => {
+      expect(namesGitDirectory(pattern)).toBe(true);
+    },
+  );
+
+  // Each path is one that git takes into a commit, some only with core.protectNTFS or core.protectHFS off.
+  test.each([
+    [".git*", ".gitignore"],
+    [".git*/x", ".github/x"],
+    [".gi*/x", ".gize/x"],
+    ["*/x", "src/x"],
+    [".gitmodules", ".gitmodules"],
+    ["x.git/y", "x.git/y"],
+    ["git~1/x", "git~1/x"],
+    [".git./x", ".git./x"],
+    [".g\u200cit/x", ".g\u200cit/x"],
+    [".g\u0131t/x", ".g\u0131t/x"],
+  ])("%j has none, and matches a path that a commit can hold", (pattern, path) => {
+    expect(namesGitDirectory(pattern)).toBe(false);
+    expect(gateFileMatcher([pattern])(path)).toBe(true);
+  });
+});
+
 describe("globMatches", () => {
   test.each([
     ["test:*", "test:unit", true],
@@ -478,6 +506,17 @@ describe("a package.json that writes a key twice", () => {
     expect(manifestRepeats(null, watched, MANIFEST_KEYS)).toEqual([]);
     expect(manifestRepeats('{"scripts":{"test":1,"test":2}', watched, MANIFEST_KEYS)).toEqual([]);
   });
+
+  test("repeatsProblem shows a control character of a script's name as text, for the driver and for run alike", () => {
+    // JSON.stringify leaves U+007F to U+009F as they are, and U+009B starts a terminal's control sequence.
+    const name = "te\u009bst\u007f";
+    const key = JSON.stringify(name);
+    const text = `{"scripts":{${key}:"exit 0",${key}:"exit 1"}}`;
+    const problem = repeatsProblem("abc1234", text, { scripts: [name], keys: [] });
+    expect(problem).toContain('package.json script "te\\u009bst\\u007f"');
+    expect(problem).not.toMatch(/[\u007f-\u009f]/);
+    expect(repeatsProblem("abc1234", text, { scripts: ["lint"], keys: [] })).toBeNull();
+  });
 });
 
 describe("setupReach", () => {
@@ -526,6 +565,50 @@ describe("setupReach", () => {
       "sh",
       "ok.sh",
     ]);
+  });
+
+  test("names nothing under a .git, which no commit holds, and does not ask the base for it", () => {
+    const asked: string[] = [];
+    const base: SetupBase = {
+      read: (path) => {
+        asked.push(path);
+        return path.startsWith("sub/") ? undefined : null;
+      },
+      ahead: (paths) => {
+        asked.push(...paths);
+      },
+      manifests: [],
+    };
+    for (const setup of [
+      "sh .git/x.sh",
+      ".git/x.sh",
+      "sh ./.GIT/hooks/x.sh",
+      "sh lib/.git/x.sh",
+      "sh .git",
+      "cat sub/.git/config",
+    ]) {
+      expect(setupFiles(setup, null, base), setup).toEqual([]);
+    }
+    expect(asked.filter(namesGitDirectory)).toEqual([]);
+    // Nor from a followed file, or from a package's directory.
+    expect(setupFiles("sh setup.sh", null, holding({ "setup.sh": "sh .git/x.sh\n" }))).toEqual(["setup.sh"]);
+    const installs = holding({ "pkgs/a/package.json": manifestOf({ postinstall: "sh ../../.git/x.sh" }) });
+    expect(setupFiles("npm ci", manifestOf({}), installs)).toEqual([]);
+  });
+
+  test("still names what a commit can hold, whatever the word", () => {
+    // The word has a .git part, and the path it leads to has none.
+    const beside = holding({ "tools/run.sh": "sh .git/../setup.sh\n", "tools/setup.sh": "" });
+    expect(setupFiles("sh tools/run.sh", null, beside)).toEqual(["tools/run.sh", "tools/setup.sh"]);
+    // Where letter case is not told apart, the run finds this file by the word (foldedPath), and a commit can hold it.
+    const folding: SetupBase = {
+      ...holdingFiles(".g\u0131t/x.sh"),
+      nameOf: (path) => (path === ".git/x.sh" ? ".g\u0131t/x.sh" : path),
+    };
+    expect(setupFiles("sh .git/x.sh", null, folding)).toEqual([".g\u0131t/x.sh"]);
+    for (const path of [".github/x.sh", "x.git/y.sh", "git~1/z.sh", ".g\u0131t/x.sh"]) {
+      expect(setupFiles(`sh ${path}`, null, holding()), path).toEqual([path]);
+    }
   });
 
   test("names nothing the base does not hold but a program a text runs, which a turn could add", () => {
@@ -856,6 +939,15 @@ describe("ignored gate files", () => {
     ]);
     expect(ignoredChanges({ a: "1" }, { a: "1" })).toEqual([]);
   });
+
+  test("passes over a new .gitignore where a round follows, and over nothing else", () => {
+    const before = { ".gitignore": "1", "a/.gitignore": "1" };
+    const after = { "a/.gitignore": "2", ".venv/.gitignore": "3", "b/.npmrc": "3", "b/x.gitignore": "3" };
+    const rest = ['ignored file ".gitignore"', 'ignored file "a/.gitignore"'];
+    const others = ['ignored file "b/.npmrc"', 'ignored file "b/x.gitignore"'];
+    expect(ignoredChanges(before, after, true)).toEqual([...rest, ...others]);
+    expect(ignoredChanges(before, after)).toEqual([rest[0], 'ignored file ".venv/.gitignore"', rest[1], ...others]);
+  });
 });
 
 describe("the default gate files", () => {
@@ -870,7 +962,14 @@ describe("the default gate files", () => {
   });
 
   test("hold the ignore files of the formatters and linters, and not conftest.py, which tests edit", () => {
-    for (const pattern of [".gitignore", ".prettierignore", ".eslintignore", ".stylelintignore"]) {
+    for (const pattern of [
+      ".gitignore",
+      ".ignore",
+      ".rgignore",
+      ".prettierignore",
+      ".eslintignore",
+      ".stylelintignore",
+    ]) {
       expect(DEFAULT_GATE_FILES).toContain(pattern);
     }
     expect(DEFAULT_GATE_FILES).not.toContain("conftest.py");

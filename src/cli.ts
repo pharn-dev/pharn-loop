@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
 import { namesPlaceholder } from "./agents/template.js";
@@ -11,6 +11,7 @@ import {
   answerRun,
   deliver,
   lackedBy,
+  mayStillJudge,
   resumeBlocker,
   resumeRun,
   settingsRefusal,
@@ -19,7 +20,7 @@ import {
 } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
-import { candidateRef, iterationsRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
+import { candidateRef, iterationsRef, type LeftRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
@@ -31,12 +32,14 @@ import {
   MAX_AGENT_TIMEOUT_MS,
   MAX_QUESTIONS,
   type RunState,
+  SWAP_OUTCOMES,
+  type SwapOff,
   TEST_FIRST_MODES,
   type TestFirstMode,
   type TestFirstOff,
 } from "./driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
-import { gitSettings, type SettingChange, settingChanges } from "./gate/git-settings.js";
+import { gitSettings, type SettingChange, settingChanges, worktreesIn } from "./gate/git-settings.js";
 import { clearJunit, readJunit } from "./gate/junit.js";
 import {
   checkCommand,
@@ -51,7 +54,18 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
-import { hidingRefs, refsOf } from "./gate/refs.js";
+import {
+  acceptedAt,
+  type FoundRefs,
+  hidingRefs,
+  movedByRuns,
+  type Refs,
+  refIds,
+  refsLeft,
+  refsOf,
+  saysMoved,
+  withoutHeads,
+} from "./gate/refs.js";
 import {
   directoriesAbove,
   directoryCountProblem,
@@ -63,13 +77,24 @@ import {
   sandboxRefusal,
 } from "./gate/sandbox.js";
 import { shellWord } from "./gate/shell.js";
-import { otherGitDir, readAsShown, replacedObjects, writtenSince } from "./gate/shown.js";
+import {
+  type FalseInBase,
+  falseInBase,
+  ledAway,
+  otherGitDir,
+  readAsShown,
+  replacedObjects,
+  writtenSince,
+} from "./gate/shown.js";
+import { createSwapPort, FILTERED_FILE, NOT_ONE_COMMAND } from "./gate/swap.js";
 import {
   createGateChangesPort,
+  createWatchAfterSetupPort,
   gateWatch,
   ignoredGateFiles,
-  manifestRepeats,
+  namesGitDirectory,
   namesLocalProgram,
+  repeatsProblem,
   setupBaseOf,
   setupReach,
 } from "./gate/watch.js";
@@ -86,6 +111,7 @@ import {
   passOverRepository,
   pathBytes,
   placeOf,
+  putBackCommand,
   ReadTimeLimitError,
   recordedGitInRepository,
   recordedGitProblem,
@@ -116,6 +142,7 @@ import {
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
+import { type LeftRefs, leftRefs } from "./left-refs.js";
 import {
   cannotTell,
   closeMark,
@@ -130,7 +157,7 @@ import {
   stillThere,
 } from "./left-running.js";
 import { keptDir, type LeftSettings, leftSettings } from "./left-settings.js";
-import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
+import { acquireLock, type LockResult, lockHolder, lockPath, removeLockDir } from "./lock.js";
 import { copyRepositoryObjects } from "./objects.js";
 import {
   ACTIONS_VARIABLE,
@@ -153,8 +180,14 @@ import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type T
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
-import { asidesOf, markIdle, removeStamp, touchedSince } from "./work-tree-files.js";
-import { foldsLetterCase, placeRefusal, type RepositoryPlaces, worktreePath } from "./worktree-path.js";
+import { asidesOf, markIdle, removeStamp, removeSwap, touchedSince } from "./work-tree-files.js";
+import {
+  foldsLetterCase,
+  placeRefusal,
+  programsFoldLetterCase,
+  type RepositoryPlaces,
+  worktreePath,
+} from "./worktree-path.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
 export interface Io {
@@ -240,7 +273,8 @@ Usage:
       Accept that runs of this repository execute on this host, take that back, or show it.
   pharn-loop git-settings accept
       Take as yours each of the repository's hooks and git settings that is not as an earlier run
-      found it: run names them, and refuses until you undo them or accept them.
+      found it, and each ref that run left holding part of its change: run names them, and refuses
+      until you undo them or accept them.
   pharn-loop status [<id>]
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
@@ -257,8 +291,10 @@ Usage:
       push and git fetch that do so. Without an id, a run is also kept whose last turn was not
       committed since a hook or a git setting changed beside it: only its worktree holds that
       work, and clean <id> removes both. A run is kept too while something it left running may
-      still change a hook or a git setting. --dry-run says what clean would remove and keep, and
-      changes no ref, worktree, run state or lock.
+      still change a hook or a git setting. So is one that clean does not squash, while its branch
+      is at a squash that was not taken back: clean names the git update-ref that does so.
+      --dry-run says what clean would remove and keep, and changes no ref, worktree, run state or
+      lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
@@ -316,20 +352,29 @@ later command reads it: after each step but the check, the work tree is compared
 commit. An agent turn or a gate command stops it needs-person (gate-command-changed); the setup
 command or an entry command, which run on the starting commit, stop it blocked-at-entry
 (gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too, and so do
-the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). After a
-run that stopped for one, or was killed, the next run does not start while one is not as that run
-found it, until you undo it or git-settings accept takes it as yours. A branch, tag or
-remote-tracking ref that a step leaves holding part of the run's change stops the run too, since it
-hides that part from a gate command that checks only what changed; a git fetch stops nothing but
-when a file it brings is as the run changed it. The gate files are a default
-list of test runners', coverage tools', build tools', package managers', linters', formatters' and
-type checkers' settings and ignore files (docs/LIMITS.md), every program git holds in a
-node_modules/.bin, and each --gate-file pattern: one without / matches the file name at any depth,
-one with / is relative to the repository root, and * matches within a name. A file the gate reads
-that is none of these is not compared. pharn-guard reads .pharn/ci.yml from the starting commit; a
+the repository's hooks, git settings and replace refs, which the setup command may write
+(docs/LIMITS.md), and a file of the commit that .git/info/exclude names, which a search or a linter
+then passes over. After a run that stopped for one, or was killed, the next run does not start while
+one is not as that run found it, until you undo it or git-settings accept takes it as yours. What a
+run that still goes on found otherwise counts the same. A run asks once more just before its first
+agent turn: when one differs then, it ends there without a stop, and pharn-loop resume goes on once
+that is undone or accepted. A branch, tag or remote-tracking ref that a step leaves
+holding part of the run's change stops the run too, since it hides that part from a gate
+command that checks only what changed, and the next run does not start while the ref still
+leads there; a git fetch stops nothing but when a file it brings is as the run changed it.
+Where an earlier run found such a ref counts as well, so a run that merges what was fetched
+during the run before it stops once, unless git-settings accept took that ref as yours first.
+The summary names the branches and tags that moved, however the run ended. The
+gate files are a default list of test runners', coverage tools', build tools', package managers',
+linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), every program
+git holds in a node_modules/.bin, and each --gate-file pattern: one without / matches the file name
+at any depth, one with / is relative to the repository root, and * matches within a name. One with a
+.git part is refused: no commit holds a file there. A file the gate reads that is none of these is
+not compared. pharn-guard reads .pharn/ci.yml from the starting commit; a
 run that changes it, or ${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of
 those written twice in package.json counts as changed, and a starting commit that has one is
-refused: node --run reads the first value, npm and pnpm the last.
+refused, or stops at the setup command when only what that command checks out leads to it: node
+--run reads the first value, npm and pnpm the last.
 
 A gate command that changes or writes a file git does not ignore, even when it puts the bytes back
 before it exits, or moves HEAD, stops the run needs-person (gate-changed-files), or
@@ -359,6 +404,12 @@ summary says when it is off and why. A test turn that changes another file, or w
 stops the run needs-person. The build turn may edit the tests; after a green check pharn-guard
 checks the build once more against the test turn's commit, so a test the build deleted, skipped or
 left with no assertion is red.
+
+After the last green check, pharn-guard's swap check runs the tests the run added or changed on
+the starting commit's code, with the test command: vitest, jest or pytest, as one command, whose
+--junit report says which file each test is in. Tests that all pass there do not detect the
+change: the run stops needs-person. Its other results end the run green, and the summary names
+each, or why the check did not run.
 
 --setup runs in the run's worktree before the gate, to install what the gate needs: at entry, and
 again before each round after an agent turn, which starts from the turn's commit alone, with every
@@ -596,6 +647,9 @@ async function runMarked(
   // Before any git that could start a program an earlier run's turn left: those of this reading start none.
   const changed = await changedByRuns(repository, io, context);
   if (changed !== null) return refuse(io, changed);
+  // The gits that follow have no limit of their own.
+  const silent = noAnswer(git, context.cwd);
+  if (silent !== null) return refuse(io, `cannot start: ${lookAt(silent)}`);
   let root: string;
   try {
     root = git.toplevel(context.cwd);
@@ -680,6 +734,32 @@ async function baseTrees(
     const isGits = !(error instanceof ReadTimeLimitError) && (error as NodeJS.ErrnoException).code === undefined;
     return refused(isGits ? `${said}; ${UNREADABLE}` : said);
   }
+}
+
+/**
+ * Why no run can end green on `base`, whose commit and trees are in the copy `objects`: the repository stores another
+ * content under the id of one of its objects, in any copy, or a commit-graph gives it another tree. Null when neither is so.
+ */
+async function poisonedBase(
+  env: NodeJS.ProcessEnv,
+  commonDir: string,
+  base: string,
+  objects: string,
+): Promise<string | null> {
+  let found: FalseInBase;
+  try {
+    found = await falseInBase(env, commonDir, { base, objects });
+  } catch (error) {
+    return messageOf(error);
+  }
+  const lacks = lackedBy({ mismatched: found.mismatched, missing: [] }, "");
+  if (lacks !== null) return `${lacks}; ${FORGED}`;
+  if (found.files.length === 0) return null;
+  return (
+    `git in this repository does not show what it holds, in ${fewOf(found.files.map((path) => JSON.stringify(path)))}: a ` +
+    `commit-graph gives it another tree. Remove objects/info/commit-graph and objects/info/commit-graphs/ in ${commonDir}, ` +
+    "and in each directory that objects/info/alternates there names: git makes them anew"
+  );
 }
 
 /**
@@ -778,7 +858,7 @@ async function runFrom(
   // A name finds a file, and a program, in any letter case where the file system that holds it does not tell case apart. The
   // worktree's is asked again once the worktree is there: before, no name may tell. A shell is in /bin, npm beside node.
   const guessed = foldsLetterCase(path);
-  const programsFold = ["/bin", dirname(process.execPath)].some(foldsLetterCase);
+  const programsFold = programsFoldLetterCase();
   const reachOf = (reads: Git, copy: string, hidden: readonly string[] = [], folds = guessed) => {
     if (setup === null) return { files: [], commands: [], unread: [] };
     const held = setupBaseOf(reads, root, base, copy, hidden, folds);
@@ -788,18 +868,9 @@ async function runFrom(
   let { files: named, commands } = reached;
   const watchOf = () => gateWatch(manifest, discovered, [...gates, ...commands], [...gateFiles, ...named]);
   let watch = watchOf();
-  // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
-  // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
-  // cannot be told, so the run is refused before anything is made.
-  const repeats = (): string | null => {
-    const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
-    if (repeated.length === 0) return null;
-    return (
-      `package.json at ${base} writes twice a script or key the run compares with the base, in ` +
-      `${escapeControlCharacters(repeated.join(", "))}: readers of package.json do not agree on which value counts ` +
-      "(npm and pnpm read the last, node --run the first); keep one and commit it"
-    );
-  };
+  // What the gate of a base that writes twice a script or key the run compares runs cannot be told, so the run is refused
+  // before anything is made.
+  const repeats = (): string | null => repeatsProblem(base, manifest, watch);
   const twice = repeats();
   if (twice !== null) return refuse(io, twice);
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
@@ -808,11 +879,11 @@ async function runFrom(
   // No copy of the base is there meanwhile: Ctrl-C would leave it behind. What is left to read comes from another.
   const waits = source.kind === "stdin";
   // What the gits above left running does not outlive the wait either, so that what the person's own pipe starts meanwhile
-  // does not count as theirs. Where nothing can be looked for, startAlone says so.
+  // does not count as theirs.
   if (waits) {
     from.trees.remove();
     try {
-      if (from.mark.known !== null) await endLeftOf(io, commonDir, from.mark);
+      await endLeftOf(io, commonDir, from.mark);
     } catch (error) {
       return refuse(io, `cannot start from the base ${base} alone: ${escapeControlCharacters(messageOf(error))}`);
     }
@@ -865,6 +936,10 @@ async function runFrom(
   // Read before the lock and the worktree, the first things made for the run: a status git cannot give stops it here,
   // with nothing to undo.
   const clean = git.isClean(root);
+  // git reads one copy of an object, and which one can change: another one of the base's stops a run at the look before it is
+  // squashed, once its turns are paid (CORE-1611).
+  const poisoned = await poisonedBase(context.env, commonDir, base, from.trees.objects);
+  if (poisoned !== null) return refuse(io, `cannot start from the base ${base}: ${escapeControlCharacters(poisoned)}`);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
   // A run that did not start and has no state leaves no lock either: no later command could act on it.
@@ -1103,13 +1178,19 @@ function host(rest: readonly string[], io: Io, context: Context): number {
 }
 
 /**
- * What runs of the repository keep of its hooks and git settings for the next one (src/left-settings.ts), or why they keep
- * none: their seals, which it is beside, have no place either, so no run starts there.
+ * What runs of the repository keep for the next one, of its hooks and git settings (src/left-settings.ts) and, as `foundRefs`, of
+ * where they found its refs (src/left-refs.ts), or why they keep none: their seals, which it is beside, have no place either,
+ * so no run starts there.
  */
-function keptIn({ root, commonDir }: Repository, context: Context): LeftSettings | { why: string } {
+function keptIn(
+  { root, commonDir }: Repository,
+  context: Context,
+): (LeftSettings & { foundRefs: LeftRefs }) | { why: string } {
   const home = context.home ?? accountHome();
   const place = sealPlace(home, { checkout: root, gitDir: commonDir, worktrees: [] });
-  return "why" in place ? place : leftSettings(keptDir(home ?? "", commonDir), commonDir, context.env);
+  if ("why" in place) return place;
+  const dir = keptDir(home ?? "", commonDir);
+  return { ...leftSettings(dir, commonDir, context.env), foundRefs: leftRefs(dir) };
 }
 
 /**
@@ -1117,10 +1198,13 @@ function keptIn({ root, commonDir }: Repository, context: Context): LeftSettings
  * names any process, and what its run changed would then be passed over.
  */
 function isWorkedOn(id: string, commonDir: string, store: Store): boolean {
+  // isAlive asks about another process, and one process can drive two runs at once, as the tests do.
+  const works = (pid: number, start: string | null): boolean =>
+    pid === process.pid ? start === processStart(pid) : isAlive(pid, start);
   try {
-    if (lockHolder(lockPath(commonDir, id), isAlive) === null) return false;
+    if (lockHolder(lockPath(commonDir, id), works) === null) return false;
     const { stop, driverPid, driverStart } = store.read(id);
-    return stop === null && isAlive(driverPid, driverStart);
+    return stop === null && works(driverPid, driverStart);
   } catch {
     return false;
   }
@@ -1173,18 +1257,39 @@ const unreadable = (commonDir: string, error: unknown): string =>
       `${messageOf(error)}. Repair what that names and try again`,
   );
 
+/** Why nothing says which refs run `id` left hiding part of its change. */
+const unreadRefs = (id: string): string => `git could not read the refs when run ${id} ended`;
+
 const ACCEPT = "a person, not an agent, may say so: pharn-loop git-settings accept";
 
+/** True when what run `id` keeps in `kept` is as it was `found`. */
+function holdsStill(kept: LeftSettings, id: string, found: ReturnType<LeftSettings["found"]>): boolean {
+  try {
+    return JSON.stringify(kept.found(id)) === JSON.stringify(found);
+  } catch {
+    return false;
+  }
+}
+
+/** Each of `lines` as a line of a list, up to MAX_NAMED_FILES of them, and how many more. */
+function fewLines(lines: readonly string[]): string[] {
+  const few = lines.slice(0, MAX_NAMED_FILES).map((line) => `  ${line}`);
+  return lines.length > few.length ? [...few, `  and ${lines.length - few.length} more`] : few;
+}
+
 /**
- * Why no run starts in `repository`, or null: the hooks or git settings that every worktree shares are not as an earlier
- * run, other than `own`, found them before its turns, or something of that run may still change them, or nothing can say
- * (CORE-1608). What a run kept goes only when nothing of it runs and nothing differs.
+ * Why no run starts in `repository`, and run `own` does not start its first agent turn, or null: the hooks or git settings
+ * that every worktree shares are not as another run, one that goes on too (CORE-1626), found them before its turns, a ref
+ * still hides the change where that run left it (CORE-1611), something of that run may still change them, or nothing can say
+ * (CORE-1608). What a run kept goes only when nothing of it runs and nothing differs: never while it goes on. `silent` gets
+ * what a git that gave no answer in time was asked: nothing says then that the next one is as slow.
  */
 async function changedByRuns(
   repository: Repository,
   io: Io,
   context: Context,
   own: string | null = null,
+  silent: string[] = [],
 ): Promise<string | null> {
   const { root, commonDir } = repository;
   const misled = misledProblem(context.cwd, context.env);
@@ -1194,39 +1299,68 @@ async function changedByRuns(
   // `run` says it later, before it makes anything.
   if ("why" in kept || typeof store === "string") return null;
   const changed: string[] = [];
+  const hidden: string[] = [];
+  const unread: string[] = [];
   const running: string[] = [];
+  /** The runs that go on and found something otherwise: `accept` takes nothing of them until they have ended. */
+  const going: string[] = [];
   let sure = false;
-  for (const id of kept.runs()) {
-    if (id === own || isWorkedOn(id, commonDir, store)) continue;
+  const ids = kept.runs();
+  for (const id of ids) {
+    if (id === own) continue;
+    const goesOn = isWorkedOn(id, commonDir, store);
     let found: ReturnType<LeftSettings["found"]>;
     try {
       found = kept.found(id);
     } catch (error) {
+      // With no pager: git starts the one that core.pager names, which a turn can set.
       return escapeControlCharacters(
         `cannot read what run ${id} found of the repository's hooks and git settings: ${messageOf(error)}. pharn-loop ` +
-          `git-settings accept shows all that is there now. When all of it is yours, ${ACCEPT}`,
+          "git-settings accept shows what is there now and takes all of it at once, so a person looks first at the hooks " +
+          `and at git --no-pager config --list --show-origin. When all of it is yours, ${ACCEPT}` +
+          (goesOn ? `, once run ${id} has ended` : ""),
       );
     }
     if (found === null) continue;
-    // Asked first: it waits for what ends by itself, and what that changed until then is read after it.
-    const still = found.ended ? null : await stillRunningOf(id, store, io);
+    // Asked first: it waits for what ends by itself, and what that changed until then is read after it. A run that goes on
+    // is not waited for: its steps run.
+    const still = found.ended || goesOn ? null : await stillRunningOf(id, store, io);
     let changes: SettingChange[];
+    let refs: LeftRef[];
     try {
       changes = await kept.changes(found.before);
+      refs = found.refs === "unreadable" ? [] : withoutHeads(await kept.refsThere(found.refs));
     } catch (error) {
+      if (error instanceof ReadTimeLimitError) silent.push(error.message);
       return unreadable(commonDir, error);
     }
+    if (refs.length > 0) hidden.push(`left by run ${id}:`, ...fewLines(refs.map(({ says }) => says)));
+    if (found.refs === "unreadable") unread.push(`  ${unreadRefs(id)}`);
     if (still !== null) running.push(`  run ${id}: ${still.why}`);
     sure ||= still?.sure === true;
     if (changes.length === 0) {
-      if (still === null) kept.drop(id);
+      if (!goesOn && still === null && refs.length === 0 && found.refs !== "unreadable") {
+        // Looked at again: a run that just ended can have written meanwhile which refs it left, and a resume of one can have
+        // begun, which writes the same file again. It is asked about anew then.
+        if (!isWorkedOn(id, commonDir, store) && holdsStill(kept, id, found)) kept.drop(id);
+        else ids.push(id);
+      }
       continue;
     }
-    const says = changes.slice(0, MAX_NAMED_FILES).map((change) => `  ${change.says}`);
-    if (changes.length > says.length) says.push(`  and ${changes.length - says.length} more`);
-    changed.push(`since run ${id} found them (some may be yours):`, ...says);
+    if (goesOn) going.push(id);
+    const which = goesOn ? `run ${id}, which goes on,` : `run ${id}`;
+    changed.push(`since ${which} found them (some may be yours):`, ...fewLines(changes.map(({ says }) => says)));
   }
-  if (changed.length === 0 && running.length === 0) return null;
+  // Where a run found the refs is no reason to refuse: the change is held against it (CORE-1661). One nobody can read is.
+  for (const id of kept.foundRefs.runs()) {
+    if (id === own) continue;
+    try {
+      kept.foundRefs.found(id);
+    } catch (error) {
+      unread.push(`  cannot read where run ${id} found the refs: ${messageOf(error)}`);
+    }
+  }
+  if (changed.length + hidden.length + unread.length + running.length === 0) return null;
   const parts = [
     ...(changed.length === 0
       ? []
@@ -1234,20 +1368,45 @@ async function changedByRuns(
           "the repository's hooks or git settings are not as an earlier run found them, and git reads them in the setup " +
             "and gate commands:",
           ...changed,
+          // The run asks for itself, before its first agent turn: its setup command ran, and runs again before each round.
+          ...(own === null
+            ? []
+            : [
+                "one that this run's own setup command makes comes back each round: that is not to undo, but to accept",
+              ]),
+        ]),
+    ...(hidden.length === 0
+      ? []
+      : [
+          "refs that hold part of an earlier run's change, and so hide it from a gate command that checks only what changed " +
+            "since one, still lead where it left them:",
+          ...hidden,
+          "git update-ref --no-deref <ref> <what it was> puts one back, and git update-ref --no-deref -d <ref> removes one " +
+            "that was not there. One whose name does not start with refs/ is a file of that name in the git directory, or a " +
+            "ref in another letter case: remove that instead",
+        ]),
+    ...(unread.length === 0
+      ? []
+      : [
+          "a ref may hide an earlier run's change from a gate command that checks only what changed since one:",
+          ...unread,
+          "look at the commit that main, origin/main and each tag lead to, and take them as yours when they are",
         ]),
     ...(running.length === 0
       ? []
       : ["what an earlier run left running may still change the repository's hooks or git settings:", ...running]),
     // `accept` takes nothing of a run whose step's own process runs.
-    `undo or end what is not yours and try again${sure ? "" : `. When all that is left is yours, ${ACCEPT}`}`,
+    `undo or end what is not yours and try again${sure ? "" : `. When all that is left is yours, ${ACCEPT}`}` +
+      (going.length === 0 || sure ? "" : `, once run ${going.join(", ")} has ended`),
   ];
   return parts.map(escapeControlCharacters).join("\n");
 }
 
 /**
  * `git-settings accept`: takes as the person's what is not as earlier runs found it of the repository's hooks and git
- * settings, by removing what those runs kept, once it has named each change. It asks nothing: typing the command is the
- * yes, to what it names. What it cannot name it does not take.
+ * settings, the refs they left holding part of their change, and each other ref that one of them can have moved, once it has
+ * named each. It removes what those runs kept, but for where they found the refs, which it writes anew.
+ * It asks nothing: typing the command is the yes, to what it names. What it cannot name it does not take.
  */
 async function settingsCommand(rest: readonly string[], io: Io, context: Context): Promise<number> {
   if (rest.length !== 1 || rest[0] !== "accept") return usageError(io, "git-settings takes accept");
@@ -1262,50 +1421,153 @@ async function settingsCommand(rest: readonly string[], io: Io, context: Context
   const print = (line: string): void => io.stdout(`${escapeControlCharacters(line)}\n`);
   let nothing = true;
   let code = EXIT_OK;
-  for (const id of kept.runs()) {
+  const taken = new Set<string>();
+  const seen: Refs = {};
+  for (const id of [...new Set([...kept.runs(), ...kept.foundRefs.runs()])].sort()) {
     if (isWorkedOn(id, commonDir, store)) {
       print(`run ${id} still goes on: nothing of it is accepted`);
       nothing = false;
       continue;
     }
-    let found: ReturnType<LeftSettings["found"]> = null;
-    let lost: string | null = null;
-    try {
-      found = kept.found(id);
-    } catch (error) {
-      lost = messageOf(error);
-    }
-    // Gone since it was listed: another accept took it, or a run found nothing.
-    if (found === null && lost === null) continue;
-    const still = found?.ended === true ? null : await stillRunningOf(id, store, io);
-    if (still?.sure === true) {
-      io.stderr(
-        `pharn-loop: ${escapeControlCharacters(`nothing of run ${id} is accepted: ${still.why}. End it first`)}\n`,
-      );
+    // Until what it keeps is written: a person could have it go on, and even end, while git is asked here.
+    const lock = holdRun(id, commonDir, store);
+    if (lock.kind === "busy") {
+      print(`nothing of run ${id} is accepted: process ${lock.holder.pid} is working on it`);
       nothing = false;
-      code = EXIT_STOPPED;
       continue;
     }
-    let lines: string[];
     try {
-      lines =
-        lost === null
-          ? (await kept.changes(found?.before ?? {}, true)).map(({ says }) => `yours now: ${says}`)
-          : [
-              `cannot read what run ${id} found: ${lost}. All that is there is yours now, and what is gone is not known:`,
-              ...(await kept.all()).map((says) => `yours now: ${says}`),
-            ];
-    } catch (error) {
-      return refuse(io, `nothing${nothing ? "" : " more"} is accepted: ${unreadable(commonDir, error)}`);
+      let found: ReturnType<LeftSettings["found"]> = null;
+      let lost: string | null = null;
+      try {
+        found = kept.found(id);
+      } catch (error) {
+        lost = messageOf(error);
+      }
+      // Neither when it is gone since it was listed: another accept took it, or a run found nothing. Its refs may be there.
+      const settled = found === null && lost === null;
+      const still = settled || found?.ended === true ? null : await stillRunningOf(id, store, io);
+      if (still?.sure === true) {
+        io.stderr(
+          `pharn-loop: ${escapeControlCharacters(`nothing of run ${id} is accepted: ${still.why}. End it first`)}\n`,
+        );
+        nothing = false;
+        code = EXIT_STOPPED;
+        continue;
+      }
+      let lines: string[];
+      let refs: TakenRefs | null;
+      try {
+        const there = found?.refs === "unreadable" ? "every" : await kept.refsThere(found?.refs ?? []);
+        refs = await takesRefs(id, kept.foundRefs, there, still === null, commonDir, context);
+        lines =
+          lost === null
+            ? [
+                ...(found === null ? [] : await kept.changes(found.before, true)),
+                ...(there === "every" ? [{ says: `every ref as it leads now: ${unreadRefs(id)}` }] : there),
+              ].map(({ says }) => `yours now: ${says}`)
+            : [
+                `cannot read what run ${id} found: ${lost}. All that is there is yours now, and what is gone is not known:`,
+                ...(await kept.all()).map((says) => `yours now: ${says}`),
+                `yours now: every ref as it leads now: run ${id} may have left one that hides part of its change. Look at the ` +
+                  "commit that main, origin/main and each tag lead to",
+              ];
+      } catch (error) {
+        return refuse(io, `nothing${nothing ? "" : " more"} is accepted: ${unreadable(commonDir, error)}`);
+      }
+      lines.push(...(refs?.says ?? []).map((says) => `yours now: ${says}`));
+      if (still !== null) lines.push(`yours now, with what it changes later: run ${id}: ${still.why}`);
+      // Named first: what is not shown is not accepted.
+      for (const line of lines) print(line);
+      // Written also where no ref moved: what moves from now on is the person's.
+      if (refs !== null) {
+        kept.foundRefs.write(id, refs.keeps);
+        for (const ref of refs.taken) taken.add(ref);
+        Object.assign(seen, refs.now);
+      }
+      if (!settled) kept.drop(id);
+      if (lines.length > 0) nothing = false;
+    } finally {
+      lock.release();
     }
-    if (still !== null) lines.push(`yours now, with what it changes later: run ${id}: ${still.why}`);
-    // Named first: what is not shown is not accepted.
-    for (const line of lines) print(line);
-    kept.drop(id);
-    if (lines.length > 0) nothing = false;
+  }
+  if (taken.size > 0) {
+    for (const id of store.list()) {
+      if (!holdsAgainst(id, store, taken, seen)) continue;
+      print(
+        `run ${id} keeps its own record of the refs, and still stops when one of these holds part of its change: start a new run instead`,
+      );
+    }
   }
   if (nothing) print("nothing to accept");
   return code;
+}
+
+/** What `accept` takes of the refs that a run can have moved. */
+interface TakenRefs {
+  /** What it says of each that it has not said yet. */
+  says: string[];
+  /** The refs, as latin1. */
+  taken: string[];
+  /** Where each ref leads. */
+  now: Refs;
+  /** What is kept of the run after that. */
+  keeps: FoundRefs;
+}
+
+/**
+ * What `accept` takes of the refs that run `id` can have moved, or null when that kept none. `named` are those it says more of,
+ * each where git still finds it, or "every" when it takes them all. `ended`: nothing of the run may move one now. Rejects when
+ * git cannot read the refs.
+ */
+async function takesRefs(
+  id: string,
+  foundRefs: LeftRefs,
+  named: readonly LeftRef[] | "every",
+  ended: boolean,
+  commonDir: string,
+  context: Context,
+): Promise<TakenRefs | null> {
+  let found: FoundRefs | null = null;
+  let lost: string | null = null;
+  try {
+    found = foundRefs.found(id);
+    if (found === null) return null;
+  } catch (error) {
+    lost = messageOf(error);
+  }
+  const now = await refsOf(commonDir, worktreeEnv(context.env), undefined, found === null ? [] : [found]);
+  const moved = found === null ? [] : movedByRuns([found], now);
+  const there = moved.filter(({ ref }) => Object.hasOwn(now, ref));
+  const saidAlready = (ref: string): boolean =>
+    named === "every" || named.some((one) => one.ref === ref && one.is === now[ref]);
+  return {
+    says:
+      lost === null
+        ? there.filter(({ ref }) => !saidAlready(ref)).map((one) => saysMoved(one, now))
+        : [`every ref as it leads now: cannot read where run ${id} found them: ${lost}`],
+    // Nothing says which of them moved then, so each is one that a run can hold its change against.
+    taken: lost === null ? there.map(({ ref }) => ref) : Object.keys(now),
+    now,
+    keeps: acceptedAt(moved, now, ended),
+  };
+}
+
+/**
+ * True when run `id` may go on, and by its own record one of `taken`, refs that a person took where they lead in `seen`, is not
+ * where a run found it. That record is in the run's state, which only its driver writes. A state that cannot be read goes on
+ * with nothing.
+ */
+function holdsAgainst(id: string, store: Store, taken: ReadonlySet<string>, seen: Refs): boolean {
+  let state: RunState;
+  try {
+    state = store.read(id);
+  } catch {
+    return false;
+  }
+  const { refsBeforeTurns: before, refsEarlier: earlier } = state;
+  if (before === null || !mayStillJudge(state)) return false;
+  return movedByRuns([{ before, earlier, after: null }], seen).some(({ ref }) => taken.has(ref));
 }
 
 /**
@@ -1376,13 +1638,22 @@ function junitProblem(path: string): string | null {
 
 /**
  * Why `pattern` cannot name gate files, or null when it can: a path relative to the repository root, or a file name
- * with no `/`, where `*` matches within a name. Nothing else of git's pathspec language is taken.
+ * with no `/`, where `*` matches within a name. Nothing else of git's pathspec language is taken, nor a path under a
+ * `.git`, which no commit holds.
  */
 function gateFileProblem(pattern: string): string | null {
   if (pattern.trim() === "") return "takes a pattern, not an empty one";
   if (isAbsolute(pattern) || pattern.startsWith("/")) return "takes a pattern relative to the repository root";
   if (pattern.includes("\\")) return "takes / as the separator, not \\";
   if (pattern.startsWith(":") || pattern.startsWith("!")) return "takes a pattern that does not start with : or !";
+  // Before the parts are read: `.git/` and `.git/**` are refused for the reason that no other spelling mends.
+  if (namesGitDirectory(pattern)) {
+    return (
+      "takes a pattern with no .git part: no commit holds a file there, so it would match nothing. " +
+      "A run compares the files in .git/hooks: keep a program to watch there, " +
+      "under a name that does not end in .sample"
+    );
+  }
   if (pattern.split("/").some((part) => part === "" || part === "." || part === "..")) {
     return "takes a pattern with no empty, . or .. part";
   }
@@ -1684,8 +1955,10 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   const own =
     recordedGitProblem(state.git, context.env) === null && recordedGitInRepository(state.git, places) === null;
   const restore = own ? useRecordedGit(context.env, state.git) : () => {};
+  // A driver writes that a run is green before it squashes it, so the branch can be at a squash that it still looks at.
+  const holder = lockHolder(lockPath(commonDir, id), isAlive);
   try {
-    io.stdout(whereLines(state, createGit(context.env), root));
+    io.stdout(whereLines(state, createGit(context.env), root, holder?.pid ?? null));
   } finally {
     restore();
   }
@@ -1748,6 +2021,10 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       // Before its first turn it has no record of its own to hold them against, as `run` has none (CORE-1608).
       const changed = beforeTurns(store, id) ? await changedByRuns({ root, commonDir }, io, context, id) : null;
       if (changed !== null) return refuse(io, `cannot resume run ${id}: ${changed}`);
+      // The gits that squash a run have no limit of their own, but for the look once the branch moved. They run where this
+      // one is asked.
+      const silent = awaitsSquash(store, id) ? noAnswer(createGit(worktreeEnv(context.env)), commonDir) : null;
+      if (silent !== null) return refuse(io, `cannot resume run ${id}: ${lookAt(silent)}`);
       const result = await resumeRun(id, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
         return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
@@ -1767,6 +2044,17 @@ function beforeTurns(store: Store, id: string): boolean {
   try {
     const { stop, gitSettings } = store.read(id);
     return stop === null && gitSettings === null;
+  } catch {
+    // resumeRun says why.
+    return false;
+  }
+}
+
+/** True for a run that has stopped, green or by the look, and that a resume looks at again and squashes. */
+function awaitsSquash(store: Store, id: string): boolean {
+  try {
+    const state = store.read(id);
+    return state.squash === null && (state.stop?.stop === "green" || stoppedByLook(state));
   } catch {
     // resumeRun says why.
     return false;
@@ -2048,7 +2336,9 @@ async function clean(rest: readonly string[], dryRun: boolean, io: Io, context: 
     io.stdout(`${outcome.line}\n`);
     return EXIT_OK;
   }
-  if (outcome.kind === "kept" || outcome.kind === "failed") return refuse(io, `cannot clean run ${id}: ${outcome.why}`);
+  if (outcome.kind === "kept" || outcome.kind === "failed" || outcome.kind === "silent") {
+    return refuse(io, `cannot clean run ${id}: ${outcome.why}`);
+  }
   return EXIT_OK;
 }
 
@@ -2067,16 +2357,19 @@ type CleanOutcome =
   | { kind: "would-remove"; line: string }
   | { kind: "kept"; why: string }
   | { kind: "unfinished"; unresumable: string }
+  /** git gives no answer in the repository (noAnswer), as it would not for any other run. */
+  | { kind: "silent"; why: string }
   | { kind: "failed"; why: string };
 
 /**
  * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, or when its
  * worktree holds the only copy of a submodule commit its branch records, and otherwise squashes a green run that is not
  * squashed, or keeps its iterations when the git it started with cannot judge it, then removes its worktree, its refs,
- * its state and its lock. All of it runs the git the run started with; when that one cannot judge the run, the git of
- * the PATH, whose version is read first. With `removeUnfinished` false, a run that has not stopped is kept even when no
- * resume can go on with it. With `dryRun`, reads the lock instead of taking it and changes no ref, worktree, state or
- * lock. What the removal throws reaches the caller.
+ * its state and its lock. Also keeps a run that is not squashed and whose branch a driver left at its squash, this one
+ * included (stillAtSquash), and one whose squash was not made when git then gives no answer (noAnswer). All of it runs the
+ * git the run started with; when that one cannot judge the run, the git of the PATH, whose version is read first. With
+ * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`, reads
+ * the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
  */
 async function cleanOne(
   id: string,
@@ -2110,7 +2403,10 @@ async function cleanOne(
       const oldGit = gitVersionProblem(context.env);
       if (oldGit !== null) return { kind: "failed", why: `${escapeControlCharacters(problem.why)}, and ${oldGit}` };
     }
-    const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem);
+    const silent = noAnswer(git, root);
+    if (silent !== null) return { kind: "silent", why: lookAt(silent) };
+    const beside = (silent: string[]) => changedByRuns({ root, commonDir }, io, context, id, silent);
+    const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem, beside);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
       return { kind: "unfinished", unresumable: unfinished.unresumable };
@@ -2154,6 +2450,11 @@ async function cleanOne(
     // that git cannot judge the run any more, its iterations are kept, not squashed (CORE-1356).
     const green = state.stop?.stop === "green" && state.squash === null;
     const notSquashing = green ? problem : null;
+    const squashes = green && notSquashing === null;
+    // One whose branch a driver left at its squash is kept: all that says so would go with the run (CORE-1668). Asked here where
+    // clean squashes nothing, for a dry run too, and after the squash where it does.
+    const before = squashes ? null : stillAtSquash(state, git, root);
+    if (before !== null) return { kind: "kept", why: `${before}, then clean removes the run` };
     if (options.dryRun) {
       const squashing =
         notSquashing === null
@@ -2169,7 +2470,7 @@ async function cleanOne(
     if (unfinished.unresumable !== null) io.stdout(`run ${id} had not stopped and ${unfinished.unresumable}\n`);
     // A green run is squashed first, as a resume would. One whose squash cannot be done, or whose git cannot judge it,
     // keeps its iterations under its ref, so its last commit stays reachable once its worktree is gone.
-    if (green && notSquashing === null) {
+    if (squashes) {
       state = await deliver(state, ports(store, io, context, commonDir));
     } else if (notSquashing !== null) {
       io.stderr(
@@ -2178,6 +2479,14 @@ async function cleanOne(
     }
     if (stoppedByLook(state))
       io.stderr(`pharn-loop: the iterations of run ${id} are not squashed: ${stopText(state)}\n`);
+    if (squashes && state.squash === null) {
+      // What held the look at the squash can still be there, such as a FIFO in the place of packed-refs, and would hold the
+      // gits below for good: they have no limit (CORE-1668).
+      const held = noAnswer(git, root);
+      if (held !== null) return { kind: "silent", why: lookAt(held) };
+      const after = stillAtSquash(state, git, root);
+      if (after !== null) return { kind: "kept", why: `${after}, then clean removes the run` };
+    }
     // Also a run the look stopped, now or before: the gate passed its last commit, and a turn may have left the branch.
     const unsquashed = state.squash === null && (green || stoppedByLook(state));
     const tip = state.steps.at(-1)?.commit ?? null;
@@ -2190,6 +2499,8 @@ async function cleanOne(
     if (state.squash !== null && unfinished.squashed !== state.squash) {
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
     }
+    // A swap check that was killed may have left its base tree beside the worktree.
+    removeSwap(state.root);
     git.removeWorktree(root, state.root);
     removeStamp(state.root);
     io.stdout(`removed the worktree ${state.root}\n`);
@@ -2206,7 +2517,7 @@ async function cleanOne(
     if (holds) {
       io.stdout(
         `kept what run ${id} found of the repository's hooks and git settings before its turns: the next run names what ` +
-          "is not so any more\n",
+          "is not so any more, and each ref the run left holding part of its change\n",
       );
     }
     if (uncommitted !== null) {
@@ -2295,14 +2606,15 @@ export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string, root:
 /**
  * `clean` without an id: every run of the repository, oldest first, one at a time. Removes the runs that have stopped and
  * keeps and names every other. A run it cannot read or remove is named on the error output, and it goes on with the
- * next. Exits 1 when there was such a run.
+ * next, but not where git gives no answer: each would wait as long. Exits 1 when there was such a run.
  */
 async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context): Promise<number> {
   const keep = dryRun ? "would keep" : "kept";
   let removed = 0;
   let kept = 0;
   let failed = false;
-  for (const id of where.store.list()) {
+  const ids = where.store.list();
+  for (const [at, id] of ids.entries()) {
     let outcome: CleanOutcome;
     try {
       outcome = await cleanOne(id, where, { dryRun, removeUnfinished: false }, io, context);
@@ -2321,9 +2633,17 @@ async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Con
         `${keep} run ${id}: it has not stopped and ${outcome.unresumable}; pharn-loop clean ${id} removes it\n`,
       );
     }
-    if (outcome.kind === "failed") {
+    if (outcome.kind === "failed" || outcome.kind === "silent") {
       failed = true;
       io.stderr(`pharn-loop: cannot clean run ${id}: ${outcome.why}\n`);
+    }
+    if (outcome.kind === "silent") {
+      // One answer that did not come is enough: each further run would wait as long for the same git.
+      for (const next of ids.slice(at + 1)) {
+        kept++;
+        io.stdout(`${keep} run ${next}: not looked at, since git gave no answer for run ${id}\n`);
+      }
+      break;
     }
   }
   const runs = `${removed} ${removed === 1 ? "run" : "runs"}`;
@@ -2334,9 +2654,10 @@ async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Con
 /**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
  * on with it. For a run that has not stopped and that no resume in `clean`'s environment can go on with, because its
- * worktree is not the one its last step left, the repository's hooks or git settings changed, it started with another
- * pharn-guard, or the git it started with cannot judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and". `squashed` is the
- * squash the state recorded before `clean`.
+ * worktree is not the one its last step left, the repository's hooks or git settings changed since it recorded them, or,
+ * when it had no agent turn yet, since another run found them, it started with another pharn-guard, or the git it started
+ * with cannot judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and".
+ * `squashed` is the squash the state recorded before `clean`.
  */
 async function whyUnfinished(
   state: RunState,
@@ -2344,6 +2665,8 @@ async function whyUnfinished(
   env: NodeJS.ProcessEnv,
   /** Why the git the run started with cannot judge it where `clean` runs, or null when it can (runsGitProblem). */
   gitProblem: { why: string; elsewhere?: boolean } | null,
+  /** Why `resume` refuses the run before its first agent turn, or null, and what git did not say in time (changedByRuns). */
+  changedBeside: (silent: string[]) => Promise<string | null>,
 ): Promise<{ keep: string | null; unresumable: string | null; squashed: string | null }> {
   const git = createGit(env);
   const result = { keep: null, unresumable: null, squashed: state.squash };
@@ -2371,9 +2694,22 @@ async function whyUnfinished(
     const here = gitProblem.elsewhere === true ? " from this directory" : state.git === null ? " with a PATH" : "";
     return { ...result, unresumable: `cannot be resumed${here}: ${escapeControlCharacters(gitProblem.why)}` };
   }
+  // Where git gives no answer in time, nothing says that no resume can go on with it: it can be slow once. Kept at each of
+  // the reads that have such a limit, since the look before this one says nothing of the next.
+  const silent: string[] = [];
+  const noting = (error: unknown): never => {
+    if (error instanceof ReadTimeLimitError) silent.push(error.message);
+    throw error;
+  };
   const blocked = resumeBlocker(state, {
     isAlive,
-    head: git.head,
+    head: (root) => {
+      try {
+        return git.head(root);
+      } catch (error) {
+        return noting(error);
+      }
+    },
     tree: git.tree,
     treeWithout: git.treeWithout,
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
@@ -2382,11 +2718,29 @@ async function whyUnfinished(
   const why =
     blocked?.reason ??
     (await settingsRefusal(state, {
-      gitSettingChanges: gitSettingChangesPort(env),
-      hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
+      gitSettingChanges: (request) => gitSettingChangesPort(env)(request).catch(noting),
+      hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change).catch(noting),
     }));
-  if (why === null) return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
-  return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
+  // With no record of its own it had no agent turn: resume asks what other runs found, as it does (CORE-1626).
+  const beside = why === null && state.gitSettings === null ? await changedBeside(silent) : null;
+  if (silent[0] !== undefined) {
+    return {
+      ...result,
+      keep:
+        `nothing says whether a resume can go on with it: ${escapeControlCharacters(silent[0])}. Look for a pipe or a very ` +
+        "long value in what git reads there, such as .git/config and the files it includes, then try again",
+    };
+  }
+  if (why !== null) return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
+  if (beside !== null) {
+    return {
+      ...result,
+      unresumable:
+        "cannot be resumed now: it has had no agent turn, and resume refuses it, as run does a new one, for what another " +
+        "run found or left of the repository's hooks, git settings and refs",
+    };
+  }
+  return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
 }
 
 /** True when `path` is `dir` or inside it, symbolic links resolved. */
@@ -2412,6 +2766,9 @@ function realPathOf(path: string): string {
 function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
   const env = worktreeEnv(context.env);
   const git = createGit(env, { say: io.stderr });
+  // The store's seals have a place, so the account has a home.
+  const kept = keptDir(context.home ?? accountHome() ?? "", commonDir);
+  const foundRefs = leftRefs(kept, io.stderr);
   return {
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
@@ -2425,10 +2782,16 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
       run: (request) => createCheckPort(env, context.pharnGuard ?? pharnGuardArgv(), commonDir).run(request),
       clear: clearCoverage,
     },
+    swap: {
+      run: (request) => createSwapPort(env, context.pharnGuard ?? pharnGuardArgv(), commonDir).run(request),
+    },
     store,
-    commit: (root, message, conversions, before, programs) =>
-      git.commitAll(root, message, conversions, before, undefined, programs),
+    commit: (root, branch, message, conversions, before, programs, unlisted, ledTo) => {
+      const place = { root: commonDir, branch };
+      return git.commitAll(root, message, conversions, before, undefined, programs, place, unlisted, ledTo);
+    },
     cleanPrograms: (root) => git.cleanPrograms(root),
+    unlisted: (root) => git.unlisted(root),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(commonDir, root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, commonDir, commits, trees),
     copyTrees: ({ commits, trees }) => copyRepositoryObjects(env, commonDir, commits, trees, undefined, false),
@@ -2444,14 +2807,40 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
+    watchAfterSetup: (request) => {
+      const watch = createWatchAfterSetupPort(git)(request);
+      const added = (of: "scripts" | "files"): string =>
+        escapeControlCharacters(watch[of].filter((name) => !request.watch[of].includes(name)).join(", "));
+      const [scripts, files] = [added("scripts"), added("files")];
+      if (scripts !== "") io.stdout(`gate scripts compared with the base too: ${scripts}\n`);
+      if (files !== "") {
+        io.stdout(`gate files the setup command reaches through a submodule it checked out: ${files}\n`);
+      }
+      return watch;
+    },
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: gitSettingChangesPort(env),
-    refs: ({ root }) => refsOf(root, env),
+    refs: ({ root }) => refsOf(root, env, undefined, foundRefs.known()),
+    refIds: ({ root }) => refIds(root, env),
     hidingRefs: ({ root, ...change }) => hidingRefs(root, env, change),
-    // The store's seals have a place, so the account has a home.
-    settingsLeft: leftSettings(keptDir(context.home ?? accountHome() ?? "", commonDir), commonDir, env, io.stderr),
+    refsLeft: ({ root, ...change }) => refsLeft(root, env, change),
+    // From the run's own worktree: the directory `run` was started from can be gone by then, and git reads there.
+    changedBeside: ({ id, root }) => changedByRuns({ root, commonDir }, io, { ...context, cwd: root }, id),
+    settingsLeft: leftSettings(kept, commonDir, env, io.stderr),
+    foundRefs,
+    foundByRuns: ({ id, now }) =>
+      foundRefs.takeOver(id, now, (one, does) => {
+        if (isWorkedOn(one, commonDir, store)) return;
+        const lock = holdRun(one, commonDir, store);
+        if (lock.kind === "busy") return;
+        try {
+          does();
+        } finally {
+          lock.release();
+        }
+      }),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
@@ -2481,6 +2870,19 @@ function takeLock(commonDir: string, id: string) {
   return acquireLock(lockPath(commonDir, id), { pid: process.pid, start: processStart(process.pid), run: id }, isAlive);
 }
 
+/**
+ * Keeps run `id` from going on while another process acts on what it keeps for the next one: `resume` and `answer` take its lock
+ * first. One that goes on no more has none taken: a turn can write a lock there that names any process, or a file in its place.
+ */
+function holdRun(id: string, commonDir: string, store: Store): LockResult {
+  try {
+    if (mayStillJudge(store.read(id))) return takeLock(commonDir, id);
+  } catch {
+    // No state, one that nobody can read, or no way to make its lock: no `resume` goes on with it then either.
+  }
+  return { kind: "held", release: () => {} };
+}
+
 function report(io: Io, state: RunState, git: Git, root: string): number {
   io.stdout(stopLine(state));
   io.stdout(whereLines(state, git, root));
@@ -2497,18 +2899,31 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * stopped on the repository's hooks or git settings, what each was and is (`settingLines`), or on a ref that hides part of
  * the run's change, what it holds (`refLines`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
- * configuration came from, and whether its commits changed it (`configLines`).
+ * configuration came from, and whether its commits changed it (`configLines`). Where git gives no answer (`noAnswer`), only
+ * where the work is and why git says nothing. The git that says whether a driver left the branch at the squash
+ * (`notSquashedLine`) has a limit of its own. `holder` is the process that works on the run, for `status`, which can be
+ * asked meanwhile: the other commands hold the run's lock themselves when they say this.
  */
-function whereLines(state: RunState, git: Git, root: string): string {
+export function whereLines(state: RunState, git: Git, root: string, holder: number | null = null): string {
+  const silent = noAnswer(git, root);
+  if (silent !== null) {
+    return (
+      `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}` +
+      `git: ${escapeControlCharacters(silent)}. Look at that file, then pharn-loop status ${state.id} says the rest\n`
+    );
+  }
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${uncommittedLine(state, git, root)}${placeLines(state)}`;
   if (state.stop?.stop === "green") {
-    lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
-    lines += replacedLine(state) + gitDirLine(state, git, root);
+    lines += state.squash === null ? notSquashedLine(state, git, root, holder) : `squash: ${state.squash}\n`;
+    lines += replacedLine(state) + refsLine(state) + gitDirLine(state, git, root);
   } else if (state.stop !== null) {
     if (stoppedByLook(state)) {
-      lines += `not squashed: put right what the stop names, then pharn-loop resume ${state.id} looks again\n`;
+      lines += notSquashedLine(state, git, root, holder);
       lines += notDeliveredLine(state, git, root);
-      lines += replacedLine(state) + gitDirLine(state, git, root);
+      lines += replacedLine(state) + refsLine(state) + gitDirLine(state, git, root);
+    } else {
+      // A run that was red moved them too: the person's own `main` can be one.
+      lines += refsLine(state);
     }
     const last = state.steps.at(-1);
     if ((last?.kind === "check" || last?.kind === "check-tests") && last.report !== null) {
@@ -2525,8 +2940,66 @@ function whereLines(state: RunState, git: Git, root: string): string {
     testIntegrityLines(state) +
     gateSandboxLine(state.gateSandbox, state.base) +
     configLines(state, git, root) +
-    testFirstLines(state, git, root)
+    testFirstLines(state, git, root) +
+    swapLines(state)
   );
+}
+
+/** What a command that cannot go on without git's answer says of `silent`, which noAnswer gave. */
+const lookAt = (silent: string): string => `${escapeControlCharacters(silent)}. Look at that file, then try again`;
+
+/**
+ * Why git says nothing in the work tree at `root`, or null when it answers. Asked before the gits of a summary, of a clean
+ * and of a new run, which have no limit of their own, but for the one of stillAtSquash: each would wait for good. Of a run it
+ * is asked whatever its state says: the stop can name the pipe, which only the git of another work tree reads, or come before
+ * any record, and a run whose driver was killed has none.
+ */
+function noAnswer(git: Git, root: string): string | null {
+  try {
+    git.head(root);
+    return null;
+  } catch (error) {
+    return error instanceof ReadTimeLimitError ? error.message : null;
+  }
+}
+
+/**
+ * Where a driver left the branch of a run that passed its last check and is not squashed, and the command that puts it back, or
+ * null when it is at no squash the run's `candidate` ref names. The driver could not put it back, or ended before the look at
+ * what moved with it did. A resume or a clean that finds the branch there does not look again. Throws a ReadTimeLimitError
+ * when git does not say.
+ */
+function stillAtSquash(state: RunState, git: Git, root: string): string | null {
+  if (state.squash !== null || (state.stop?.stop !== "green" && !stoppedByLook(state))) return null;
+  const { branch } = state;
+  const tip = state.steps.at(-1)?.commit ?? null;
+  if (tip === null) return null;
+  const commit = git.leftAtSquash(root, { branch, candidate: candidateRef(state.id), tip });
+  if (commit === null) return null;
+  return (
+    `the run's branch is at the squash ${commit}, and something else may have moved with it: ` +
+    `put it back with \`${putBackCommand({ branch, tip, commit })}\``
+  );
+}
+
+/**
+ * The line of a run that passed its last check and is not squashed: how to go on, once its branch is back (stillAtSquash). While
+ * the process `holder` works on it, that alone: who put the branch back then would do it under a driver that squashes the run.
+ */
+function notSquashedLine(state: RunState, git: Git, root: string, holder: number | null): string {
+  if (holder !== null) return `not squashed yet: process ${holder} is working on it\n`;
+  let left: string | null;
+  try {
+    left = stillAtSquash(state, git, root);
+  } catch (error) {
+    const why = escapeControlCharacters(messageOf(error));
+    return `not squashed: ${why}. Look at that file, then pharn-loop status ${state.id} says how to go on\n`;
+  }
+  if (stoppedByLook(state)) {
+    const first = left === null ? "" : `${left}, `;
+    return `not squashed: ${first}put right what the stop names, then pharn-loop resume ${state.id} looks again\n`;
+  }
+  return `not squashed: ${left === null ? "" : `${left}, then `}pharn-loop resume ${state.id}\n`;
 }
 
 /**
@@ -2554,8 +3027,8 @@ function fewNamed(names: readonly string[]): string {
 
 /**
  * The line that names the objects of the base that a replace ref stood in for before the run's first agent turn. They count
- * as the person's and stop no run, but a turn of an earlier run can have left one, and nothing tells the two apart
- * (CORE-1611). None when there are none.
+ * as the person's and stop no run. `run` asks about one that a turn of an earlier run left, but nothing tells one apart that
+ * no run recorded, as from an older pharn-loop (CORE-1611). None when there are none.
  */
 function replacedLine(state: RunState): string {
   const ids = Object.keys(state.replacedBeforeTurns ?? {});
@@ -2567,18 +3040,43 @@ function replacedLine(state: RunState): string {
 }
 
 /**
+ * The line of a run's summary that names the branches and tags that moved between the run's first agent turn and its end, and
+ * counts the other refs, however the run ended. One that hid the change from a gate command stopped the run, and `refLines`
+ * says so; a person moves them too (CORE-1611). None when none did.
+ */
+function refsLine(state: RunState): string {
+  if (state.refsMoved.length === 0) return "";
+  // Each branch and tag starts with its name in quotation marks. What does not counts the other refs, or says why nothing can.
+  const isNamed = (moved: string): boolean => moved.startsWith('"');
+  const named = state.refsMoved.filter(isNamed);
+  const rest = state.refsMoved.filter((moved) => !isNamed(moved)).map(escapeControlCharacters);
+  const all = [...(named.length === 0 ? [] : [fewNamed(named)]), ...rest].join(", ");
+  return (
+    `moved refs: while the run went on, by a turn, a command of the run, you or a tool of yours: ${all}: ` +
+    "look at what one you did not move leads to before you use it\n"
+  );
+}
+
+/**
  * The line of a run's summary that names the settings, attributes and hooks of the repository's git directory written since
  * the run's first agent turn started. One that a turn or a command changed has stopped the run (CORE-1577), so for a green one
  * they are what a person wrote since, what was written again as it was, and what no comparison holds; git a person runs
- * there reads them, a push included, and the gate judged none (CORE-1534). None when there are none. Never throws: the
- * lines after it say what the run delivers.
+ * there reads them, a push included, and the gate judged none (CORE-1534). It also names the `.git` of a linked worktree
+ * that the run found and that now leads to another repository, whose configuration names what the next git there starts
+ * (CORE-1611). None when there are none. Never throws: the lines after it say what the run delivers.
  */
 function gitDirLine(state: RunState, git: Git, root: string): string {
   const first = state.steps.find((step) => isAgentTurn(step.kind));
   if (first === undefined) return "";
   let written: string[];
   try {
-    written = writtenSince(git.commonDir(root), Date.parse(first.startedAt), state.id);
+    const commonDir = git.commonDir(root);
+    // By the record, and not by git's list, from which a turn can take one.
+    const away = ledAway(commonDir, worktreesIn(state.gitSettings ?? {}));
+    written = [
+      ...writtenSince(commonDir, Date.parse(first.startedAt), state.id),
+      ...away.map((path) => `${path} (leads to another repository)`),
+    ];
   } catch (error) {
     written = [`(cannot be read: ${messageOf(error)})`];
   }
@@ -2706,12 +3204,13 @@ function settingLines(state: RunState): string {
   const asked = state.stop.cause === "task-unclear";
   return (
     "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
-    `commands, changed since the run recorded them:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
+    "commands, changed since the run recorded them, by the run, by you or by a tool of yours:\n" +
+    `${fewLines(state.gitSettingChanges).join("\n")}\n` +
     (asked
       ? "to go on: undo that before you answer, which is refused otherwise\n"
-      : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run. It is " +
-        "refused while any of that is still there outside this run's worktree, until pharn-loop git-settings accept takes " +
-        `it as yours. ${work}\n`)
+      : "to go on: undo what you do not want, with git config, git replace -d, in .git/info/exclude or by removing the hook, " +
+        "and start a new run. It is refused while any of that is still there outside this run's worktree, until pharn-loop " +
+        `git-settings accept takes it as yours. ${work}\n`)
   );
 }
 
@@ -2727,8 +3226,10 @@ function refLines(state: RunState): string {
   if (state.stop === null || state.refChanges.length === 0) return "";
   const more = state.refChanges.length - REFS_SHOWN_AT_MOST;
   const named = state.refChanges.slice(0, REFS_SHOWN_AT_MOST).map((line) => `  ${line}\n`);
+  const earlier = state.refChanges.some((line) => line.includes(" when an earlier run recorded it; "));
   return (
-    "git refs: these now hold part of the run's change, and did not before the first agent turn. A gate command that checks " +
+    "git refs: these now hold part of the run's change, and did not before the first agent turn" +
+    `${earlier ? ", of this run or of an earlier one" : ""}. A gate command that checks ` +
     `only what changed since one passes over that part:\n${named.join("")}${more > 0 ? `  and ${more} more\n` : ""}` +
     "to go on: look at the commit each leads to. A turn that fetched a new commit and merged it or rebased onto it, a " +
     "commit of anyone's with a file as the run changed it, or you when you merged the run's branch, leave the same as a turn " +
@@ -2736,7 +3237,8 @@ function refLines(state: RunState): string {
     "a remote-tracking ref up to date, and git update-ref --no-deref -d <ref> removes a new one. One whose name does not start " +
     "with refs/ is a file of that name in the git directory, or a ref in another letter case: remove that instead, or git " +
     "goes on taking it for the name. Then start a new run. When a setup or gate command of yours moved it, change that " +
-    "command first, or the next run stops too. The branch above holds the turn's work\n"
+    "command first, or the next run stops too. The branch above holds the turn's work\n" +
+    "the next run is refused while git still finds one of these there, until pharn-loop git-settings accept takes it as yours\n"
   );
 }
 
@@ -2805,7 +3307,8 @@ const TEST_FIRST_OFF_LINES: Readonly<Record<TestFirstOff, string>> = {
 /**
  * The lines of a run's summary about test-first, once it is settled: off and why, or red and how, with the test files
  * the run changed after the test turn, read up to the squash or the last commit a step recorded. Nothing before then.
- * A red test turn is reported under its own name and never as a swap proof (PL2.3).
+ * A red test turn is reported under its own name and never as a swap proof: the swap check's result has its own line
+ * (`swapLines`).
  */
 function testFirstLines(state: RunState, git: Git, root: string): string {
   const result = state.testFirst.result;
@@ -2823,6 +3326,38 @@ function testFirstLines(state: RunState, git: Git, root: string): string {
   } catch (error) {
     return `${line}tests changed after the test turn: cannot be read: ${escapeControlCharacters(messageOf(error))}\n`;
   }
+}
+
+/** How a run's summary says why the swap check did not run. */
+const SWAP_OFF_LINES: Readonly<Record<SwapOff, string>> = {
+  "no-test-command": "no test command",
+  "not-one-command": NOT_ONE_COMMAND,
+  "filtered-file": FILTERED_FILE,
+};
+
+/** Said when a lockfile changed and the tests ran on the base: the driver decides nothing from it. */
+const SWAP_DEPENDENCIES =
+  "swap dependencies: a lockfile changed, and the old code ran with the run's installed packages\n";
+
+/**
+ * The lines of a run's summary about the swap check, once the run settled it: off and why, or pharn-guard's result,
+ * its reason, and how many of its test cases had each outcome on the base, in pharn-guard's words; then that a lockfile
+ * changed, when tests ran there; then where its report is. Nothing before then.
+ */
+function swapLines(state: RunState): string {
+  const swap = state.swap;
+  if (swap === null) return "";
+  if (swap.kind === "off") return `swap: off, ${SWAP_OFF_LINES[swap.why]}\n`;
+  const counted = SWAP_OUTCOMES.filter((outcome) => swap.outcomes[outcome] > 0).map(
+    (outcome) => `${swap.outcomes[outcome]} ${outcome}`,
+  );
+  const cases =
+    counted.length === 0 ? "" : `; on the base: ${counted.join(", ")}${swap.truncated ? ", and more not listed" : ""}`;
+  let lines = `swap: ${swap.result}${swap.reason === null ? "" : ` (${swap.reason})`}${cases}\n`;
+  if (counted.length > 0 && swap.lockfileChanged) lines += SWAP_DEPENDENCIES;
+  const report = state.steps.findLast((step) => step.kind === "swap")?.report ?? null;
+  if (report !== null) lines += `swap report: ${escapeControlCharacters(report)}\n`;
+  return lines;
 }
 
 /**
@@ -2968,13 +3503,12 @@ const sayOfPrograms = (io: Io, commonDir: string, what: string): void =>
   io.stderr(`pharn-loop: ${escapeControlCharacters(`${what}; ${startsPrograms(commonDir)}`)}\n`);
 
 /**
- * Ends what the gits of `mark` left running and names it, or says that nothing here can look for it. Throws when something
- * else started meanwhile that the mark does not tell from it: that is named, and stays.
+ * Ends what the gits of `mark` left running and names it. Throws when something else started meanwhile that the mark does
+ * not tell from it: that is named, and stays.
  */
 async function endLeftOf(io: Io, commonDir: string, mark: Mark): Promise<void> {
   const say = (what: string): void => sayOfPrograms(io, commonDir, what);
   const left = await endLeft(mark);
-  if (left === null) return say("cannot look for what git left running: the processes here cannot be read");
   if (left.ended.length > 0) say(`ended what git left running: ${fewOf(left.ended)}`);
   if (left.denied !== undefined) {
     throw new Error(
@@ -3059,9 +3593,10 @@ function questionLines(state: RunState): string {
   return lines;
 }
 
+/** How the run stopped, or that it did not: only one held before its first agent turn is reported without a stop (CORE-1626). */
 function stopLine(state: RunState): string {
   const stop = state.stop;
-  if (stop === null) return "stop: none\n";
+  if (stop === null) return `stop: none: before the first agent turn, where pharn-loop resume ${state.id} goes on\n`;
   return `stop: ${stop.stop} (${stop.cause}): ${stopText(state)}\n${leftLines(state)}`;
 }
 
@@ -3074,7 +3609,8 @@ function leftLines({ id, stop }: RunState): string {
   });
   const then =
     stop.goesOn === undefined
-      ? "start the run again. If a command starts it each time, start it before the run or have the command end it"
+      ? "start the run again. If a command starts it each time, turn it off, have the command end it, or start it before " +
+        "the run: docs/LIMITS.md names the switch of some build tools"
       : `run pharn-loop resume ${id}, which goes on from the turn: its commit is on the run's branch`;
   const ends = stop.left === undefined ? "what the turn left running" : "each of these that is not yours";
   return `${named.join("")}go on: end ${ends}, then ${then}\n`;

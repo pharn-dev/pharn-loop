@@ -5,7 +5,7 @@ name: CI
 # (.github/rulesets/main.json): renaming one blocks every PR until the ruleset is edited to match. There
 # is no `strategy.matrix`: GitHub would report it as `<name> (<value>)` and change the check's name.
 #
-# The supported platforms are macOS and Linux (README, "What you will need"), so the tests run on both.
+# The supported platforms are macOS and Linux (docs/quick-start.md, "What you need"), so the tests run on both.
 # Third-party actions are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
 
 on:
@@ -31,7 +31,9 @@ jobs:
     runs-on: ubuntu-latest
     # The job took 9 to 13 minutes on 25 and 26 December 2026 and was cut off at 15 on #131 (15m07s, 15m17s) and on
     # #134, where all 4410 tests had passed in 14m31s and the pack check and pharn-guard had not run yet.
-    timeout-minutes: 30
+    # On 28 December 2026 its test step took 19 to 26 minutes on the open pull requests (26m20s on #159, 25 on #149),
+    # and 30 minutes cut it off twice on #147, during the tests, before the pack check and pharn-guard.
+    timeout-minutes: 45
     permissions:
       contents: read
       pull-requests: write # pharn-guard's sticky PR comment and its accept-label lookup
@@ -59,7 +61,7 @@ jobs:
 
       # The gate's sandbox on Linux is bubblewrap: every run the tests start runs its gate commands in it. ubuntu-latest is
       # Ubuntu 26.04, which loads the AppArmor profile that lets bubblewrap make the user namespaces it needs, so
-      # installing it is enough, as the README says (CORE-1352). The last line fails the job where that is not so.
+      # installing it is enough, as docs/quick-start.md says (CORE-1352). The last line fails the job where that is not so.
       - name: Set up the gate's sandbox
         run: |
           sudo apt-get update -qq
@@ -99,7 +101,9 @@ jobs:
     # 42m47s on #132, so 45 minutes would cut it off next: `test/driver/cheat-set.test.ts` alone takes 27 of them.
     # On 27 and 28 December 2026 it took 51 to 58 minutes on the open pull requests (55 on #153, 57 on #151, 58 on
     # #156), and 60 minutes cut it off on `main` at 1f3a7be (#152, which adds tests) and on #150 with `main` merged in.
-    timeout-minutes: 90
+    # On 28 and 29 December 2026 it took 73 to 88 minutes: 74 to 84 on `main`, 86 on #148 and on #166, 87 on #147
+    # and 88 on #149, so 90 minutes would cut it off next.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
