@@ -262,6 +262,11 @@ describe("validateState", () => {
     ["version 33, from before a run recorded what info/exclude names", { version: 33 }, notNow(33)],
     ["version 34, from before a run kept where an earlier run found the refs", { version: 34 }, notNow(34)],
     ["version 35, from before a run ran the swap check", { version: 35 }, notNow(35)],
+    [
+      "version 36, which can hold a secret argument of a command that a setting names, and says what to do with the run",
+      { version: 36 },
+      notNow(36, LEFT_TO_DO),
+    ],
     ["no mark of its steps", { stepMark: undefined }, /stepMark is not a whole number/],
     ["a mark that is no whole number", { stepMark: 6.5 }, /stepMark is not a whole number/],
     ["a list of processes a step left with none", left({ left: [] }), /stop\.left is not a list of processes/],
@@ -404,6 +409,11 @@ describe("validateState", () => {
     [
       "a git setting of which a round removes what no run knows",
       { gitSettings: { x: { hash: "ab12", shows: "", passes: null, goes: "all" } } },
+      /gitSettings has an entry that is not a setting: "x"/,
+    ],
+    [
+      "a git setting whose whole name is empty",
+      { gitSettings: { x: { hash: "ab12", shows: "", passes: null, goes: null, whole: "" } } },
       /gitSettings has an entry that is not a setting: "x"/,
     ],
     ["no record of the submodules' settings", { submoduleSettings: undefined }, /submoduleSettings is not an object/],
@@ -983,6 +993,13 @@ describe("validateState", () => {
       gitSettings: {
         'git setting "core.pager"': { hash: "ab12", shows: '"less" in ".git/config"', passes: null, goes: null },
         'git file ".git/more"': { hash: "cd34", shows: "", passes: "added or removed", goes: "file" },
+        [`git file ".git/my" (the rest not shown) #${"e".repeat(64)}`]: {
+          hash: "ef56",
+          shows: "",
+          passes: null,
+          goes: null,
+          whole: 'git file ".git/my tool"',
+        },
       },
       submoduleSettings: {
         iteration: 1,

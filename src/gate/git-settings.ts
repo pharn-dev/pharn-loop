@@ -150,6 +150,28 @@ function valueShown(key: string, value: string): string {
   return shown(cut.length > SHOWN_AT_MOST ? `${cut.slice(0, SHOWN_AT_MOST)}…` : cut);
 }
 
+/** True when a stop shows the value of the setting or the variable `key` as it is, and so may show what the value names too. */
+const isShownWhole = (key: string, value: string): boolean => valueShown(key, value) === shown(text(value));
+/** An option after a blank: a path that holds one is a command, or may be. */
+const OPTION = /[\t\n\r ]-/;
+/** What follows the start of a path in a name: the rest can be the arguments of a command, with a secret in them. */
+const REST = " (the rest not shown)";
+/**
+ * What ends the key of a file that is named by the start of its path: a hash of the path, which tells it from others that
+ * start the same. No text for people holds it, since a short secret can be guessed from it, as from `hash`.
+ */
+const PATH_ID = / #[0-9a-f]{64}$/;
+const pathId = (path: string): string => ` #${createHash("sha256").update(path).digest("hex")}`;
+/** What a stop says of a path that is not there and that no setting on record names: often a whole command. */
+const NAMED_OUTSIDE = ", named in git's configuration outside the repository (value not shown)";
+
+/** The name that people are shown of what a record holds under `key`: the one it had there, `was`. */
+const nameOf = (key: string, was?: GitSetting): string => was?.whole ?? key.replace(PATH_ID, "");
+
+/** A line for people of each of `settings`, what gitSettings gave. */
+export const settingsShown = (settings: Readonly<Record<string, GitSetting>>): string[] =>
+  Object.entries(settings).map(([key, setting]) => `${nameOf(key, setting)}: ${setting.shows}`);
+
 interface Setting {
   /** The file it is in, null when it is in none. */
   file: string | null;
@@ -328,8 +350,7 @@ export interface ReadingOptions {
   shared?: boolean;
   /**
    * True for a list for a person, held against nothing (CORE-1670): what starts nothing as it is is left out, a hook's
-   * sample, another worktree and a file that is not there, whose name can be a whole command with a secret in it. With
-   * `shared`.
+   * sample, another worktree and a file that is not there. With `shared`.
    */
   list?: boolean;
 }
@@ -356,7 +377,8 @@ const READING_LIMIT_MS = 2 * 60_000;
  * What a git started in the work tree at `cwd` with `env` reads of the repository and no commit holds, each by a name for
  * people: each hook, each setting but the harmless ones, each file where a turn can write that a setting or a variable
  * names, each replace ref, and each file of the commit that `info/exclude` names. That is in the repository's git directory
- * and in each of its work trees. Rejects when git cannot say.
+ * and in each of its work trees. Rejects when git cannot say. A path that can be a whole command has only its start in its
+ * name, and a hash of it in its key.
  *
  * What a shared reading gave is kept from one pharn-loop to the next: a change of a name, or of what a hash is of, needs a
  * new KEPT_VERSION (src/left-settings.ts), and any reading a new STATE_VERSION (src/driver/state.ts): a `resume` holds what
@@ -480,14 +502,21 @@ async function readSettings(
 
   /** Whose hooks and settings are read: nobody's for the repository's own, the submodule's by its git directory's name. */
   let owner = "";
-  const found = new Map<string, { what: unknown[]; shows: string[]; passes: Passes; goes: Goes }>();
+  const found = new Map<
+    string,
+    { what: unknown[]; shows: string[]; passes: Passes; goes: Goes; whole?: string | undefined }
+  >();
+  const labelOf = (kind: string, name: string): string => `git ${kind}${owner} ${shown(text(name))}`;
+  /** `more` ends the key of a path that is not in it whole, and `whole` is then its name where that may be shown. */
   const add = (
     kind: string,
     name: string,
     { what, shows, passes = null, goes = null }: { what: unknown; shows: string; passes?: Passes; goes?: Goes },
+    more = "",
+    whole?: string,
   ): void => {
-    const label = `git ${kind}${owner} ${shown(text(name))}`;
-    const already = found.get(label) ?? { what: [], shows: [], passes, goes };
+    const label = `${labelOf(kind, name)}${more}`;
+    const already = found.get(label) ?? { what: [], shows: [], passes, goes, whole };
     already.what.push(what);
     already.shows.push(shows);
     // One that is there twice may change, and goes, only as both do.
@@ -495,10 +524,29 @@ async function readSettings(
     if (already.goes !== goes) already.goes = null;
     found.set(label, already);
   };
-  /** Keeps from the record what cannot be read, for `why`: nothing would show that it changed. */
-  const unread = (kind: string, path: string, why: string): void => {
-    // What is there of it: the path can be a whole command, with a secret in it.
-    if (record) throw new Error(`git ${kind} ${shown(text(deepest(path)))} is ${why}, so no change of it would show`);
+  /**
+   * The start of `path` that holds no argument, where the path can be a whole command (CORE-1942): up to the first
+   * character, after the name of the work tree it is in, that a plain path seldom has.
+   */
+  const startOf = (path: string): string => {
+    const dir = [main, root].find((top) => path.startsWith(`${top}/`)) ?? "";
+    return dir + (/^[\w./+-]*/.exec(path.slice(dir.length))?.[0] ?? "");
+  };
+  /** `path` for people where it can hold a secret: its start, and that there is more. */
+  const startShown = (path: string): string => {
+    const start = startOf(path);
+    return `${shown(text(start))}${start === path ? "" : REST}`;
+  };
+  /**
+   * Keeps from the record what cannot be read, for `why`: nothing would show that it changed. It names what is there of
+   * `path`, and of one that is not to be shown whole, as `isWhole` says, the start.
+   */
+  const unread = (kind: string, path: string, why: string, isWhole = true): void => {
+    if (!record) return;
+    const at = deepest(path);
+    throw new Error(
+      `git ${kind} ${isWhole ? shown(text(at)) : startShown(at)} is ${why}, so no change of it would show`,
+    );
   };
   /** `path` as people read it: from the main work tree, or from this one. */
   const named = (path: string): string =>
@@ -593,7 +641,8 @@ async function readSettings(
     add("exclusion of", "more files", { what: [counts, taking], shows: `${more.length} more, ${saysOf(true)}` });
   };
 
-  const files = new Map<string, Passes>();
+  /** The files that a setting or a variable names, or git reads. `isWhole`: the whole path may be shown. */
+  const files = new Map<string, { comes: Passes; isWhole: boolean }>();
   const listed = new Set<string>();
   /** Adds what is at `path`, a hook in the hooks directory `top`. */
   const addHook = async (top: string, path: string): Promise<void> => {
@@ -647,12 +696,19 @@ async function readSettings(
     const ends = endsOf(value)
       .flatMap((end) => [common, own, main].map((dir) => `${dir}${end}`))
       .filter((path) => contentOf(path).kind !== "absent");
+    const isShown = isShownWhole(name, value);
     // One that is not there counts as that: a turn could make it.
     for (const path of [...wordsOf(value, home).map(placed), ...ends]) {
-      if (inTree(path) || !inReach(path) || files.get(path) === null) continue;
+      if (inTree(path) || !inReach(path)) continue;
       // A directory starts nothing. For a setting on record it says that no file was there.
       if (comes === null && contentOf(path).kind === "directory") continue;
-      files.set(path, comes);
+      const already = files.get(path);
+      // Where no file is known to have that name it can be a command with its arguments, and one of them a secret (CORE-1942).
+      const isWhole =
+        already?.isWhole === true ||
+        startOf(path) === path ||
+        (isShown && !OPTION.test(path) && !["absent", "unreadable"].includes(contentOf(path).kind));
+      files.set(path, { comes: already?.comes === null ? null : comes, isWhole });
     }
   };
   /**
@@ -721,30 +777,49 @@ async function readSettings(
     await readFile(`${dir}/config.worktree`, null);
     await addDirectory(`${dir}/hooks`, null);
     // Attributes say what git converts and compares, and a graft which commit comes before another.
-    for (const name of ["attributes", "grafts"]) files.set(`${dir}/info/${name}`, null);
+    for (const name of ["attributes", "grafts"]) files.set(`${dir}/info/${name}`, { comes: null, isWhole: true });
   };
   /**
    * `files` for a list: without what is not there. Where a link that leads nowhere is on the way, that link counts by its own
    * path: a merge can bring what it leads to.
    */
-  const presentFiles = (): Map<string, Passes> => {
-    const present = new Map<string, Passes>();
-    for (const [path, comes] of files) {
+  const presentFiles = (): typeof files => {
+    const present: typeof files = new Map();
+    for (const [path, how] of files) {
       // Behind a directory that nobody may search it is unreadable, not gone, and addFiles says so.
       const at = contentOf(path).kind === "absent" ? deadLinkOn(path) : path;
-      if (at !== null) present.set(at, comes);
+      if (at !== null) present.set(at, how);
     }
     return present;
   };
-  /** Adds each of `files`, which are named, with what is there. */
+  /**
+   * Where `path`, of which only the start is shown, leads, for people: the start of that too, and what a link on the way that
+   * leads nowhere holds, which is on the disk and no argument. What follows the link in `path` can be one, and is left out.
+   */
+  const cutPlace = (path: string): string => {
+    const link = deadLinkOn(path);
+    if (link === null) return startShown(placeOf(path));
+    const at = `${placeOf(dirname(link))}/${basename(link)}`;
+    return `${startShown(at)} -> ${shown(text(placeOf(link).slice(at.length + " -> ".length)))}`;
+  };
+  /**
+   * Adds each of `files`, which are named, with what is there. Each counts by itself, also where only the start of its path is
+   * shown and another starts the same: what one variable names goes with it alone, and another argument is another path.
+   */
   const addFiles = (): void => {
-    for (const [path, comes] of list ? presentFiles() : files) {
+    for (const [path, { comes, isWhole }] of list ? presentFiles() : files) {
       inTime();
       const { kind, what, shows } = contentOf(path);
-      if (kind === "unreadable") unread("file", path, shows);
+      if (kind === "unreadable") unread("file", path, shows, isWhole);
       const place = placeOf(path);
-      const through = place === path ? "" : ` at ${shown(text(place))}`;
-      add("file", named(path), { what: [place, what], shows: `${shows}${through}`, passes: comes });
+      const start = startOf(path);
+      const isPlain = start === path;
+      const through = place === path ? "" : ` at ${isPlain ? shown(text(place)) : cutPlace(path)}`;
+      const by = !isWhole && kind === "absent" && comes === null ? NAMED_OUTSIDE : "";
+      const entry = { what: [place, what], shows: `${shows}${through}${by}`, passes: comes };
+      if (isPlain) add("file", named(path), entry);
+      else
+        add("file", named(start), entry, `${REST}${pathId(path)}`, isWhole ? labelOf("file", named(path)) : undefined);
     }
     files.clear();
   };
@@ -799,9 +874,10 @@ async function readSettings(
   return Object.fromEntries(
     [...found]
       .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([label, { what, shows, passes, goes }]) => {
+      .map(([label, { what, shows, passes, goes, whole }]) => {
         const hash = createHash("sha256").update(JSON.stringify(what)).digest("hex");
-        return [label, { hash, shows: shows.join(", "), passes, goes }];
+        const setting = { hash, shows: shows.join(", "), passes, goes };
+        return [label, whole === undefined ? setting : { ...setting, whole }];
       }),
   );
 }
@@ -844,7 +920,9 @@ export interface SettingChange {
 
 /**
  * What of `after` is not as `before` holds it, by name. A round's start removes some of it (GitSetting.goes): `leaves` says
- * what of that is left out, "hooks" once a turn has ended that a round follows, and "all" where one was started.
+ * what of that is left out, "hooks" once a turn has ended that a round follows, and "all" where one was started. Files whose
+ * names are the same for people are one change. A name is the one the record gave: a file that is there only now may have a
+ * secret in its own.
  */
 export function settingChanges(
   before: Readonly<Record<string, GitSetting>>,
@@ -857,19 +935,26 @@ export function settingChanges(
   const elsewhere = names
     .filter((name) => name.startsWith("git directory ") && before[name]?.hash !== after[name]?.hash)
     .map((name) => name.replace("directory", "hook").replace(/"$/, "/"));
-  return names.flatMap((name) => {
-    const was = before[name];
-    const is = after[name];
-    if (was?.hash === is?.hash) return [];
-    if (is === undefined && elsewhere.some((dir) => name.startsWith(dir))) return [];
+  const changed = new Map<string, { was: string[]; is: string[] }>();
+  for (const key of names) {
+    const was = before[key];
+    const is = after[key];
+    if (was?.hash === is?.hash) continue;
+    if (is === undefined && elsewhere.some((dir) => key.startsWith(dir))) continue;
     // One that goes and is then there for good, as a file that git no longer ignores, does not go any more.
     const goes = was === undefined ? is?.goes : is === undefined || is.goes === was.goes ? was.goes : null;
-    if (leaves === "all" && goes) return [];
-    if (leaves === "hooks" && goes === "hook") return [];
-    if (was === undefined && is?.passes === "added or removed") return [];
-    if (is === undefined && was?.passes) return [];
-    return [{ name, says: `${name}: was ${was?.shows ?? "not there"}; is ${is?.shows ?? "not there"}` }];
-  });
+    if (leaves === "all" && goes) continue;
+    if (leaves === "hooks" && goes === "hook") continue;
+    if (was === undefined && is?.passes === "added or removed") continue;
+    if (is === undefined && was?.passes) continue;
+    const name = nameOf(key, was);
+    const said = changed.get(name) ?? { was: [], is: [] };
+    if (was !== undefined) said.was.push(was.shows);
+    if (is !== undefined) said.is.push(is.shows);
+    changed.set(name, said);
+  }
+  const says = (shows: readonly string[]): string => shows.join(", ") || "not there";
+  return [...changed].map(([name, { was, is }]) => ({ name, says: `${name}: was ${says(was)}; is ${says(is)}` }));
 }
 
 /**

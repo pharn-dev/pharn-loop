@@ -391,7 +391,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 472 cheats and stops every one but 73, which it lists as known gaps.**
+- **The cheat fixture set plants 473 cheats and stops every one but 73, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -1938,6 +1938,14 @@
       that only your account may read, holds a hash and the same text. No value is in either for a key that names a password, a token, a key, a header, a proxy or a
       helper, or a value that looks like one: it says `(value not shown)`. A URL is shown without its user and its
       query. A secret that nothing of this tells is shown and stored. A short secret can be guessed from its hash.
+      The path of a file that a setting or a variable names can be a whole command, with a secret argument
+      ([CORE-1942](https://linear.app/pharn-dev/issue/CORE-1942)). So a path that holds another character than an ASCII
+      letter, a digit or one of `._/+-` is named by its start alone, up to that character:
+      `git file ".git/x.sh" (the rest not shown)`. It has its whole name only where a file of that name was there when it was
+      recorded, the value that names it is shown as it is, and no blank in it comes right before a `-`. Files whose paths
+      start the same share that name, and each still counts by itself: the state tells them apart by a hash of the path. Of
+      one that is not there and that your own git configuration names, a stop says that, and not the value. What stands
+      before any such character is shown, as the `abc` in `x.sh/abc`.
     - **What to do then.** The run is over. What the turn wrote stays in the run's worktree as it left it, and the driver commits none of it: the summary says so and
       names the worktree. `pharn-loop clean` keeps such a run, and `pharn-loop clean <id>` removes it with that work, and says
       so: copy the work out first, or commit it there. After a setup or a
@@ -2075,7 +2083,10 @@
       each): `user.name` and `user.email`; a branch's description, and what an editor or `gh` notes for a branch under a
       name with a hyphen; and what git-lfs writes by itself, `lfs.repositoryformatversion` and `lfs.<url>.access`. A setting
       that a later git adds counts until it is on that list. A `GIT_SSH_COMMAND` or another variable that is not set where you
-      call `resume` stops nothing either: what the file it named holds is compared where it is set.
+      call `resume` stops nothing either: what the file it named holds is compared where it is set. Nor does another
+      argument of a command that such a variable holds. In your own git configuration, as in a global alias, another argument
+      does stop the run where the command, or a part of it in quotes, starts with the path of a program in the repository, its
+      git directory or another of its worktrees. Behind another word, as in `!sh /repo/.git/x.sh --quick`, it does not.
     - **The refs a gate command compares with** ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). A gate command that
       checks only what changed, such as `git diff origin/main...`, `jest --changedSince=main` or `nx affected`, asks a ref
       what that is. So a run also records where every branch, tag and remote-tracking ref leads just before its first agent
@@ -3688,7 +3699,9 @@
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`
   and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one. What it
   changed of the hooks and git settings, in `<id>.git-settings.json` beside the seal, and where it found the refs, in `<id>.refs.json`, is for `run` and
-  `pharn-loop git-settings accept`: leave it.
+  `pharn-loop git-settings accept`: leave it. Up to 0.4.0 (state version 36), `state.json`, `log.jsonl` and
+  `<id>.git-settings.json` could hold a secret argument of a command that a git setting or a variable names
+  ([CORE-1942](https://linear.app/pharn-dev/issue/CORE-1942)): removing the run takes the first two, and `accept` the third.
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that
   shell, such as Claude Code's or Codex's `workspace-write`, can refuse the run's writes under the
   git directory and in the state directory, its seals' directory included, or the network that `npx --yes`
