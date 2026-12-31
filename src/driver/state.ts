@@ -473,6 +473,11 @@ export interface GitSetting {
    * all it sets. null for what stays.
    */
   goes: "hook" | "file" | null;
+  /**
+   * The whole name of a file whose key holds only the start of its path (src/gate/git-settings.ts): one that was there, and
+   * whose path nothing tells for a command with a secret argument. None for any other.
+   */
+  whole?: string;
 }
 
 export interface RunState {
@@ -546,9 +551,9 @@ export interface RunState {
    */
   ignoredGateFiles: Record<string, string> | null;
   /**
-   * The repository's hooks and git settings, each by its name, as the `gitSettings` port gave them just before the run's
-   * first agent turn; null until then. Each agent turn, each later setup command and each gate command is held against it
-   * (CORE-1577).
+   * The repository's hooks and git settings, each by a key that `settingChanges` makes a name of, as the `gitSettings` port
+   * gave them just before the run's first agent turn; null until then. Each agent turn, each later setup command and each
+   * gate command is held against it (CORE-1577).
    */
   gitSettings: Record<string, GitSetting> | null;
   /**
@@ -1192,10 +1197,11 @@ function swapSummary(value: unknown, name: string): void {
 /** Checks `value`, what the `gitSettings` port gave. */
 export function checkSettings(value: unknown, field: string): void {
   for (const [name, entry] of Object.entries(record(value, field))) {
-    const { hash, shows, passes, goes } = record(entry, `${field}[${JSON.stringify(name)}]`);
+    const { hash, shows, passes, goes, whole } = record(entry, `${field}[${JSON.stringify(name)}]`);
     const known =
       [null, "removed", "added or removed"].some((one) => one === passes) &&
-      [null, "hook", "file"].some((one) => one === goes);
+      [null, "hook", "file"].some((one) => one === goes) &&
+      (whole === undefined || (typeof whole === "string" && whole !== ""));
     if (name === "" || typeof hash !== "string" || hash === "" || typeof shows !== "string" || !known) {
       throw new StateError(`${field} has an entry that is not a setting: ${JSON.stringify(name)}`);
     }

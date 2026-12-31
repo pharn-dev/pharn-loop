@@ -4,7 +4,7 @@ import type { LeftRef } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { makeDirDurably, readRegularFile, replaceFile } from "./driver/run-store.js";
 import { checkSettings, type GitSetting } from "./driver/state.js";
-import { gitSettings, type SettingChange, settingChanges } from "./gate/git-settings.js";
+import { gitSettings, type SettingChange, settingChanges, settingsShown } from "./gate/git-settings.js";
 import { stillThere } from "./gate/refs.js";
 import { worktreeEnv } from "./git.js";
 import { sealsDir } from "./run-seal.js";
@@ -196,9 +196,7 @@ export function leftSettings(
     refsThere: (refs) => stillThere(commonDir, worktreeEnv(env), refs),
     changes,
     all: async () =>
-      Object.entries(await gitSettings(commonDir, worktreeEnv(env), { shared: true, record: true, list: true })).map(
-        ([name, { shows }]) => `${name}: ${shows}`,
-      ),
+      settingsShown(await gitSettings(commonDir, worktreeEnv(env), { shared: true, record: true, list: true })),
     drop,
   };
 }

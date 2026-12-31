@@ -32,8 +32,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   its seal or in what a stop, `status` or the next `run` says
   ([CORE-1942](https://linear.app/pharn-dev/issue/CORE-1942)). The whole command counted as a file that is not there,
   and its name held the argument. It is now named `git file ".git/x.sh" (the rest not shown)`, and a change of the
-  program still stops the run. This is so for a command whose program is in the repository, in its git directory or in
-  another of its worktrees. If you have one and others could read those files or that output, replace the secret.
+  program, or of an argument in your own git configuration, still stops the run. This is so for a command whose program is
+  in the repository, in its git directory or in another of its worktrees. If you have one and others could read those files
+  or that output, replace the secret.
 
 ## [0.4.0] - 2026-12-31
 

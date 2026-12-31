@@ -411,6 +411,11 @@ describe("validateState", () => {
       { gitSettings: { x: { hash: "ab12", shows: "", passes: null, goes: "all" } } },
       /gitSettings has an entry that is not a setting: "x"/,
     ],
+    [
+      "a git setting whose whole name is empty",
+      { gitSettings: { x: { hash: "ab12", shows: "", passes: null, goes: null, whole: "" } } },
+      /gitSettings has an entry that is not a setting: "x"/,
+    ],
     ["no record of the submodules' settings", { submoduleSettings: undefined }, /submoduleSettings is not an object/],
     [
       "submodules' settings of the entry round, which has none",
@@ -988,6 +993,13 @@ describe("validateState", () => {
       gitSettings: {
         'git setting "core.pager"': { hash: "ab12", shows: '"less" in ".git/config"', passes: null, goes: null },
         'git file ".git/more"': { hash: "cd34", shows: "", passes: "added or removed", goes: "file" },
+        [`git file ".git/my" (the rest not shown) #${"e".repeat(64)}`]: {
+          hash: "ef56",
+          shows: "",
+          passes: null,
+          goes: null,
+          whole: 'git file ".git/my tool"',
+        },
       },
       submoduleSettings: {
         iteration: 1,

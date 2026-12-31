@@ -367,6 +367,15 @@ describe("what a setting or a variable names is shown too for a person whose run
     ]);
   });
 
+  test("and such a link by the start of its name, where a command that is not shown names it", async () => {
+    symlinkSync("../../later", at("my tool.sh"));
+    repo.git("config", "credential.helper", `!'${at("my tool.sh")}' --token=abc`);
+    const lines = (await all()).filter((line) => line.startsWith('git file ".git/named/'));
+    expect(lines).toEqual([
+      `git file ".git/named/my" (the rest not shown): not there at ${JSON.stringify(at("my"))} (the rest not shown) -> "../../later"`,
+    ]);
+  });
+
   test("but not a file that a setting includes and that is not there, unless it is a link that leads nowhere", async () => {
     repo.git("config", "include.path", at("more"));
     const lines = await all();

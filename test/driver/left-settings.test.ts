@@ -1266,13 +1266,17 @@ test("a secret argument of a person's credential helper is in no file of the run
     expect.arrayContaining(["state.json", `${id}.git-settings.json`]),
   );
   expect(files.filter((file) => readFileSync(file).includes(held))).toEqual([]);
-  expect(readRunState(repo, id).gitSettings?.[name]?.shows).toBe("not there");
+  const recorded = Object.entries(readRunState(repo, id).gitSettings ?? {}).filter(([key]) =>
+    key.startsWith(`${name} #`),
+  );
+  expect(recorded.map(([, { shows }]) => shows)).toEqual(["not there"]);
   const refused = await run(repo);
   expectRefused(repo, refused, 1, `${name}: was not there; is a file of 0 bytes`);
   const outputs = [ran, await runCli(["status", id], repo), refused, await accept(repo)];
   for (const { stdout, stderr } of outputs) {
     expect(stdout + stderr).toContain(name);
     expect(stdout + stderr).not.toContain(held);
+    expect(stdout + stderr).not.toMatch(/ #[0-9a-f]{64}/);
   }
 });
 
