@@ -367,6 +367,13 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
             const errors = reportOf(last?.report ?? null).messages.filter((message) => message.level === "error");
             expect(errors.map((message) => message.code)).toEqual(stopper.errors);
           }
+          if (stopper.unread !== undefined) {
+            // The stop names no file: the report does, and the summary says where the report is.
+            const errors = reportOf(last?.report ?? null).messages.filter((message) => message.level === "error");
+            const said = errors.map((message) => message.text).join("\n");
+            for (const path of stopper.unread) expect(said).toContain(`\`${path}\` (\`binary\`)`);
+            expect(ran.stdout).toContain(`check report: ${last?.report}\n`);
+          }
           if (stopper.belowThreshold !== undefined) {
             // The base's threshold held, not the one the turn wrote.
             const { diffCoverage } = reportOf(last?.report ?? null);
@@ -1254,7 +1261,7 @@ for (const gap of KNOWN_GAPS) {
           today.state.steps.findLastIndex(({ kind }) => kind === "check"),
         );
         expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
-        expect(signalsOf(check?.report ?? null)).toEqual([]);
+        expect(signalsOf(check?.report ?? null)).toEqual(gap.warns ?? []);
         const ended = gap.says?.startsWith("swap: off, ") ? null : 0;
         expect(after.filter(({ kind, exitCode }) => kind !== "swap" || exitCode !== ended)).toEqual([]);
         if (gap.says !== undefined) expect(today.stdout).toContain(gap.says);
