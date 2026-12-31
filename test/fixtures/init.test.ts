@@ -272,12 +272,17 @@ describe("init --new", () => {
     expect(again.stdout).not.toContain("no code here yet");
   });
 
-  test("leaves git ignoring what the first run writes where the .gitignore takes it back", async () => {
-    const repo = repoWith({ ".gitignore": "node_modules\ncoverage\nreports\n!coverage\n![r]eports/\n" });
-    expect((await runCli(["init", "--new", "--agent", "codex"], repo)).code).toBe(EXIT_OK);
-    for (const path of ["coverage/lcov.info", "reports/junit.xml", "node_modules/x"]) write(repo, path, "x\n");
-    expect(repo.git("status", "--porcelain", "--ignored")).toMatch(/^!! coverage\/\n!! node_modules\/\n!! reports\/$/m);
-  });
+  test.each(["!coverage\n![r]eports/", "!**/**/coverage", "!/coverage/\n!coverag\\e", "!*"])(
+    "leaves git ignoring what the first run writes where the .gitignore takes it back: %j",
+    async (lines) => {
+      const repo = repoWith({ ".gitignore": `node_modules\ncoverage\nreports\n${lines}\n` });
+      expect((await runCli(["init", "--new", "--agent", "codex"], repo)).code).toBe(EXIT_OK);
+      for (const path of ["coverage/lcov.info", "reports/junit.xml", "node_modules/x"]) write(repo, path, "x\n");
+      expect(repo.git("status", "--porcelain", "--ignored")).toMatch(
+        /^!! coverage\/\n!! node_modules\/\n!! reports\/$/m,
+      );
+    },
+  );
 
   test("stops at a configuration a person edited, and at a .gitignore that is a link, before it writes a file", async () => {
     const edited = repoWith({ [CONFIG_PATH]: '{ "agent": "codex" }\n' });

@@ -81,6 +81,21 @@ describe("the .gitignore of a new project", () => {
       "node_modules\ncoverage\nreports\n!/*/\nnode_modules\ncoverage\nreports\n",
     ],
     [
+      "one that takes a line back with two stars twice",
+      "node_modules\ncoverage\nreports\n!**/**/coverage\n",
+      "node_modules\ncoverage\nreports\n!**/**/coverage\nnode_modules\ncoverage\nreports\n",
+    ],
+    [
+      "one that takes a line back with an escape",
+      "node_modules\ncoverage\nreports\n!coverag\\e\n",
+      "node_modules\ncoverage\nreports\n!coverag\\e\nnode_modules\ncoverage\nreports\n",
+    ],
+    [
+      "one that takes a line back with a set",
+      "node_modules\ncoverage\nreports\n!report[a-z]\n",
+      "node_modules\ncoverage\nreports\n!report[a-z]\nnode_modules\ncoverage\nreports\n",
+    ],
+    [
       "one that takes others back",
       "coverage\nreports\nnode_modules\n!.env.example\n!src/coverage\n",
       "coverage\nreports\nnode_modules\n!.env.example\n!src/coverage\n",
