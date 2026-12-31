@@ -74,6 +74,8 @@ A run takes one round of questions. An agent you start with `--agent-command` ca
 - The run's state, prompts, reports and transcripts: under your repository's Git directory, in
   `pharn-loop/runs/<id>`. Never in a commit.
 - The worktree: under `~/.local/state/pharn-loop`, or `$XDG_STATE_HOME/pharn-loop`.
+- The state's digest, its seal, and a record of the hooks, Git settings and refs the run found: in
+  `~/.local/state/pharn-loop/seals` of your account's home, whatever `HOME` or `XDG_STATE_HOME` says.
 
-`pharn-loop clean` removes both once a run has stopped. [Architecture](../ARCHITECTURE.md) has every
-detail of a run.
+`pharn-loop clean` removes all of it once a run has stopped, but for the record, which the next `run`
+reads. [Architecture](../ARCHITECTURE.md) has every detail of a run.

@@ -13,8 +13,8 @@ stop: needs-person (gate-command-changed): build (iteration 1)
 
 | Stop               | In short                                                    | Exit code |
 | ------------------ | ----------------------------------------------------------- | --------- |
-| `green`            | Everything passed. One commit waits on the run's branch.    | 0         |
-| `cap`              | The run used all its agent turns and is still red.          | 1         |
+| `green`            | Everything passed. One commit waits on the run's branch.    | 0, or 1 when it could not be squashed |
+| `cap`              | The run used all its build turns and is still red.          | 1         |
 | `needs-person`     | Something needs your decision.                              | 1         |
 | `blocked-at-entry` | The starting commit or the setup is not ready for a run.    | 1         |
 | `terminal`         | A step broke, so the run could not go on.                   | 1         |
@@ -62,7 +62,7 @@ No agent has started yet.
 
 | Cause                    | What happened                                                     | What to do                                                                    |
 | ------------------------ | ----------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `agent-failed`           | The agent exited with an error, or its turn left a process running that may be yours. | Start the agent by hand. Is it signed in? When the stop names a process, look at it and end it, then `pharn-loop resume <id>`. |
+| `agent-failed`           | The agent exited with an error, or its turn left a process running that may be yours. | Start the agent by hand. Is it signed in? When the stop names a process, end it unless it is yours, then do what the line that starts `go on:` says: `pharn-loop resume <id>`, or start the run again. |
 | `agent-timeout`          | Two turns hit the time limit.                                     | Make the task smaller, or raise `--agent-timeout`.                            |
 | `gate-error`             | A check could not start, or it left a process running that may be yours. | Check that the command exists and that `setup` installs it. When the stop names a process, have the check stop it. |
 | `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check), or a process was left running there. | Read what it printed. After the swap check, the stop's line says why too.     |

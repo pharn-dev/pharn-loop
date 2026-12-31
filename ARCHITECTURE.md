@@ -238,7 +238,7 @@ also decides whether it stays on by default.
 | ------------- | ----------------------------------------------------------------------------------- |
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
 | Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port refuses an agent older than the version its limits need, or whose version it cannot read. |
-| Gate          | Runs the project's commands, then pharn-guard, and after the last green check its swap check. Returns green, red or error. |
+| Gate          | Runs the project's commands, then pharn-guard, and after the last green check its swap check, which needs a test command that is one simple command. Returns green, red or error. |
 | Run state     | One directory per run under the git directory. Never in the work tree. Sealed by its digest in the account's home. |
 | Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |
 

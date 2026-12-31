@@ -11,7 +11,7 @@
 | `run --task-file <file>`, `run -`      | The same, with the task from a file or from standard input.                         |
 | `status [<id>]`                        | Show a run and how it stopped. Without an id, the latest.                           |
 | `answer <id> "<answers>"`              | Answer the agent's questions and go on. Also `--answer-file <file>`, or `-`.        |
-| `resume <id>`                          | Continue a run whose driver was killed.                                             |
+| `resume <id>`                          | Continue a run whose driver was killed, or whose `status` says to resume it.        |
 | `clean [<id>]`                         | Remove stopped runs and keep their branches. `--dry-run` only says what it would do. |
 | `git-settings accept`                  | Take a changed Git hook, setting or ref as yours, after [`run` refused](./stops.md#run-refuses-to-start-after-an-earlier-run). |
 

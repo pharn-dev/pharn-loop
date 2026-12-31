@@ -93,6 +93,8 @@ A step that changes how the checks run stops the run, before anything reads the 
 - the settings of a test runner, coverage tool, build tool, linter, formatter or type checker, in
   `package.json` or in their own files
 - a file you listed in `gateFiles`
+- a package script or a file that the `setup` command names, such as `setup.sh` or `requirements.txt`, but not a lockfile
+  or `package.json` itself, and, when it installs, the install scripts of every `package.json` in the repository
 - the repository's Git hooks, a setting in `.git/config`, or a ref that would hide part of the change
 
 `gateFiles` adds files to the list. Use it for scripts your checks call:

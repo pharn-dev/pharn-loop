@@ -20,9 +20,10 @@ the base code and stops a run whose tests all pass there too. The task comes fro
 standard input (`-`), and its checklist items are its acceptance criteria. Each agent turn gets one
 prompt: the task, its acceptance criteria, the gate commands and the limits. After a red gate the
 next one also gets what was red, and only that, until the gate is green or the iteration cap is
-reached. Where a JUnit report shows that the project runs tests, a test turn comes first and must leave a
-failing test. A build turn may ask questions once instead, and `pharn-loop answer` goes on. A step that
-changes how the gate runs, a git hook or a git setting, or leaves a ref holding part of the change, stops
+reached. Where a JUnit report shows that the project runs tests, a test turn comes first, unless `testFirst`
+is `never`, and must leave a failing test or answer that the task has no behaviour to test. A build turn may
+ask questions once instead, and `pharn-loop answer` goes on. A step that changes how the gate runs, a git
+hook or a git setting, or leaves a ref holding part of the change, stops
 the run for a person, and what a step leaves running is ended or stops it. A turn after which the run's commits hold the base's tree, or what they held before the
 first agent turn, is red without the gate. One configuration file, `.pharn/loop.json`, read from
 the base commit and checked against `schema/pharn-loop.v1.json`, sets the same values as the

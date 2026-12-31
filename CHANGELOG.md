@@ -10,25 +10,33 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-To update a repository, first finish or clean the runs 0.3.0 started, with 0.3.0: `npx pharn-loop@0.3.0 clean`
-removes the stopped ones. 0.4.0 cannot resume, answer or clean them, since the run state went from version 20 to 36.
+To update a repository, first finish or clean the runs 0.3.0 started, with 0.3.0: `npx pharn-loop@0.3.0 clean` removes
+the stopped ones. 0.4.0 cannot show, resume, answer or clean them, since the run state went from version 20 to 36.
 Then run `npx pharn-loop@0.4.0 init`, with the version: where a Node project has 0.3.0 installed, a plain
 `npx pharn-loop init` runs 0.3.0. It updates the skills installed there, and in a Node project it moves the pin in
-`package.json` to 0.4.0. A skill you changed by hand and a version range, such as `^0.3.0`, are kept and named, and
-`--force` replaces them. Where no skill is installed, add `--agent`. In a Node project, then run your package
-manager's install: until then the skill goes on starting 0.3.0. Commit the files. Your `.pharn/loop.json` stays valid,
-unless `gateFiles` holds a pattern with a `.git` part (CORE-1672, under Fixed). On Linux, install bubblewrap (the
-gate's sandbox, below).
+`devDependencies` to 0.4.0. A skill you changed by hand and a version range, such as `^0.3.0`, are kept and named, and
+`--force` replaces them. A `pharn-loop` in `dependencies` is kept even with `--force`: set it to 0.4.0 yourself. Where
+no skill is installed, add `--agent`. In a Node project, then run your package manager's install: until then the skill
+goes on starting 0.3.0. Commit the files. Your `.pharn/loop.json` stays valid, unless `gateFiles` holds a pattern with
+a `.git` part (CORE-1672, under Fixed). On Linux, install bubblewrap (the gate's sandbox, below).
 
-- These now stop a run or make a round red, where 0.3.0 went on. The entries under Fixed say more:
-  - a turn, a setup command or a gate command that changes a git hook or a git setting of the repository, the first
-    install of a hook tool and `git push -u` included, also when you do it in the checkout meanwhile ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577));
+- These, among others, now stop a run or make a round red, where 0.3.0 went on. The entries under Fixed say more:
+  - from the first agent turn on, a turn, a setup command or a gate command that changes a git hook or a git setting of
+    the repository, a turn's first install of a hook tool and `git push -u` included, also when you do it in the checkout
+    meanwhile ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)); hooks and settings that the setup command
+    writes the same each time stop nothing;
   - a turn that fetches a new commit and merges it or rebases onto it ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)), and one that amends, resets or
     rebases a commit an earlier turn made ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343));
   - a turn that moves or adds a submodule and leaves it not checked out ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277));
   - a file whose clean filter fails, when a turn changed it ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546));
   - a gate command that copies attributes or times onto a directory that holds a tracked file, as `rsync -a` does, and
-    also makes or removes an entry in the directory above it ([CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271)).
+    also makes or removes an entry in the directory above it ([CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271));
+  - a program that the setup command or a turn adds to a `node_modules/.bin` that git does not ignore: add `node_modules`
+    to `.gitignore`, with no `/` at its end, and commit it ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)).
+- An agent that only the setup command installs, in the run's worktree, is no longer found: install it for your user
+  ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599), under Fixed). A git inside the repository, as flox or pixi
+  install it, is passed over: have git 2.36.0 or later outside it on the `PATH`
+  ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536), under Fixed).
 - The next `run` refuses to start while a hook, a git setting or a ref that an earlier run left is still there, until you
   undo it or `pharn-loop git-settings accept` takes it as yours ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608), [CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611), under Fixed).
 - git that the setup command or a gate command starts runs no command an `ext::` URL names, at entry too, even where your
