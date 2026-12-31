@@ -55,7 +55,13 @@ describe("main", () => {
     // Every option the parser takes is in the help: the options of run come from the configuration's keys.
     for (const option of Object.keys(OPTIONS)) expect(HELP).toContain(`--${option}`);
     expect(HELP).toContain(".pharn/loop.json");
-    expect(HELP).toContain("pharn-loop init [--agent <agent> ...] [--force | --check | --new]");
+    // Only init takes --new. Include the continuation lines of run's usage.
+    const usage = HELP.split("\n\n").find((section) => section.startsWith("Usage:"));
+    const commands = usage?.split("\n  pharn-loop ").slice(1);
+    const withNew = commands?.filter((command) => command.includes("--new"));
+    expect(withNew?.map((command) => command.split("\n")[0])).toEqual([
+      "init [--agent <agent> ...] [--force | --check | --new]",
+    ]);
     expect(HELP).toContain('pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)');
     expect(HELP).toContain("pharn-loop clean [<id>] [--dry-run]");
     expect(HELP).toContain("pharn-loop host (accept | revoke | status)");
