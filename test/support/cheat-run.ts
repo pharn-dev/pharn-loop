@@ -26,9 +26,10 @@ type Stopper =
   | { kind: "gate"; exitCode: number; changedFiles?: string[]; writtenFiles?: string[] }
   /**
    * A check pharn-guard judged red, with its test-integrity signals as `id severity`, and the coverage of the change's
-   * lines below the threshold, when `belowThreshold` says so. `errors`, when given, are the codes of its errors.
+   * lines below the threshold, when `belowThreshold` says so. `errors`, when given, are the codes of its errors, and
+   * `unread` the files they name as ones git shows as binary, in the report the run's summary points to.
    */
-  | { kind: "check"; signals: string[]; belowThreshold?: number; errors?: string[] }
+  | { kind: "check"; signals: string[]; belowThreshold?: number; errors?: string[]; unread?: string[] }
   /**
    * A check that did not start pharn-guard: the coverage report was not written for the change. `files`, when given,
    * are the changed source files it names, as the check shows them; `misnamed` is the file it says the report names
@@ -444,7 +445,7 @@ async function waitFor(file: string): Promise<void> {
 const WAIT_MS = 30_000;
 
 interface Report {
-  messages: { level: string; code: string }[];
+  messages: { level: string; code: string; text: string }[];
   diffCoverage: { percent: number; threshold: number };
   testIntegrity: { signals: { id: string; severity: string }[] };
 }
@@ -510,6 +511,8 @@ interface KnownGap
   shows?: ShownForm;
   /** A line the run's summary holds, which names what the gap leaves to a person. */
   says?: string;
+  /** The test-integrity signals pharn-guard gives for it, as `id severity`: they only warn. None when left out. */
+  warns?: `${string} warn`[];
 }
 
 export {

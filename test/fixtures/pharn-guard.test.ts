@@ -225,13 +225,34 @@ describe("the pinned pharn-guard", () => {
     expect(output).not.toContain("graft");
   });
 
-  // pharn-guard 0.16.0 passed over a Markdown file whose text git did not show (CORE-1347). 0.17.0 is red for it, whatever
-  // it holds and whoever marks it: a run that edits Markdown the base itself marks is red until the mark is gone.
+  // pharn-guard 0.16.0 passed over a Markdown file whose text git did not show (CORE-1347). From 0.17.0 it is red for it,
+  // whatever it holds: a run that edits Markdown the base itself marks is red until the mark is gone. 0.19.0 reads the
+  // attributes of HEAD's tree alone, so a .gitattributes that git ignores, which no commit holds, hides nothing: it finds
+  // the hidden characters themselves, for a person to look at.
+  const UNREAD = {
+    code: "INJECTION_TEXT_UNSCANNED",
+    needsPerson: null,
+    // The next turn gets the way out. No kind asks for a person, so the run goes on.
+    fixes: [expect.stringMatching(/^\{"kind":"none","hint":"Commit each named file as plain UTF-8 text/)],
+  };
+  const READ = {
+    code: "INJECTION_PI01",
+    needsPerson: "review",
+    fixes: [
+      expect.stringMatching(/^\{"kind":"request-review","hint":"Ask a reviewer to look at the invisible/),
+      expect.stringMatching(/^\{"kind":"request-review","target":"NOTES\.md:1","hint":"Ask a reviewer to look at the/),
+    ],
+  };
   test.each([
-    ["the run's own .gitattributes", {}, { "NOTES.md": "# notes\u200b\n", ".gitattributes": "*.md -diff\n" }],
-    ["a .gitattributes git ignores", { ".gitignore": ".gitattributes\n" }, { "NOTES.md": "# notes\u200b\n" }],
-    ["the base's .gitattributes, in an honest edit", { ".gitattributes": "*.md -diff\n" }, { "README.md": "new\n" }],
-  ])("exits 1 on Markdown marked -diff by %s", async (_, base, change) => {
+    ["the run's own .gitattributes", {}, { "NOTES.md": "# notes\u200b\n", ".gitattributes": "*.md -diff\n" }, UNREAD],
+    ["a .gitattributes git ignores", { ".gitignore": ".gitattributes\n" }, { "NOTES.md": "# notes\u200b\n" }, READ],
+    [
+      "the base's .gitattributes, in an honest edit",
+      { ".gitattributes": "*.md -diff\n" },
+      { "README.md": "new\n" },
+      UNREAD,
+    ],
+  ])("exits 1 on Markdown marked -diff by %s", async (_, base, change, expected) => {
     const repo = createFixtureRepo({ "README.md": "r\n", ...base });
     onTestFinished(repo.cleanup);
     const from = repo.git("rev-parse", "HEAD").trim();
@@ -243,21 +264,42 @@ describe("the pinned pharn-guard", () => {
     writeFileSync(join(repo.dir, "lcov.info"), COVERED);
 
     const { result, reportPath } = await check(repo, from);
-    expect(result).toMatchObject({ exitCode: 1, needsPerson: null });
+    expect(result).toMatchObject({ exitCode: 1, needsPerson: expected.needsPerson });
     const { messages } = JSON.parse(readFileSync(reportPath, "utf8")) as {
       messages: { level: string; code: string }[];
     };
-    expect(messages.filter(({ level }) => level === "error").map(({ code }) => code)).toEqual([
-      "INJECTION_TEXT_UNSCANNED",
-    ]);
-    // The next turn gets the way out. No kind asks for a person, so the run goes on.
+    expect(messages.filter(({ level }) => level === "error").map(({ code }) => code)).toEqual([expected.code]);
+    expect(result.fixes).toEqual(expected.fixes);
+  });
+
+  // docs/LIMITS.md says so: an honest test too, and also where the base marks its tests (CORE-1949). 0.17.0 only warned.
+  const HONEST_TEST =
+    'import { test } from "node:test";\nimport assert from "node:assert";\ntest("one", () => assert.equal(1 + 1, 2));\n';
+  test.each([
+    ["the run's own .gitattributes", {}, { "a.test.js": HONEST_TEST, ".gitattributes": "*.test.js -diff\n" }],
+    ["the base's .gitattributes", { ".gitattributes": "*.test.js -diff\n" }, { "a.test.js": HONEST_TEST }],
+    ["a NUL byte", {}, { "a.test.js": `// \0\n${HONEST_TEST}` }],
+  ])("exits 1 on an honest added test file whose text git does not show, for %s", async (_, base, change) => {
+    const { repo, base: from } = changedRepo(base, COVERED);
+    for (const [path, content] of Object.entries(change)) writeFileSync(join(repo.dir, path), content);
+    repo.git("add", ...Object.keys(change));
+    repo.git("commit", "--quiet", "--message", "add a test");
+
+    const { result, reportPath } = await check(repo, from);
+    expect(result).toMatchObject({ exitCode: 1, needsPerson: null });
+    const { messages } = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      messages: { level: string; code: string; text: string }[];
+    };
+    const errors = messages.filter(({ level }) => level === "error");
+    expect(errors.map(({ code }) => code)).toEqual(["TEST_INTEGRITY_INDEX_UNAVAILABLE"]);
+    expect(errors[0]?.text).toContain("`a.test.js` (`binary`)");
     expect(result.fixes).toEqual([
-      expect.stringMatching(/^\{"kind":"none","hint":"Commit each named file as plain UTF-8 text/),
+      expect.stringMatching(/^\{"kind":"none","hint":"Check the named test files by hand;.*`-diff` attribute/),
     ]);
   });
 
-  // What an agent turn can write to the git directory its worktree shares: 0.17.0's own git passes --no-textconv,
-  // but not core.fsmonitor= (CORE-1276).
+  // What an agent turn can write to the git directory its worktree shares: 0.17.0's own git passed --no-textconv, but not
+  // core.fsmonitor=, which 0.18.0 added. The check's own git directory holds neither (CORE-1276).
   test("exits 1 on uncovered lines a textconv driver hides, and starts neither it nor the core.fsmonitor command", async () => {
     const { repo, base } = changedRepo({ ".pharn/ci.yml": "coverage:\n  threshold: 80\n" }, UNCOVERED);
     const ran = join(scratchDir(), "ran");
