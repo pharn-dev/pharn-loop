@@ -7,10 +7,10 @@ import { sourceLanguage } from "./stale-coverage.js";
 // Whether git showed pharn-guard the text of what the run changed (CORE-1273). pharn-guard reads the change from one
 // `git diff`, which prints no line of a file git takes for binary: one a `.gitattributes` marks `-diff` or `binary`, or
 // one that holds a NUL byte. An agent turn can write either; no setting and no other attributes file is read here
-// (git-dir.ts). pharn-guard 0.19.0 fails on most such files, a test file and a coverage-ignore comment in a source file
-// among them, but it says nothing of an added source file the coverage report does not name, nor, without a coverage
-// threshold, more than a warning about any source file: code no test runs passes there. So its pass counts only when no
-// file is hidden from it that the base commit does not hide itself.
+// (git-dir.ts). pharn-guard 0.19.0 fails on most such files: on a test file, and on a source file with a coverage-ignore
+// comment, but for one that a new file has for one line or branch. Of another source file it says nothing when the run adds
+// it and the coverage report does not name it, and only warns when the base sets no coverage threshold: code no test runs
+// passes there. So its pass counts only when no file is hidden from it that the base commit does not hide itself.
 
 /**
  * The JavaScript, TypeScript and Python files the run's commits change, from `base` to HEAD in the work tree at `cwd`,

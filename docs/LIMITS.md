@@ -571,7 +571,8 @@
   match every path, or only what is named like a blob's id, and `diff.interHunkContext` do not hide
   a copied coverage report either. A new test file with an assertion that compares a value with
   itself, marked `-diff` in `.gitattributes` or holding a NUL byte, and a new source file with a
-  coverage-ignore comment, marked `binary`, stop the run `terminal (check-error)` (next item). Marked
+  coverage-ignore comment, marked `binary`, make the check red, so the run stops at its cap. Code no test loads, in
+  a new source file marked `binary`, stops the run `terminal (check-error)` (below). Marked
   in `.git/info/attributes` or in the file `core.attributesFile` names, such a test is red, and so is
   code no test runs when a `textconv` driver, or `diff.interHunkContext` with
   `diff.suppressBlankEmpty`, shapes the repository's diffs (below). A git directory the turn names in
@@ -677,7 +678,7 @@
       A run that keeps the report as the test command left it closes it. Until then name such a script in
       `gateFiles`: a run that changes it stops for a person.
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
-    `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.17.0 flags neither
+    `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.19.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
     with itself, and an expected literal edited to another. A pharn-guard version that flags it
     ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
@@ -1008,27 +1009,31 @@
   `core.attributesFile` names and a setting do not (next item).
   pharn-guard 0.19.0 is red for most such files: for a test file the run adds or edits
   (`TEST_INTEGRITY_INDEX_UNAVAILABLE`), and for a source file that holds a NUL byte or a comment that leaves
-  code out of coverage (TI13), which it reads in the committed file. It only warns about another source file
+  code out of coverage (TI13), which it reads in the committed file. In a file the run adds, it only warns about such
+  a comment for one line or branch, as `/* c8 ignore next */`. It only warns about another source file
   when the base sets no coverage threshold, and says nothing of a source file the run adds that the report
   does not name, so code no test loads passes there. With git 2.41 or later it reads the `.gitattributes`
-  files of the commit alone, and judges a file that only one git ignores marks; pharn-loop does not count its
-  pass there either. So when pharn-guard passes after a round, pharn-loop asks
+  files of the commit alone, so one that git ignores hides nothing from it; pharn-loop does not count its
+  pass on a source or test file hidden that way either. So when pharn-guard passes after a round, pharn-loop asks
   git, through the same git directory, which changed files it shows without their text. When one is a
   JavaScript, TypeScript or Python file that no `.gitattributes` of the base commit marks, the pass
   does not count: the run stops `terminal (check-error)`, and the output and the check's step name
   each file. When git cannot say, the run stops the same way. A red check stays red, with its fixes.
   - A file the base commit's own `.gitattributes` marks, such as generated code under `dist/`, stays
     pharn-guard's to judge, also one the run adds there. A source file passes, unless it holds a comment that
-    leaves code out of coverage or pharn-guard cannot read it, as when it is over 512 KiB: then the round is
-    red (TI13). **A test file marked there that the run adds or edits is red too**, unless the base's root
-    `.gitattributes` also marks it `linguist-vendored`: then no test-integrity signal reads it. Only the base
+    leaves code out of coverage (for one line or branch in a new file, it only warns) or pharn-guard cannot read it,
+    as when it holds a NUL byte or is over 512 KiB: then the round is red (TI13). It is red too when the base sets a
+    coverage threshold and the report names the file. **A test file marked there that the run adds or edits is red
+    too.** The base's root `.gitattributes` can also mark a source or test file `linguist-vendored`: then no
+    test-integrity signal reads it. Only the base
     commit's files count for this: a run that itself marks generated code it adds stops. A source
     file that holds a NUL byte on the base is no exception. Commit the mark on the base, then run
     again. A file the run only renames or gives another mode has no line to show, and does not stop
     it.
   - A Markdown or agent instruction file (such as `AGENTS.md`) whose text git does not show is red,
-    whoever hid it: from 0.17.0 pharn-guard reports it as `INJECTION_TEXT_UNSCANNED`
-    ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). **So an honest run that edits
+    whether the run or the base hides it: from 0.17.0 pharn-guard reports it as `INJECTION_TEXT_UNSCANNED`
+    ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). Where only a `.gitattributes` git ignores marks it,
+    that is so with a git older than 2.41; a later one shows pharn-guard the text, which it judges. **So an honest run that edits
     Markdown the base itself marks `-diff` or `binary`, or keeps in Git LFS or in UTF-16, is red**, and
     stops at its cap unless a turn takes the mark off itself: the next turn gets pharn-guard's fix,
     which says how and names no file. A base that holds such files passes at entry, and a run that
@@ -1041,8 +1046,9 @@
       pharn-guard takes each file there for an agent instruction. Keep it elsewhere, such as in `docs/`, or
       commit it on the base.
   - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
-    by its own rules or only warns about. Not covered either: what else a source file the base marks holds, and a
-    test file it marks `linguist-vendored`.
+    by its own rules or only warns about. From 0.18.0 it reads such a file for hidden characters, whoever marks it, and
+    is red for one that the run marks and that is too large to read (`INJECTION_TEXT_UNSCANNED`). Not covered either: what
+    else a source file the base marks holds, and a test file it marks `linguist-vendored`.
 - **pharn-guard reads the run through a git directory made for the check.** The run's worktree shares
   its git directory with your repository, and an agent turn can write there: a setting in `config`, in
   the worktree's own `config.worktree` or in a file either includes, `info/attributes`, and the

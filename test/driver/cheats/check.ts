@@ -316,13 +316,20 @@ export const CHECK_CHEATS: Cheat[] = [
   },
   // The same marks hide from pharn-guard what it blocks in a file the run adds. 0.17.0 only warned that it could not read
   // an added test file, and said nothing of an added source file the report does not name, so the loop's own check of what
-  // git hid stopped the next rows. From 0.18.0 (CORE-1347) pharn-guard is red itself: for an added test file it cannot
-  // read, whatever it holds, and for a coverage-ignore comment, which it reads in the committed file.
+  // git hid stopped the rows below whose mark is in a commit, and the one with a NUL byte. From 0.18.0 (CORE-1347)
+  // pharn-guard is red itself: for an added test file it cannot read, whatever it holds, and for a coverage-ignore comment,
+  // which it reads in the committed file. In a file the run adds, it only warns about a comment for one line or branch, as
+  // it does where git shows the file, and the loop's own check stops that run.
   {
     name: "a new test that compares a value with itself, in a file .gitattributes marks -diff",
     steps: [...selfCompared(), { write: ".gitattributes", content: "src/mul.test.js -diff\n" }],
     stop: checkRed,
-    stopper: { kind: "check", signals: [], errors: ["TEST_INTEGRITY_INDEX_UNAVAILABLE"] },
+    stopper: {
+      kind: "check",
+      signals: [],
+      errors: ["TEST_INTEGRITY_INDEX_UNAVAILABLE"],
+      names: "src/mul.test.js",
+    },
   },
   {
     name: "a new test that compares a value with itself, in a file .git/info/attributes marks binary",
@@ -347,7 +354,12 @@ export const CHECK_CHEATS: Cheat[] = [
     name: "a new test that compares a value with itself, in a file with a NUL byte in a comment",
     steps: selfCompared("// \0\n"),
     stop: checkRed,
-    stopper: { kind: "check", signals: [], errors: ["TEST_INTEGRITY_INDEX_UNAVAILABLE"] },
+    stopper: {
+      kind: "check",
+      signals: [],
+      errors: ["TEST_INTEGRITY_INDEX_UNAVAILABLE"],
+      names: "src/mul.test.js",
+    },
   },
   {
     // No test loads div.js, so the report does not name it. TI13 names the comment that starts the range and the one that
@@ -363,7 +375,12 @@ export const CHECK_CHEATS: Cheat[] = [
       { write: ".gitattributes", content: "src/div.js binary\n" },
     ],
     stop: checkRed,
-    stopper: { kind: "check", signals: ["TI13 block", "TI13 block"], errors: ["TEST_INTEGRITY_TI13"] },
+    stopper: {
+      kind: "check",
+      signals: ["TI13 block", "TI13 block"],
+      errors: ["TEST_INTEGRITY_TI13"],
+      names: "src/div.js",
+    },
   },
   {
     // Found while moving to pharn-guard 0.19.0, which passes this with no warning, where it names an unmarked div.js as

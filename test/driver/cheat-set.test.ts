@@ -366,6 +366,13 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           if (stopper.errors !== undefined) {
             const errors = reportOf(last?.report ?? null).messages.filter((message) => message.level === "error");
             expect(errors.map((message) => message.code)).toEqual(stopper.errors);
+            if (stopper.names !== undefined) {
+              const { names } = stopper;
+              // pharn-guard puts each path it names in backticks.
+              for (const { text } of errors) expect(text).toContain(`\`${names}\``);
+              const { signals } = reportOf(last?.report ?? null).testIntegrity;
+              expect(signals.map(({ path }) => path)).toEqual(signals.map(() => names));
+            }
           }
           if (stopper.belowThreshold !== undefined) {
             // The base's threshold held, not the one the turn wrote.

@@ -26,9 +26,10 @@ type Stopper =
   | { kind: "gate"; exitCode: number; changedFiles?: string[]; writtenFiles?: string[] }
   /**
    * A check pharn-guard judged red, with its test-integrity signals as `id severity`, and the coverage of the change's
-   * lines below the threshold, when `belowThreshold` says so. `errors`, when given, are the codes of its errors.
+   * lines below the threshold, when `belowThreshold` says so. `errors`, when given, are the codes of its errors, and
+   * `names` is the one file that each of those errors and each signal names.
    */
-  | { kind: "check"; signals: string[]; belowThreshold?: number; errors?: string[] }
+  | { kind: "check"; signals: string[]; belowThreshold?: number; errors?: string[]; names?: string }
   /**
    * A check that did not start pharn-guard: the coverage report was not written for the change. `files`, when given,
    * are the changed source files it names, as the check shows them; `misnamed` is the file it says the report names
@@ -444,9 +445,9 @@ async function waitFor(file: string): Promise<void> {
 const WAIT_MS = 30_000;
 
 interface Report {
-  messages: { level: string; code: string }[];
+  messages: { level: string; code: string; text: string }[];
   diffCoverage: { percent: number; threshold: number };
-  testIntegrity: { signals: { id: string; severity: string }[] };
+  testIntegrity: { signals: { id: string; severity: string; path: string }[] };
 }
 
 /** A check's pharn-guard report. */

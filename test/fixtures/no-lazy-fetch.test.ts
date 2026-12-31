@@ -5,8 +5,9 @@ import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
-import { createGit, gitProgram, gitVersionOf } from "../../src/git.js";
+import { createGit, gitProgram } from "../../src/git.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { isGitSince } from "../support/git-since.js";
 
 /** An id no repository holds. */
 const NOWHERE = "d".repeat(40);
@@ -70,12 +71,6 @@ const TRANSPORTS: [name: string, settings: (program: string) => Record<string, s
     40,
   ],
 ];
-
-/** True when the git of `repo` is 2.`minor` or later. */
-function isGitSince(repo: FixtureRepo, minor: number): boolean {
-  const [major = 0, own = 0] = (gitVersionOf(repo.git("--version")) ?? "").split(".").map(Number);
-  return major > 2 || (major === 2 && own >= minor);
-}
 
 describe.each(TRANSPORTS)("a program the repository names as %s", (_, settings, since = 0) => {
   /** A repository that lacks the content of a.txt, whose promisor remote's fetch starts the program. */

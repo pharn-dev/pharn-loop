@@ -36,6 +36,7 @@ import {
 } from "../../src/gate/pharn-guard.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { isGitSince } from "../support/git-since.js";
 import { letEndSoon } from "../support/let-end.js";
 
 const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
@@ -257,7 +258,8 @@ describe("the pinned pharn-guard", () => {
   // A .gitattributes no commit holds, which a setup or gate command can write where git ignores it. 0.17.0 did not see the
   // text of the Markdown it marks (INJECTION_TEXT_UNSCANNED). From 0.18.0 pharn-guard has git read the attributes of HEAD
   // alone, with git 2.41 or later (CORE-1347), so it judges the text as in a file nothing marks: hidden characters are for
-  // a person to review, who alone can say whether they were meant, and Markdown without them passes.
+  // a person to review, who alone can say whether they were meant, and Markdown without them passes. An older git still
+  // reads the file in the work tree, so both are red as 0.17.0 was.
   test.each([
     ["hidden characters", "# notes\u200b\n", { exitCode: 1, needsPerson: "review" }, ["INJECTION_PI01"]],
     ["no hidden characters", "# notes\n", { exitCode: 0, needsPerson: null }, []],
@@ -277,13 +279,107 @@ describe("the pinned pharn-guard", () => {
       writeFileSync(join(repo.dir, "lcov.info"), COVERED);
 
       const { result, reportPath } = await check(repo, from);
-      expect(result).toMatchObject(judged);
+      const shown = isGitSince(repo, 41);
+      expect(result).toMatchObject(shown ? judged : { exitCode: 1, needsPerson: null });
       const { messages } = JSON.parse(readFileSync(reportPath, "utf8")) as {
         messages: { level: string; code: string }[];
       };
-      expect(messages.filter(({ level }) => level === "error").map(({ code }) => code)).toEqual(errors);
+      expect(messages.filter(({ level }) => level === "error").map(({ code }) => code)).toEqual(
+        shown ? errors : ["INJECTION_TEXT_UNSCANNED"],
+      );
     },
   );
+
+  // What docs/LIMITS.md says of a file whose text a mark in a commit hides. The loop's own check of what git hid
+  // (hidden-text.ts) passes over a file the base marks and one that is not source, so pharn-guard alone judges these.
+  const NEW_TEST = 'import { test } from "node:test";\ntest("a", () => {});\n';
+  const DIV = "export const div = (a, b) => a / b;\n";
+  const OVER_512_KIB = `${DIV}${`// ${"x".repeat(100)}\n`.repeat(5300)}`;
+  test.each([
+    ["a new test the base marks", "a.test.js -diff", { "a.test.js": NEW_TEST }, ["TEST_INTEGRITY_INDEX_UNAVAILABLE"]],
+    ["one it marks linguist-vendored too", "a.test.js -diff linguist-vendored", { "a.test.js": NEW_TEST }, []],
+    ["new source the base marks", "div.js -diff", { "div.js": DIV }, []],
+    [
+      "one with a comment that leaves the file out of coverage",
+      "div.js -diff",
+      { "div.js": `/* c8 ignore file */\n${DIV}` },
+      ["TEST_INTEGRITY_TI13"],
+    ],
+    [
+      "one with a comment that leaves one line out, which only warns",
+      "div.js -diff",
+      { "div.js": `/* c8 ignore next */\n${DIV}` },
+      [],
+    ],
+    ["one with a NUL byte", "div.js -diff", { "div.js": `${DIV}// \0\n` }, ["TEST_INTEGRITY_TI13"]],
+    ["one over 512 KiB", "div.js -diff", { "div.js": OVER_512_KIB }, ["TEST_INTEGRITY_TI13"]],
+    ["such a one it marks linguist-vendored too", "div.js -diff linguist-vendored", { "div.js": OVER_512_KIB }, []],
+    ["hidden characters in a text file the base marks", "a.txt -diff", { "a.txt": "a\u202e\n" }, ["INJECTION_PI01"]],
+    [
+      "a text file the run marks, too large to read",
+      "",
+      { "a.txt": OVER_512_KIB, ".gitattributes": "a.txt -diff\n" },
+      ["INJECTION_TEXT_UNSCANNED"],
+    ],
+  ])("judges a file whose text a commit hides: %s", async (_, marks, change, errors) => {
+    const repo = createFixtureRepo({ "README.md": "r\n", ...(marks === "" ? {} : { ".gitattributes": `${marks}\n` }) });
+    onTestFinished(repo.cleanup);
+    const from = repo.git("rev-parse", "HEAD").trim();
+    for (const [path, content] of Object.entries(change)) writeFileSync(join(repo.dir, path), content);
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "change");
+    writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+    // The fixture holds: git shows no text of the file.
+    const [file = ""] = Object.keys(change);
+    expect(repo.git("diff", "--numstat", `${from}...HEAD`, "--", file)).toBe(`-\t-\t${file}\n`);
+
+    const { result, reportPath } = await check(repo, from);
+    expect(result).toMatchObject({ exitCode: errors.length === 0 ? 0 : 1, timedOut: false });
+    const { messages } = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      messages: { level: string; code: string }[];
+    };
+    expect(messages.filter(({ level }) => level === "error").map(({ code }) => code)).toEqual(errors);
+  });
+
+  // The run's own mark on such a file: pharn-guard passes it with a warning, and its pass does not count.
+  test("does not count the pass on a new file the run marks, with a comment that leaves one line out of coverage", async () => {
+    const repo = createFixtureRepo({ "README.md": "r\n" });
+    onTestFinished(repo.cleanup);
+    const from = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "div.js"), `/* c8 ignore next */\n${DIV}`);
+    writeFileSync(join(repo.dir, ".gitattributes"), "div.js binary\n");
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "change");
+    writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+
+    const { result, reportPath } = await check(repo, from);
+    expect(result).toMatchObject({ spawnError: expect.stringContaining('git showed pharn-guard no text of "div.js"') });
+    const { testIntegrity } = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      testIntegrity: { signals: { id: string; severity: string; path: string }[] };
+    };
+    expect(testIntegrity.signals).toMatchObject([{ id: "TI13", severity: "warn", path: "div.js" }]);
+  });
+
+  test("exits 1 on an edit of source the base marks, when the base sets a threshold and the report names the file", async () => {
+    const repo = createFixtureRepo({
+      "src.js": "export const x = 0;\n",
+      ".gitattributes": "src.js -diff\n",
+      ".pharn/ci.yml": "coverage:\n  threshold: 80\n",
+    });
+    onTestFinished(repo.cleanup);
+    const from = repo.git("rev-parse", "HEAD").trim();
+    commitSrc(repo);
+    writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+
+    const { result, reportPath } = await check(repo, from);
+    expect(result).toMatchObject({ exitCode: 1, timedOut: false });
+    const { messages } = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      messages: { level: string; code: string }[];
+    };
+    expect(messages.filter(({ level }) => level === "error").map(({ code }) => code)).toEqual([
+      "DIFF_BINARY_COVERED_FILE",
+    ]);
+  });
 
   // What an agent turn can write to the git directory its worktree shares. pharn-guard's own git passes --no-textconv,
   // and from 0.18.0 core.fsmonitor= (CORE-1276).

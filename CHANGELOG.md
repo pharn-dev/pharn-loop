@@ -11,10 +11,16 @@ All notable changes to pharn-loop are recorded here. The format follows
 - What pharn-guard 0.19.0 judges otherwise than 0.17.0 in a run, for files git shows without their text (marked `-diff` or
   `binary` in a `.gitattributes`, or with a NUL byte) and for skips:
   - A test file the run adds there makes the round red, and the next fix turn gets it; so does a coverage-ignore comment
-    in such a source file. Before, the run stopped `terminal (check-error)`.
-  - A test file the run adds is red also where the starting commit's own `.gitattributes` marks it. Mark generated tests
-    `linguist-vendored` there too. A source file marked there is red when it holds a coverage-ignore comment or is over
-    512 KiB.
+    in such a source file. Before, the run stopped `terminal (check-error)`. It still does for a comment that a new file
+    has for one line or branch, such as `/* c8 ignore next */`, which only warns.
+  - A test file the run adds is red also where the starting commit's own `.gitattributes` marks it. A source file marked
+    there is red when it holds a coverage-ignore comment, but for one in a new file for one line or branch, or a NUL byte,
+    or is over 512 KiB. Mark generated tests and large bundles `linguist-vendored` too, in the root `.gitattributes` there.
+  - Hidden characters in a marked file that is not Markdown, such as a `.txt` or `.json` file, stop the run for a person,
+    as in a file nothing marks. Such a file that the run itself marks is red when it is too large to read. Before, both
+    passed.
+  - With git 2.41 or later, a `.gitattributes` that git ignores hides no Markdown from it: the round was red whatever the
+    file held, and is now judged by its text.
   - A test moved into a loop over a filtered table is listed in the summary as a skip that only warned (`TI03`). The run
     still ends green.
 - The gate is `pharn-guard` 0.19.0, pinned to that exact version, in place of 0.17.0
