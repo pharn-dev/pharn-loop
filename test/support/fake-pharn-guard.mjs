@@ -95,7 +95,7 @@ function play() {
   const exits = scenario.exits ?? [0];
   const reports = scenario.reports ?? [{}];
   const report = reports[Math.min(call, reports.length - 1)];
-  // As the real one: pharn-guard 0.17.0 writes `tool.name` "pharn-guard" in its report.
+  // As the real one: pharn-guard 0.19.0 writes `tool.name` "pharn-guard" in its report.
   const tool = { name: "pharn-guard", version: PIN };
   process.stdout.write(`${JSON.stringify({ ...report, tool, fake: true, call: call + 1 })}\n`);
   return exits[Math.min(call, exits.length - 1)];

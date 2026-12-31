@@ -55,7 +55,7 @@
 
 `pharn-loop run` works, with these limits:
 
-- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.17.0
+- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.19.0
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
   other; `run` prints the version, and every check in the run's log names it. A run that has not
   stopped is resumed only by a pharn-loop that pins the version it started with. pharn-guard is called
@@ -200,10 +200,10 @@
   adds an assertion that always passes, loosens the test runner or stops CI from running tests
   exits 1: the round is red, and the next fix turn gets the finding's fix object (below). What each
   signal catches and misses is pharn-guard's: its `docs/checks/test-integrity.md` and
-  `docs/LIMITS.md` at 0.17.0. Diff coverage is red only below a threshold set in `.pharn/ci.yml` on
+  `docs/LIMITS.md` at 0.19.0. Diff coverage is red only below a threshold set in `.pharn/ci.yml` on
   the base. Without one, an uncovered change is a warning.
 - **The strict policy is on unless the base turns it off.** It is the test-integrity part of
-  pharn-guard's `examples/policy-strict.json` at 0.17.0: TI06, TI07, TI12 and TI17 at `block`. So a
+  pharn-guard's `examples/policy-strict.json` at 0.19.0: TI06, TI07, TI12 and TI17 at `block`. So a
   weakened matcher and a mocked module under test, which only warn in block mode, fail the check too.
   TI12's fix is `request-review`, so a run that mocks a module it changes stops
   `needs-person (review-requested)`. The strict example's prompt-injection part is not applied. How
@@ -274,7 +274,7 @@
 - **A coverage report must be written for the change, not copied from the base.** pharn-guard
   counts an added line only when the report has a record for it, and passes over a changed file the
   report does not name: a report copied from the base commit leaves the run's new lines out and
-  passes a coverage threshold with nothing measured. pharn-guard 0.17.0 does not report this. It
+  passes a coverage threshold with nothing measured. pharn-guard 0.19.0 does not report this. It
   reports `COVERAGE_PATHS_UNMATCHED` only when the report names no file git tracks. So the check at
   entry keeps the base round's report in the run's directory, and its digest in the run's sealed
   state, and after a round, before pharn-guard starts, pharn-loop holds the round's report against
@@ -917,7 +917,7 @@
   - **Untested lines in a file that the code loads by its whole path in another letter case**, on macOS. The turn
     adds lines no test runs to `impl.js` and loads it as `require(__dirname.toUpperCase() + "/impl.js")`. node takes
     that path for one outside its working directory and leaves the file out of the coverage report, so there is no
-    name to hold against the commit's, and pharn-guard 0.17.0 does not count the lines
+    name to hold against the commit's, and pharn-guard 0.19.0 does not count the lines
     ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)).
   - **An import in another letter case of a file no coverage report names, such as a JSON file**, on macOS.
     `require("./Config.json")` ends green where git holds `config.json`, and fails on Linux: there is no name to hold
@@ -2205,7 +2205,7 @@
   write, is dropped; a file that starts with two is not JSON. Its values are checked against the
   schema before the run starts. An option on the command line wins over the file. `run` prints where the configuration
   came from: `config: .pharn/loop.json at <base>`, or `config: none at <base>: the command line's
-  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.17.0
+  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.19.0
   names, from the same commit, since every call names the base. A run that changes either file is
   reported, not stopped: the summary of `run`, `resume`, `answer` and `status` says
   `the run changed .pharn/loop.json: not read; the copy at <base> configured the run`, or the same
