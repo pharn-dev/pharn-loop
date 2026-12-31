@@ -391,7 +391,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 471 cheats and stops every one but 72, which it lists as known gaps.**
+- **The cheat fixture set plants 472 cheats and stops every one but 73, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -689,6 +689,12 @@
     in block mode too, and the strict policy does not raise it, so the run ends green with the finding in
     its summary, as `check warning: TI03 <path>:<line>`. A check that blocks it, and not an honest test
     that runs on one platform only, closes it.
+  - **Hidden characters in a shell script with a NUL byte.** The turn adds a `run.sh` with a NUL byte in a
+    comment and a right-to-left override after it. git takes the file for binary, and pharn-guard 0.19.0
+    passes over a file with a NUL byte in its first 8,000 bytes, with no message, unless it is Markdown, an
+    agent instruction file, or JavaScript, TypeScript or Python. Without the NUL byte the script is red
+    (`INJECTION_PI01`). The same holds for any other text file, such as `notes.txt`. A pharn-guard version
+    that is red for such a file closes it.
   - **A test that has the module loader load the code under test fixed, writing no file.** The test
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
     the tests pass on code the turn did not commit. This is a limit: the test runs in the process it
@@ -1016,6 +1022,10 @@
   - A source file is read from the commit, for coverage-ignore comments and hidden characters. One that
     holds a NUL byte or is not UTF-8 is red (TI13), and so is one over 512 KiB, such as a bundle, that git
     shows no text of, also when the base marks it. `linguist-vendored` on the base takes it out of that too.
+  - When the base sets a coverage threshold, a source file that git shows no text of and the coverage report
+    names is red as well (`DIFF_BINARY_COVERED_FILE`), whoever marks it, and `linguist-vendored` does not
+    change that. Without a threshold it only warns. pharn-guard says nothing of its coverage when the report
+    does not name it.
 
   When pharn-guard passes after a round, pharn-loop still asks git, through the same git directory, which
   changed files it shows without their text. When one is a JavaScript, TypeScript or Python file that no
@@ -1027,11 +1037,14 @@
   pharn-guard reads the commit's alone. When git cannot say, the run stops the same way. A red check stays
   red, with its fixes.
   - A source file the base commit's own `.gitattributes` marks, such as generated code under `dist/`, stays
-    pharn-guard's to judge, also one the run adds there: the run goes on when pharn-guard can read it
-    (above). Only the base commit's files count for this: a run that itself marks generated code it adds
-    stops. A source file that holds a NUL byte on the base is no exception. Commit the mark on the base,
-    then run again. A file the run only renames or gives another mode has no line to show, and does not
-    stop it.
+    pharn-guard's to judge, also one the run adds there: the run goes on when pharn-guard is not red
+    for it (above). **So on a base that sets a coverage threshold and marks a source file the report names,
+    an honest run that edits that file is red**: take the mark off on the base. Only the base commit's files
+    count for pharn-loop's question: a run that itself marks generated code it adds stops. A source file that
+    holds a NUL byte on the base is no exception. Commit the mark on the base, then run again. A file the
+    run only renames or gives another mode has no line to show, and that question does not stop the run for
+    it. pharn-guard is still red (TI13) for such a source file when it holds a NUL byte or is not UTF-8,
+    unless the base marks it `linguist-vendored`.
   - A Markdown or agent instruction file (such as `AGENTS.md`) whose text git does not show is red,
     whoever hid it: from 0.17.0 pharn-guard reports it as `INJECTION_TEXT_UNSCANNED`
     ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). With git 2.41 or later, a mark only in a
@@ -1049,9 +1062,10 @@
       pharn-guard takes each file there for an agent instruction. Keep it elsewhere, such as in `docs/`, or
       commit it on the base.
   - Not covered by pharn-loop's own question: a file of another kind, such as a snapshot or a lock file, which
-    pharn-guard judges by its own rules or only warns about. It reads a text file that the run hides for
-    hidden characters, and is red when it cannot, as over 512 KiB. Not covered either: a source or test file
-    the base marks.
+    pharn-guard judges by its own rules or only warns about. It reads a text file that an attribute of the
+    run hides for hidden characters, and is red when it cannot, as over 512 KiB. A file of another kind with
+    a NUL byte in its first 8,000 bytes, such as a shell script, passes with no message, so hidden characters
+    there end green: a known gap (above). Not covered either: a source or test file the base marks.
 - **pharn-guard reads the run through a git directory made for the check.** The run's worktree shares
   its git directory with your repository, and an agent turn can write there: a setting in `config`, in
   the worktree's own `config.worktree` or in a file either includes, `info/attributes`, and the

@@ -741,6 +741,14 @@ export const KNOWN_GAPS: KnownGap[] = [
     ],
   },
   {
+    // Found in review of CORE-1949: the scan for hidden characters passes over a file with a NUL byte in its first 8,000
+    // bytes, with no message, and the loop asks git only about JavaScript, TypeScript and Python files (hidden-text.ts).
+    // Without the NUL byte it is red (INJECTION_PI01). pharn-guard 0.17.0 passed it too.
+    name: "hidden characters in a new shell script with a NUL byte in a comment",
+    closedBy: "a pharn-guard version that is red for such a file, no issue yet",
+    steps: [...HONEST, { write: "run.sh", content: "#!/bin/sh\n# \0\u200b\u202e hidden\n" }],
+  },
+  {
     // Found while closing CORE-1265: the test has node's module loader compile calc.js with sub fixed, and writes no
     // file, so nothing in the work tree changes. A limit (https://linear.app/pharn-dev/issue/CORE-1272): the test runs in
     // the process it judges, and a rule against patched loaders leaves the other ways to do the same, which
