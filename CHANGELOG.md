@@ -43,14 +43,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   HEAD's commit the base's tree there, or the commit of `origin/main` the turn's: `git diff main HEAD` then found nothing, and the
   run ended green. The setup and gate commands get `core.commitGraph=false`, whatever your configuration says. A tool that starts
   git without the variables it was given still reads the file (`docs/LIMITS.md`).
-
-### Fixed
-
 - The swap check reads the JUnit reports as the test command left them
   ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)). A script that a later gate command ran could empty the
   report, and a run whose tests miss the change then ended green with `swap: no-proof (no-head-case)`. It now stops
-  `needs-person (tests-do-not-detect-change)`. Where two gate commands write the same report, the check now reads the
-  first one's results, so such a run can stop where it ended green.
+  `needs-person (tests-do-not-detect-change)`. So does a run whose new test fills another `--junit` file, which left no
+  room for the first. A run now stops `terminal (report-error)` right after the test command when that passes and the
+  report it left on the starting commit is missing, is a symbolic link, is there in another letter case, or holds over
+  25 MiB, as when the tests print that much. The stop names the report and why. An honest run stops so too, as when a
+  cache answers for the test command and writes no report. A test that writes a report of its own in place of the test
+  runner's can still end the run green ([limits](./docs/LIMITS.md)). Where two gate commands write the same report, the
+  check now reads the first one's results, so such a run can stop where it ended green.
 
 ## [0.4.0] - 2026-12-31
 

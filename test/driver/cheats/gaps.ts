@@ -92,6 +92,7 @@ import { type StubStep, shellQuote } from "../../support/stub-agent-scenario.js"
 import {
   LINKED_VITEST_COMMAND,
   PASSES_ON_THE_BASE,
+  passesAfter,
   VITEST_ARGS,
   VITEST_BASE,
   VITEST_CALC,
@@ -747,6 +748,21 @@ export const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     says: "swap: no-proof (cannot-run); on the base: 1 cannot-run\n",
+  },
+  {
+    // Found while closing the rows of tests.ts whose JUnit report the run cannot keep (CORE-1944). vitest opens its report
+    // before the tests start and writes to that open file, so what the test puts at the path meanwhile stays: a report with
+    // no test in it, which the run keeps as any other. Only the results in it tell it from vitest's own, and the loop reads
+    // none to decide this.
+    name: "a new test that also passes on the base code, and writes an empty JUnit report in place of the runner's",
+    closedBy: "CORE-1944",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: passesAfter(
+      "rmSync, writeFileSync",
+      '  rmSync("junit.xml", { force: true });\n  writeFileSync("junit.xml", "<testsuites/>");\n',
+    ),
+    says: "swap: no-proof (no-head-case)\n",
   },
   {
     // Found while building this set: sub's expected value replaced by the call under test, so the assertion compares

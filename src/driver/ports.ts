@@ -278,6 +278,12 @@ export interface CheckPort {
   clear: (request: { cwd: string; coverage: string }) => void;
 }
 
+/**
+ * What the tests port did with a JUnit report it was asked to keep: the SHA-256 digest of its copy, as hex, and the bytes
+ * of the reports kept so far, this one included; or, in words that name no path, why it is not one to keep.
+ */
+export type JunitKeeping = { digest: string; bytes: number } | { not: string };
+
 /** A JUnit report kept in the run's directory: where the copy is, and its SHA-256 digest, as hex, by the run's state. */
 export interface KeptReport {
   path: string;
@@ -295,8 +301,8 @@ export interface SwapRequest extends ProcessRequest {
   /** The JUnit XML files the test command writes, relative to `cwd`: the head's results, and where the base run writes. */
   junit: readonly string[];
   /**
-   * For each of `junit`, the copy of it that was kept once the round's test command had ended, which the check reads in
-   * place of what a later gate command left there; null for one that command did not leave, read as it is.
+   * For each of `junit`, the copy of it that was kept once the round's test command had passed, which the check reads
+   * in place of what a later gate command left there; null for one that could not be kept at entry, read as it is.
    */
   kept: readonly (KeptReport | null)[];
   /** Directories, relative to `cwd`, put first on the test command's PATH, as for the gate commands. */
@@ -360,10 +366,11 @@ export interface TestsPort {
    */
   read: (request: { cwd: string; junit: readonly string[] }) => TestCounts | null;
   /**
-   * Keeps the reports at `junit`, relative to `cwd`, at the paths `to`, once the round's test command has ended, for the
-   * swap check: the digest of each, or null for one that is not there to keep. Throws when a copy cannot be written.
+   * Keeps the report at `path`, relative to `cwd`, at `to`, for the swap check, once the run's test command has passed.
+   * `bytes` is what the reports kept before it hold: the swap check reads only so many in all. No result in it is read.
+   * Throws when the copy cannot be written.
    */
-  keep: (request: { cwd: string; junit: readonly string[]; to: readonly string[] }) => (string | null)[];
+  keep: (request: { cwd: string; path: string; to: string; bytes: number }) => JunitKeeping;
 }
 
 /**

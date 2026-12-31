@@ -143,7 +143,7 @@ describe("swapArgs", () => {
     ]);
   });
 
-  test("names the head's reports that were kept first: pharn-guard reads only so many bytes of them in all", () => {
+  test("names the reports that were kept first, for the head and the base run: pharn-guard reads only so many bytes in all", () => {
     const args = swapArgs(
       {
         base: "0123456789abcdef0123456789abcdef01234567",
@@ -156,11 +156,11 @@ describe("swapArgs", () => {
     );
     const named = (option: string): (string | undefined)[] =>
       args.flatMap((arg, at) => (arg === option ? [args[at + 1]] : []));
-    expect(named("--junit")).toEqual(["later.xml", "junit.xml"]);
+    expect(named("--junit")).toEqual(["junit.xml", "later.xml"]);
     expect(named("--swap-head-junit")).toEqual(["junit.xml", "later.xml"]);
   });
 
-  test("the largest report kept is the most pharn-guard reads", () => {
+  test("the most bytes the kept reports hold is the most pharn-guard reads", () => {
     const bundle = readFileSync(pharnGuardArgv()[1] as string, "utf8");
     expect(/\bJUNIT_MAX_TOTAL_BYTES = (\d+)/.exec(bundle)?.[1]).toBe(String(JUNIT_KEPT_MAX_BYTES));
   });

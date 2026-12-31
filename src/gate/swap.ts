@@ -93,27 +93,28 @@ export function swapSeconds(baseTimeoutMs: number): number {
 /**
  * The arguments of `pharn-guard test` for the swap check in its base-only mode: each JUnit file as the base run's report
  * and as the head's results, the run's base, the report's path and the base run's limit, then `--` and the test
- * command's words, to which pharn-guard appends the changed test files. The head's results that were kept come first:
- * pharn-guard reads only so many bytes in all, and a later gate command could fill them with another report.
+ * command's words, to which pharn-guard appends the changed test files. The reports that were kept come first, for the
+ * head and for the base run: pharn-guard reads only so many bytes in all, and a test or a gate command could fill them
+ * with another report.
  */
 export function swapArgs(
   request: Pick<SwapRequest, "base" | "junit" | "kept" | "reportPath" | "baseTimeoutMs">,
   words: readonly string[],
 ): string[] {
   const isKept = (index: number): boolean => (request.kept[index] ?? null) !== null;
-  const headJunit = [
+  const ordered = [
     ...request.junit.filter((_, index) => isKept(index)),
     ...request.junit.filter((_, index) => !isKept(index)),
   ];
   return [
     "test",
-    ...request.junit.flatMap((path) => ["--junit", path]),
+    ...ordered.flatMap((path) => ["--junit", path]),
     "--swap-check",
     "--swap-base",
     request.base,
     "--swap-report",
     request.reportPath,
-    ...headJunit.flatMap((path) => ["--swap-head-junit", path]),
+    ...ordered.flatMap((path) => ["--swap-head-junit", path]),
     "--swap-timeout",
     String(swapSeconds(request.baseTimeoutMs)),
     "--",

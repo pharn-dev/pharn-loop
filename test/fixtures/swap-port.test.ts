@@ -850,10 +850,11 @@ describe("the swap port with the real pharn-guard", () => {
   test("reads the report as the test command left it, when a later gate command emptied it", async () => {
     const { repo, root, request } = newRun();
     const copy = join(scratchDir(), "junit-0.xml");
-    const [digest] = keepJunit({ cwd: root, junit: [VITEST_JUNIT], to: [copy] });
+    const keeping = keepJunit({ cwd: root, path: VITEST_JUNIT, to: copy, bytes: 0 });
+    if ("not" in keeping) throw new Error(keeping.not);
     const written = readFileSync(join(root, VITEST_JUNIT), "utf8");
     writeFileSync(join(root, VITEST_JUNIT), "<testsuites/>");
-    const kept = [{ path: copy, digest: digest as string }];
+    const kept = [{ path: copy, digest: keeping.digest }];
     const { result, output } = await check(repo, root, pharnGuardArgv(), { ...request, kept });
     expect(result, output).toMatchObject({ exitCode: 0, swap: { result: "proof", runner: "vitest" } });
     expect(readFileSync(join(root, VITEST_JUNIT), "utf8")).toBe(written);

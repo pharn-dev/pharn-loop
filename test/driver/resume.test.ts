@@ -26,7 +26,7 @@ import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive, processStart } from "../../src/command-ports.js";
 import { resumeBlocker, resumeRun, startRun } from "../../src/driver/driver.js";
-import { iterationsRef, type SwapRequest } from "../../src/driver/ports.js";
+import { iterationsRef, type Ports, type SwapRequest } from "../../src/driver/ports.js";
 import type { Store } from "../../src/driver/run-store.js";
 import { type RunState, STATE_VERSION } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
@@ -362,6 +362,67 @@ test("resume at a gate command after the test command hands the swap check the r
   expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
   expect(asked).toEqual([[{ path: ports.store.junitPath(run.id, 0), digest }]]);
   expect(readFileSync(join(run.root, "junit.xml"), "utf8")).toBe(report);
+});
+
+describe("resume before the first command of a round whose test command leaves no report (CORE-1944)", () => {
+  /** A run whose gate command writes its JUnit report on the base only, killed before the round after its build turn. */
+  async function killedBeforeTheRound() {
+    const repo = driverRepo({ ".gitignore": `${TEST_COVERAGE}\njunit.xml\n` });
+    onTestFinished(repo.cleanup);
+    const ports = fixturePorts(repo);
+    const command = "[ -e feature.txt ] || echo '<testsuites/>' > junit.xml";
+    const run = fixtureRun(repo, { gates: [command], junit: ["junit.xml"], testFirst: "never" });
+    // Steps: 1 entry, 2 the check at entry, 3 build, 4 the gate command.
+    const store = dyingStore(ports.store, 4, "before-step");
+    await expect(startRun(run, { ...ports, store })).rejects.toThrow(Killed);
+    const state = readRunState(repo, run.id);
+    expect(state.keptJunit).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+    const cannot = `gate ${JSON.stringify(command)} (iteration 1): the JUnit report "junit.xml" cannot be kept: `;
+    return { repo, state, copy: ports.store.junitPath(run.id, 0), cannot };
+  }
+
+  /** Writes `state` as an earlier version left it, which kept no report at entry. */
+  function asAnEarlierVersion(repo: FixtureRepo, { keptJunit: _kept, ...state }: RunState, copy: string): void {
+    writeRunState(repo, state);
+    rmSync(copy);
+  }
+
+  test("stops for the report, which the run kept at entry", async () => {
+    const { repo, state, cannot } = await killedBeforeTheRound();
+    expect(await resumeRun(state.id, fixturePorts(repo))).toMatchObject({
+      kind: "stopped",
+      state: { stop: { stop: "terminal", cause: "report-error", step: `${cannot}it is not there` }, inFlight: null },
+    });
+  });
+
+  test("goes on in a run that an earlier version drove past its entry, which expects none", async () => {
+    const { repo, state, copy } = await killedBeforeTheRound();
+    asAnEarlierVersion(repo, state, copy);
+    expect(await resumeRun(state.id, fixturePorts(repo))).toMatchObject({
+      kind: "stopped",
+      state: { stop: { stop: "green" }, keptJunit: [null] },
+    });
+  });
+
+  test("stops such a run too when the copy of a report cannot be written", async () => {
+    const { repo, state, copy, cannot } = await killedBeforeTheRound();
+    asAnEarlierVersion(repo, state, copy);
+    mkdirSync(join(copy, "x"), { recursive: true });
+    // Here the command writes its report in the round too.
+    const ports = fixturePorts(repo);
+    const gate: Ports["gate"] = {
+      run: async (request) => {
+        const result = await ports.gate.run(request);
+        writeFileSync(join(request.cwd, "junit.xml"), "<testsuites/>");
+        return result;
+      },
+    };
+    const step = `${cannot}its copy cannot be written: ERR_FS_EISDIR`;
+    expect(await resumeRun(state.id, { ...ports, gate })).toMatchObject({
+      kind: "stopped",
+      state: { stop: { stop: "terminal", cause: "report-error", step }, inFlight: null },
+    });
+  });
 });
 
 describe("resume at the first command of a round, which removes the reports an earlier round wrote", () => {

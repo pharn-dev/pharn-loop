@@ -296,7 +296,9 @@ import { type Cause, stopReason } from "./stops.js";
 // thing that could not be read or compared, and the run's output holds the whole message.
 // When the driver cannot remove a coverage or JUnit report before the first command of a round, or before the test
 // command after the test turn, the step does not start, and the driver stops the run terminal (report-error), naming the
-// report and the error code. When the agent port says, before a run's first step, that it does not start the run's agent,
+// report and the error code. It gives the same cause after the run's test command, once that passed and `next` gave no
+// stop, when a JUnit report kept at entry cannot be kept again for the swap check, or a copy cannot be written. When the
+// agent port says, before a run's first step, that it does not start the run's agent,
 // `startRun` stops the run blocked-at-entry (agent-unsupported), not `next`.
 
 /** How the step that just finished ended. */

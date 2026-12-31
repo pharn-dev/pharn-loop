@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, normalize, sep } from "node:path";
-import type { KeptReport } from "../driver/ports.js";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, normalize, sep } from "node:path";
+import type { JunitKeeping, KeptReport } from "../driver/ports.js";
 import { readRegularFile, writeNewFile } from "../driver/run-store.js";
 import type { TestCounts } from "../driver/state.js";
 import { clearCoverage, reportInside } from "./pharn-guard.js";
@@ -206,18 +206,28 @@ export function clearJunit(request: { cwd: string; junit: readonly string[] }): 
 
 // The reports the swap check reads (CORE-1944). It runs once every gate command of the round has ended, and a script that
 // a later one runs can empty or replace the report the test command wrote. So the reports are kept, in the run's directory,
-// as soon as the test command has ended, and put back before pharn-guard reads them: it takes a report by a path relative
-// to the work tree only. A gate command can write the run's directory too, so the run's sealed state holds the digest of
-// each, as it does for the base round's coverage report.
+// as soon as the test command has passed, at entry first, and put back before pharn-guard reads them: it takes a report by
+// a path relative to the work tree only. A gate command can write the run's directory too, so the run's sealed state holds
+// the digest of each, as it does for the base round's coverage report. Only a report that pharn-guard would read is kept.
+// One that could not be kept at entry is never kept in that run; one kept there that a later round cannot keep stops the
+// run (driver.ts), since pharn-guard would find no test in it.
 
-/** The largest report kept, in bytes: the most pharn-guard reads of all reports (`JUNIT_MAX_TOTAL_BYTES`). */
+/**
+ * The most bytes the kept reports hold together, counted as pharn-guard counts them, as decoded text: the most it reads of
+ * all reports (`JUNIT_MAX_TOTAL_BYTES`).
+ */
 export const JUNIT_KEPT_MAX_BYTES = 26_214_400;
+
+/** The parts of the report's path, relative to the work tree: the directories above it, outermost first, and its name. */
+function partsOf(path: string): string[] {
+  return normalize(path)
+    .split(sep)
+    .filter((name) => name !== "." && name !== "");
+}
 
 /** The directories between `cwd` and the report at `path`, outermost first. */
 function directoriesAbove(cwd: string, path: string): string[] {
-  const names = normalize(dirname(path))
-    .split(sep)
-    .filter((name) => name !== "." && name !== "");
+  const names = partsOf(path).slice(0, -1);
   return names.map((_, index) => join(cwd, ...names.slice(0, index + 1)));
 }
 
@@ -225,48 +235,62 @@ function isRealDirectory(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 }
 
+/** Why a report is not kept when `before`, the bytes of those kept before it, leaves no room for it. */
+const TOO_LARGE = "with it the kept reports hold over 25 MiB, the most the swap check reads";
+
 /**
- * The bytes of the report at `path`, relative to `cwd`, or null when it is not one pharn-guard would read: it is not a
- * regular file, a directory above it is a symbolic link, it is over JUNIT_KEPT_MAX_BYTES, or it cannot be read.
+ * The bytes of the report at `path`, relative to `cwd`, or, in words that name no path, why it is not one pharn-guard would
+ * read. Each part of the path must be there under its exact name, as pharn-guard finds it in its directory's listing: a
+ * file system that folds letter case opens `JUNIT.xml` for `junit.xml` too. A file that `before` leaves no room for is not
+ * read: what it holds as decoded text is never less than its size.
  */
-function reportBytes(cwd: string, path: string): Buffer | null {
+function reportAt(cwd: string, path: string, before = 0): Buffer | string {
   try {
-    if (!directoriesAbove(cwd, path).every(isRealDirectory)) return null;
-    const at = join(cwd, path);
-    if (lstatSync(at).size > JUNIT_KEPT_MAX_BYTES) return null;
-    return readRegularFile(at);
-  } catch {
-    return null;
+    const parts = partsOf(path);
+    let at = cwd;
+    let size = 0;
+    for (const [index, name] of parts.entries()) {
+      const dir = at;
+      at = join(dir, name);
+      const above = index < parts.length - 1;
+      const stat = lstatSync(at, { throwIfNoEntry: false });
+      if (stat === undefined) return "it is not there";
+      if (stat.isSymbolicLink()) return above ? "a directory above it is a symbolic link" : "it is a symbolic link";
+      if (above && !stat.isDirectory()) return "it is not there";
+      if (!above && !stat.isFile()) return "it is not a regular file";
+      if (!readdirSync(dir).includes(name)) return "it is there in another letter case";
+      size = stat.size;
+    }
+    return before + size > JUNIT_KEPT_MAX_BYTES ? TOO_LARGE : readRegularFile(at);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === undefined ? "it cannot be read" : `it cannot be read (${code})`;
   }
 }
 
 const digestOf = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 
 /**
- * Keeps each report at `junit`, relative to `cwd`, as the test command left it, at the path of the same index in `to`, and
- * returns the SHA-256 digest of each, as hex, or null for one that is not there or that pharn-guard would not read. Throws
- * when a copy cannot be written.
+ * Keeps the report at `path`, relative to `cwd`, as the test command left it, at `to`, or says why it is not one to keep
+ * and writes nothing. `bytes` is what the reports kept before it hold. Throws when the copy cannot be written.
  */
-export function keepJunit(request: {
-  cwd: string;
-  junit: readonly string[];
-  to: readonly string[];
-}): (string | null)[] {
-  return request.junit.map((path, index) => {
-    const bytes = reportBytes(request.cwd, path);
-    if (bytes === null) return null;
-    writeNewFile(request.to[index] as string, bytes);
-    return digestOf(bytes);
-  });
+export function keepJunit(request: { cwd: string; path: string; to: string; bytes: number }): JunitKeeping {
+  const report = reportAt(request.cwd, request.path, request.bytes);
+  if (typeof report === "string") return { not: report };
+  const bytes = request.bytes + Buffer.byteLength(report.toString("utf8"));
+  if (bytes > JUNIT_KEPT_MAX_BYTES) return { not: TOO_LARGE };
+  writeNewFile(request.to, report);
+  return { digest: digestOf(report), bytes };
 }
 
 /**
  * Puts each kept report back at its path in `junit`, relative to `cwd`, unless it is there with the same bytes, and
- * returns null; or writes nothing and returns why, naming no path a turn can choose, when a kept copy is gone or is not
- * the one whose digest the run's state holds. Whatever a later command left at the path is removed, a directory too, and
- * so is a file or a symbolic link where a directory above it was: nothing is written through a link. git ignores each
+ * returns null, or returns why it could not, naming no path a turn can choose: a kept copy is gone or is not the one whose
+ * digest the run's state holds, and nothing is written, or pharn-guard would not read the report put back, as below a
+ * directory that is there in another letter case. Whatever a later command left at the path is removed, a directory too,
+ * and so is a file or a symbolic link where a directory above it was: nothing is written through a link. git ignores each
  * report, so nothing removed there is a file of the commit. A null in `kept` leaves that report as it is. Throws when a
- * report cannot be put back.
+ * report cannot be written.
  */
 export function putBackJunit(request: {
   cwd: string;
@@ -290,7 +314,8 @@ export function putBackJunit(request: {
     reports.push({ path, bytes });
   }
   for (const { path, bytes } of reports) {
-    if (reportBytes(cwd, path)?.equals(bytes) === true) continue;
+    const there = reportAt(cwd, path);
+    if (typeof there !== "string" && there.equals(bytes)) continue;
     for (const dir of directoriesAbove(cwd, path)) {
       if (isRealDirectory(dir)) continue;
       rmSync(dir, { force: true });
@@ -299,6 +324,10 @@ export function putBackJunit(request: {
     const at = join(cwd, path);
     rmSync(at, { recursive: true, force: true });
     writeFileSync(at, bytes, { flag: "wx" });
+    const back = reportAt(cwd, path);
+    if (typeof back !== "string" && back.equals(bytes)) continue;
+    const why = typeof back === "string" ? back : "it holds other bytes";
+    return `a JUnit report kept after the test command cannot be put back: ${why}`;
   }
   return null;
 }

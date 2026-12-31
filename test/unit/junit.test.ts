@@ -3,12 +3,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -26,6 +28,7 @@ import {
   putBackJunit,
   readJunit,
 } from "../../src/gate/junit.js";
+import { foldsLetterCase } from "../../src/worktree-path.js";
 
 const VITEST = `<?xml version="1.0" encoding="UTF-8" ?>
 <testsuites name="vitest tests" tests="6" failures="5" errors="0" time="0.007">
@@ -205,6 +208,7 @@ describe("the reports kept for the swap check (CORE-1944)", () => {
   const REPORT = '<testsuites><testcase name="a"/></testsuites>';
   const digest = (text: string): string => createHash("sha256").update(text).digest("hex");
   const PATH = "reports/unit/junit.xml";
+  const TOO_LARGE = "with it the kept reports hold over 25 MiB, the most the swap check reads";
 
   /** A work tree with a report at PATH, and a directory beside it for the copies. */
   function tree() {
@@ -223,30 +227,113 @@ describe("the reports kept for the swap check (CORE-1944)", () => {
   function kept() {
     const made = tree();
     const { cwd, copy } = made;
-    expect(keepJunit({ cwd, junit: [PATH], to: [copy] })).toEqual([digest(REPORT)]);
+    expect(keepJunit({ cwd, path: PATH, to: copy, bytes: 0 })).toEqual({
+      digest: digest(REPORT),
+      bytes: REPORT.length,
+    });
     const putBack = () => putBackJunit({ cwd, junit: [PATH], kept: [{ path: copy, digest: digest(REPORT) }] });
     return { ...made, putBack };
   }
 
-  test("keeps each report's bytes under its index, with their digest, and null for one that is not there", () => {
+  test("keeps a report's bytes, with their digest and what the reports kept so far hold", () => {
     const { cwd, copy } = tree();
-    const none = `${copy}.none`;
-    expect(keepJunit({ cwd, junit: ["py.xml", PATH], to: [none, copy] })).toEqual([null, digest(REPORT)]);
+    expect(keepJunit({ cwd, path: PATH, to: copy, bytes: 7 })).toEqual({
+      digest: digest(REPORT),
+      bytes: 7 + REPORT.length,
+    });
     expect(readFileSync(copy, "utf8")).toBe(REPORT);
-    expect(existsSync(none)).toBe(false);
   });
 
-  test("keeps no report that pharn-guard would not read: a link, one through a linked directory, a directory, one too large", () => {
-    const { cwd, outside, copy } = tree();
-    writeFileSync(join(outside, "junit.xml"), REPORT);
-    symlinkSync(join(outside, "junit.xml"), join(cwd, "link.xml"));
-    symlinkSync(join(cwd, "reports"), join(cwd, "linked"));
-    mkdirSync(join(cwd, "dir.xml"));
-    writeFileSync(join(cwd, "large.xml"), "");
-    truncateSync(join(cwd, "large.xml"), JUNIT_KEPT_MAX_BYTES + 1);
-    const junit = ["link.xml", "linked/unit/junit.xml", "dir.xml", "large.xml"];
-    expect(keepJunit({ cwd, junit, to: junit.map(() => copy) })).toEqual([null, null, null, null]);
+  /** Keeps `path`, which pharn-guard would not read, says why, and checks that nothing is written and no path is named. */
+  function notKept({ cwd, copy }: ReturnType<typeof tree>, path: string, bytes = 0): string {
+    const kept = keepJunit({ cwd, path, to: copy, bytes });
+    if (!("not" in kept)) throw new Error(`${path} was kept`);
     expect(existsSync(copy)).toBe(false);
+    expect(kept.not).not.toContain("junit");
+    expect(kept.not).not.toContain(cwd);
+    return kept.not;
+  }
+
+  test.each<[string, string, (made: ReturnType<typeof tree>) => void, string]>([
+    ["that is not there", "py.xml", () => {}, "it is not there"],
+    ["whose directory is not there", "none/junit.xml", () => {}, "it is not there"],
+    ["below a file", `${PATH}/junit.xml`, () => {}, "it is not there"],
+    [
+      "that is a link",
+      "link.xml",
+      ({ cwd, outside }) => {
+        writeFileSync(join(outside, "junit.xml"), REPORT);
+        symlinkSync(join(outside, "junit.xml"), join(cwd, "link.xml"));
+      },
+      "it is a symbolic link",
+    ],
+    [
+      "through a linked directory",
+      "linked/unit/junit.xml",
+      ({ cwd }) => symlinkSync(join(cwd, "reports"), join(cwd, "linked")),
+      "a directory above it is a symbolic link",
+    ],
+    ["that is a directory", "dir.xml", ({ cwd }) => mkdirSync(join(cwd, "dir.xml")), "it is not a regular file"],
+    [
+      "that is a FIFO",
+      "fifo.xml",
+      ({ cwd }) => execFileSync("mkfifo", [join(cwd, "fifo.xml")]),
+      "it is not a regular file",
+    ],
+    [
+      "that is too large",
+      "large.xml",
+      ({ cwd }) => {
+        writeFileSync(join(cwd, "large.xml"), "");
+        truncateSync(join(cwd, "large.xml"), JUNIT_KEPT_MAX_BYTES + 1);
+      },
+      TOO_LARGE,
+    ],
+  ])("keeps no report %s, since pharn-guard would not read it, and says why", (_which, path, make, why) => {
+    const made = tree();
+    make(made);
+    expect(notKept(made, path)).toBe(why);
+  });
+
+  test.skipIf(process.getuid?.() === 0)("keeps no report that cannot be read, and gives the error's code", () => {
+    const made = tree();
+    chmodSync(made.at, 0o200);
+    expect(notKept(made, PATH)).toBe("it cannot be read (EACCES)");
+  });
+
+  test.runIf(foldsLetterCase(tmpdir())).each([
+    ["the report", "reports/unit/junit.xml", "reports/unit/JUNIT.xml"],
+    ["a directory above it", "reports", "REPORTS"],
+  ])("keeps no report when %s is there in another letter case, which pharn-guard does not find", (_what, from, to) => {
+    const made = tree();
+    renameSync(join(made.cwd, from), join(made.cwd, to));
+    // The system opens it by the name the run gives all the same.
+    expect(readFileSync(made.at, "utf8")).toBe(REPORT);
+    expect(notKept(made, PATH)).toBe("it is there in another letter case");
+  });
+
+  test("keeps reports up to the most pharn-guard reads in all, and not one byte more", () => {
+    const made = tree();
+    const { cwd, copy } = made;
+    const room = JUNIT_KEPT_MAX_BYTES - REPORT.length;
+    expect(notKept(made, PATH, room + 1)).toBe(TOO_LARGE);
+    expect(keepJunit({ cwd, path: PATH, to: copy, bytes: room })).toEqual({
+      digest: digest(REPORT),
+      bytes: JUNIT_KEPT_MAX_BYTES,
+    });
+  });
+
+  test("counts a report as pharn-guard does, as decoded text: a byte that is no UTF-8 is three", () => {
+    const made = tree();
+    writeFileSync(made.at, Buffer.alloc(10 * 1024 * 1024, 0xff));
+    expect(notKept(made, PATH)).toBe(TOO_LARGE);
+  });
+
+  test("throws when a directory that is not empty is where the copy goes, and leaves it", () => {
+    const { cwd, copy } = tree();
+    mkdirSync(join(copy, "x"), { recursive: true });
+    expect(() => keepJunit({ cwd, path: PATH, to: copy, bytes: 0 })).toThrow();
+    expect(readdirSync(copy)).toEqual(["x"]);
   });
 
   test.each<[string, (made: ReturnType<typeof kept>) => void]>([
@@ -290,6 +377,28 @@ describe("the reports kept for the swap check (CORE-1944)", () => {
       else expect(readFileSync(join(made.outside, name), "utf8")).toBe("own");
     }
   });
+
+  test.runIf(foldsLetterCase(tmpdir()))(
+    "puts a report back under its own name when it was renamed in letter case",
+    () => {
+      const { cwd, at, putBack } = kept();
+      renameSync(at, join(cwd, "reports/unit/JUNIT.xml"));
+      expect(putBack()).toBeNull();
+      expect(readdirSync(join(cwd, "reports/unit"))).toEqual(["junit.xml"]);
+      expect(readFileSync(at, "utf8")).toBe(REPORT);
+    },
+  );
+
+  test.runIf(foldsLetterCase(tmpdir()))(
+    "says that a report cannot be put back below a directory that was renamed in letter case, and names no path",
+    () => {
+      const { cwd, putBack } = kept();
+      renameSync(join(cwd, "reports"), join(cwd, "REPORTS"));
+      expect(putBack()).toBe(
+        "a JUnit report kept after the test command cannot be put back: it is there in another letter case",
+      );
+    },
+  );
 
   test("leaves a report that is as it was kept, and one that was not kept", () => {
     const { cwd, at, putBack } = kept();

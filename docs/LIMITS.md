@@ -391,11 +391,11 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 478 cheats and stops every one but 74, which it lists as known gaps.**
+- **The cheat fixture set plants 484 cheats and stops every one but 75, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
-  in fourteen) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
+  in twenty) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
   that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
   that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
@@ -678,6 +678,11 @@
       in Git LFS or git-crypt ...`, also when no test reads the file. A swap check that writes such a file on
       the base code as the tests read it closes it. Where the base itself keeps a file there, the swap
       check runs no test in any run: it ends `no-proof (worktree-failed)`, or `off` as here.
+    - It has the test put a file with no test in it at the JUnit report's path while the tests run: `no-proof
+      (no-head-case)`. vitest opens its report before the tests start and writes to that open file, so the test's
+      own file stays at the path, and the run keeps that one. The process that writes the report is the one the
+      run's own test runs in, and the loop does not read the results in a report to tell the two apart. Read a
+      run's test files as you read its code.
   - **A script that replaces the test runner once the tests have run.** The same turn rewrites a script of the
     project that a later gate command runs, so that it puts another `vitest` in the worktree's
     `node_modules/.bin`. The base run uses the run's installed packages, so it runs no test and writes no
@@ -2267,7 +2272,7 @@
   missing. The driver removes the files before the first command of every round, as it does the
   coverage report, and before the test command runs after the test turn, so only a file that round
   or that command wrote is read; one it cannot remove stops the run `terminal (report-error)`, as the
-  coverage report does. The swap check reads each as the test command left it (below). git must ignore each one, as it must the coverage report (above).
+  coverage report does, and so does one it cannot keep for the swap check (below). The swap check reads each as the test command left it (below). git must ignore each one, as it must the coverage report (above).
 - **Test-first runs only where a JUnit report shows the tests.** The test command is the first gate
   command after which one of the `--junit` files is there on the base. With no `--junit`, or no
   command that writes one, a run has no test command: `auto` turns test-first off (`testFirst: off,
@@ -2329,12 +2334,22 @@
   that passed on the head and that the base run reports under the same name, not skipped. The run then stops
   `needs-person (tests-do-not-detect-change)`, and no option turns that off. So:
   - The head's results are those the test command left ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)). The
-    run keeps each `--junit` file in its directory when that command ends, with the digest in the sealed state,
+    run keeps each `--junit` file in its directory when that command has passed, with the digest in the sealed state,
     and puts it back before pharn-guard starts, so a script that a later gate command runs cannot empty it. What
     that script left at the path is removed. A kept file that is gone or holds other bytes, or one that cannot be
     put back, stops the run `terminal (check-error)`. When two commands write the same file, the check reads the
-    first one's results, and not the last one's. A file the test command did not leave is read as it is then, and so
-    is one that pharn-guard would not read: a symbolic link, one behind a linked directory, or one over 25 MiB.
+    first one's results, and not the last one's.
+  - A file that the test command left on the base must be there to keep in every later round in which that command
+    passes. The run stops `terminal (report-error)` right after the command when it is not there, and when
+    pharn-guard would not read it: a symbolic link, one behind a linked directory, one that is there in another
+    letter case, or one with which the kept files hold over 25 MiB. The stop names the file and why. A turn can
+    bring each about, from its own test or from a script that an earlier gate command runs. A file that the test
+    itself wrote in place of the runner's does not stop the run (known gap above).
+  - An honest run stops so too when the test command passes and writes no report, as when a cache answers for it,
+    or when its tests print that much: vitest writes what a test prints to its report. It does so also where the
+    swap check would be off.
+  - A file that could not be kept on the base, since the command left none there or for one of these reasons, is
+    never kept in that run. pharn-guard reads it as it is then, after the kept ones, so it takes no room from them.
   - A refactor whose changed tests hold for the old code as for the new stops for a person: nothing
     tells it from tests that miss the change.
   - `proof` is evidence, not a pass: a test can be written to fail on the base on purpose (known gap

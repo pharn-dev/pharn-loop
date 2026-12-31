@@ -1227,6 +1227,28 @@ describe("validateState", () => {
     },
   );
 
+  /** The run's test command is "test", the second gate command. */
+  const RAN_TESTS = { testFirst: { mode: "never", command: 1, entryTests: 1, result: null } } as const;
+
+  test.each([
+    ["at entry", sampleStep({ kind: "entry", command: "test" })],
+    ["in a round", sampleStep({ kind: "gate", iteration: 1, command: "test" })],
+  ])("accepts a run stopped report-error after its test command %s, which passed (CORE-1944)", (_when, step) => {
+    const state = reportError([step], RAN_TESTS);
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test.each([
+    ["another gate command", sampleStep({ kind: "gate", iteration: 1, command: "lint" })],
+    ["a red test command", sampleStep({ kind: "gate", iteration: 1, command: "test", exitCode: 1 })],
+    ["a killed test command", sampleStep({ kind: "gate", iteration: 1, command: "test", timedOut: true })],
+    ["the test command after the test turn", sampleStep({ kind: "test-run", iteration: 1, command: "test" })],
+  ])("refuses a run stopped report-error after %s", (_which, step) => {
+    expect(() => validateState(reportError([step], RAN_TESTS))).toThrow(
+      /the run stopped report-error, and its last step is not .*, nor the run's test command itself, passed/,
+    );
+  });
+
   test("refuses a run stopped report-error with a step in flight", () => {
     const inFlight = {
       seq: 2,

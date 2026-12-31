@@ -641,9 +641,10 @@ export interface RunState {
    */
   baseCoverage: string | null;
   /**
-   * For each of `junit`, the SHA-256 digest, as hex, of the report as the test command of the last round left it, which is
-   * kept in the run's directory for the swap check (CORE-1944); null for one it did not leave. Absent until a round after
-   * entry ran that command, and in a run that an earlier version drove that far.
+   * For each of `junit`, the SHA-256 digest, as hex, of the report as the test command last left it when it passed, at
+   * entry first, which is kept in the run's directory for the swap check (CORE-1944); null for one that could not be kept
+   * at entry, which the run never keeps. Absent until the entry round found that command, and in a run that an earlier
+   * version drove that far.
    */
   keptJunit?: (string | null)[];
   checker: Checker;
@@ -720,7 +721,8 @@ const CHANGED_FILES_STOPS: readonly (readonly [string, ReadonlySet<string>, stri
 /**
  * The kinds of step a run stopped report-error may have last recorded: the reports are removed before the first command
  * of a round, which comes after the setup command, a build or fix turn, or no step at all, and before the test command,
- * which comes after the test turn.
+ * which comes after the test turn. The run's test command, once it passed, is the one other step: a JUnit report could not
+ * be kept after it.
  */
 const REPORT_CLEARED_AFTER: ReadonlySet<string> = new Set(["setup", "test", "build", "fix"]);
 
@@ -1029,13 +1031,20 @@ export function validateState(value: unknown): RunState {
     // Only the steps the driver removes the reports after: no step when the entry round's first command is a gate
     // command, not the setup command; a test turn that runs the test command, not one that said it cannot test; a turn
     // that did not ask questions, which stops the run task-unclear instead.
-    const ok =
+    const cleared =
       last === undefined
         ? state.setup === null
         : REPORT_CLEARED_AFTER.has(last.kind as string) && last.untestable !== true && last.questions === null;
-    if (!ok) {
+    // Or the test command itself, at entry or in a round, whose report the driver then keeps when it passed.
+    const kept =
+      tests.command !== null &&
+      (last?.kind === "entry" || last?.kind === "gate") &&
+      last.command === (state.gates as string[])[tests.command] &&
+      last.exitCode === 0 &&
+      last.timedOut === false;
+    if (!cleared && !kept) {
       throw new StateError(
-        "the run stopped report-error, and its last step is not one the first command of a round or the test command follows",
+        "the run stopped report-error, and its last step is not one the first command of a round or the test command follows, nor the run's test command itself, passed",
       );
     }
     if (state.inFlight !== null) throw new StateError("the run stopped report-error, and a step is in flight");
