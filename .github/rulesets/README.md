@@ -26,6 +26,5 @@ there.
 
 On 2026-12-31 `release-tags` matched. The live `main` lacked two required checks, `CI (Linux)` and
 `Tests (macOS)`, which `main.json` has had since 2026-12-11 (#9). Until an admin applies the file, GitHub
-does not stop a merge while those two are red. Apply it once CI on `main` is green again (CORE-1949):
-before that it blocks every pull request without the fix for the red tests, unless an admin bypasses it.
-Remove this paragraph once an admin has applied the file and the command above prints nothing.
+does not stop a merge while those two are red. The code on `main` passes both since #193, so the file can
+be applied now. Remove this paragraph once an admin has applied it and the command above prints nothing.
