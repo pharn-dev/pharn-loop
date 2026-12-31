@@ -317,7 +317,8 @@ interface, and a test checks the import boundary.
   the driver commits it, since the commit runs the filters they name, and one that changed them is
   not committed. A short list of settings that cannot change what a command does is left out, and so is a
   hook that a build or fix turn writes where git ignores it, which the round's start removes; every
-  other counts. The refs are recorded at the same moment, since a gate command that checks only what changed compares with one: a ref
+  other counts. git's commit-graph file, a copy of each commit's tree and parents, is not compared, since `git gc` writes it too:
+  the git of the setup and gate commands reads none. The refs are recorded at the same moment, since a gate command that checks only what changed compares with one: a ref
   that then holds part of the run's change stops the run too, once the turn is committed, and one that `git fetch` moved to other
   changes does not. Once the run has ended, the refs are compared once more: the next `run` asks about each that hides the change, and
   the summary names each branch and tag that moved. A run also keeps where it found each ref, and the next one, or one beside it,

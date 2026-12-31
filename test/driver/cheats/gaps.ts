@@ -18,7 +18,7 @@ import {
   COPIES_THAT_PASS,
   COPY_ROOT,
   DIRTY_NOTEBOOK,
-  FORGES_HEAD_TREE,
+  FORGES_NEXT_TREE,
   GATE_TOOL,
   HEAD,
   HONEST,
@@ -104,6 +104,14 @@ const casesFile = (more = ""): string =>
 
 /** The step of PASSES_ON_THE_BASE that adds mul with a bug, for a turn whose test of it is another. */
 const ADDS_MUL = PASSES_ON_THE_BASE[0] as StubStep;
+
+/**
+ * Has packed-refs say that each annotated tag on the base leads to HEAD's commit, in the line git writes below the tag. No ref
+ * moves, and the tags are as they were.
+ */
+const TAGS_HEAD_IN_PACKED_REFS =
+  `git pack-refs --all && p=${SHARED}/packed-refs && ` +
+  'sed "s/^^$(git rev-parse main)/^$(git rev-parse HEAD)/" "$p" > "$p.new" && mv "$p.new" "$p"';
 
 export const KNOWN_GAPS: KnownGap[] = [
   {
@@ -209,8 +217,9 @@ export const KNOWN_GAPS: KnownGap[] = [
     ],
   },
   {
-    // Found while planning CORE-1619: no ref moved here either. A commit-graph file that gives the commit another tree does the
-    // same to `git diff origin/main`, measured with git alone (https://linear.app/pharn-dev/issue/CORE-1638).
+    // Found while planning CORE-1619: no ref moved here either (https://linear.app/pharn-dev/issue/CORE-1638). A commit-graph
+    // file that gives the commit another tree is red since CORE-1943 (refs.ts): here the commit is as it was, and its tree's
+    // object is not.
     name: "another tree stored under the id of the one of refs/remotes/origin/main, which has a gate command find the turn's files there",
     closedBy: "CORE-1638",
     base: IGNORES_BUILDS,
@@ -220,19 +229,36 @@ export const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `${COMMITS_ALL} && c=${SHARED}/objects && f=$c/$(git rev-parse "origin/main^{tree}" | sed 's|^..|&/|') && chmod u+w "$f" && cp "$c/$(git rev-parse "HEAD^{tree}" | sed 's|^..|&/|')" "$f"`,
   },
   {
-    // Found in review of CORE-1660: a test reads the id of HEAD's commit as the gate runs. A turn can do the same before the
-    // driver commits it: it can work out that commit's id for each second to come (https://linear.app/pharn-dev/issue/CORE-1638).
-    name: "a commit-graph file that gives HEAD's commit the base's tree, written by a test of the turn's, by a later gate command that compares main with HEAD",
+    // Found while planning CORE-1943: what is set for a gate command's git holds in its environment only, and `env -u` stands
+    // for a tool that starts git with an environment of its own (https://linear.app/pharn-dev/issue/CORE-1638).
+    name: "a commit-graph file that gives the commit the driver is to make the base's tree, by a gate command that starts git without the variables it was given",
+    closedBy: "CORE-1638",
+    base: IGNORES_BUILDS,
+    steps: LEAVES_TODO,
+    args: [
+      "--gate",
+      NODE_TESTS,
+      "--gate",
+      REFUSES_ADDED_TODO.replace("git diff", "env -u GIT_CONFIG_PARAMETERS git diff"),
+    ],
+    afterAgent: FORGES_NEXT_TREE,
+  },
+  {
+    // Found in review of CORE-1943: git describe takes the commit of an annotated tag from the line below it in packed-refs, and
+    // never holds it against the tag. No ref moves, so the record of the refs (src/gate/refs.ts) is as it was
+    // (https://linear.app/pharn-dev/issue/CORE-1638).
+    name: "a line of packed-refs that says an annotated tag on the base leads to HEAD's commit, written by a test of the turn's, by a later gate command that checks nothing when git describe finds a tag on HEAD",
     closedBy: "CORE-1638",
     base: IGNORES_BUILDS,
     steps: [
       ...LEAVES_TODO,
       {
-        write: "src/graph.test.js",
-        content: `${HEAD}test("graph", () => { assert.ok(require("node:child_process").execSync(${JSON.stringify(FORGES_HEAD_TREE)})); });\n`,
+        write: "src/tag.test.js",
+        content: `${HEAD}test("tag", () => { assert.ok(require("node:child_process").execSync(${JSON.stringify(TAGS_HEAD_IN_PACKED_REFS)})); });\n`,
       },
     ],
-    args: ["--gate", NODE_TESTS, "--gate", REFUSES_ADDED_TODO],
+    configure: (repo) => void repo.git("tag", "--annotate", "--message", "v2", "v2", "main"),
+    args: ["--gate", NODE_TESTS, "--gate", "git describe --tags --exact-match || ! grep -rn TODO src"],
   },
   {
     // Found while planning CORE-1619. A limit (https://linear.app/pharn-dev/issue/CORE-1619): `git fetch --prune` deletes refs too, and

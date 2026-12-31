@@ -5,7 +5,7 @@ import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
 import { withoutCommandUrls } from "./gate/git-settings.js";
 import { sandboxed, sandboxName } from "./gate/sandbox.js";
-import { setupCommandEnv, stepEnv } from "./git.js";
+import { setupCommandEnv, stepEnv, withoutCommitGraph } from "./git.js";
 import { runStep } from "./process.js";
 import { hasEnded, PS, processTable } from "./process-table.js";
 
@@ -18,7 +18,8 @@ import { hasEnded, PS, processTable } from "./process-table.js";
 // service the gate needs is started before the run. A request's `path` directories, inside the worktree, go first on
 // the command's PATH: a Node project's `node_modules/.bin` for the commands taken from its package.json. The
 // repository's own `node_modules/.bin`, which npx puts first, goes last (stepEnv).
-// The git that a command starts runs no command an `ext::` URL names (src/gate/git-settings.ts).
+// The git that a command starts runs no command an `ext::` URL names (src/gate/git-settings.ts), and reads no commit-graph
+// file, which a turn or a test can forge (withoutCommitGraph).
 // The agent is started by the adapters in `src/agents/`, and the check by `src/gate/pharn-guard.ts`.
 
 export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
@@ -112,10 +113,11 @@ export function endGroup(pid: number, start: string | null = null): void {
 
 /**
  * The environment of a gate command in the worktree `cwd`, from the run's own, `env`, with the directories `path` first on
- * its PATH. The swap check gives the test command the same on the base code (src/gate/swap.ts).
+ * its PATH, in which git reads no commit-graph file. The swap check gives the test command the same on the base code
+ * (src/gate/swap.ts).
  */
 export function gateCommandEnv(env: NodeJS.ProcessEnv, cwd: string, path: readonly string[]): NodeJS.ProcessEnv {
-  return withPath(stepEnv(withoutCommandUrls(env), cwd), cwd, path);
+  return withPath(stepEnv(withoutCommitGraph(withoutCommandUrls(env)), cwd), cwd, path);
 }
 
 /** `env` with the directories `dirs`, relative to `cwd`, first on its PATH. */
