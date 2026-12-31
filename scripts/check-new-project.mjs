@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createServer } from "node:http";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -80,6 +81,11 @@ async function startRegistry(manifest, tarball) {
   return { url: `http://127.0.0.1:${server.address().port}`, close };
 }
 
+/** The packages that `npm pack --json` printed: a list, or an object with each one under its name. */
+export function packed(json) {
+  return Object.values(JSON.parse(json));
+}
+
 /** What the commands get of `env`: not npm's settings, pnpm's or a person's own, nor the repository a git hook names. */
 export function ownEnvironment(env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:npm|git)_/i.test(name)));
@@ -100,27 +106,38 @@ export async function runCommands(commands, cwd, env, limitMs, graceMs = GRACE_M
   });
   child.stderr.setEncoding("utf8").on("data", (text) => process.stderr.write(text));
   let ended = null;
-  const timers = [];
+  let killAt = null;
+  let grace;
+  /** Sends `signal` to the group, 0 to only look. False when none of it is left. */
   const send = (signal) => {
     try {
       process.kill(-child.pid, signal);
+      return true;
     } catch {
-      // The group is gone already.
+      return false;
     }
   };
   // The driver's agent and gate are in groups of their own. It ends them when it is asked to end, and SIGKILL would not ask.
   const end = (why) => {
     ended ??= why;
     send("SIGTERM");
-    timers.push(setTimeout(() => send("SIGKILL"), graceMs));
+    killAt ??= Date.now() + graceMs;
+    grace ??= setTimeout(() => send("SIGKILL"), graceMs);
   };
   for (const signal of SIGNALS) process.on(signal, end);
-  timers.push(setTimeout(() => end(`the limit of ${limitMs / 1000} s`), limitMs));
+  const limit = setTimeout(() => end(`the limit of ${limitMs / 1000} s`), limitMs);
   try {
     const code = await new Promise((done, failed) => child.once("error", failed).once("close", done));
+    // The shell can end before a command it left in the background, which may pass over SIGTERM: the caller removes the
+    // directory they work in only once none is left. One that SIGKILL does not end within 5 s is given up on.
+    while (killAt !== null && Date.now() < killAt + 5_000 && send(0)) {
+      if (Date.now() >= killAt) send("SIGKILL");
+      await sleep(50);
+    }
     return { code, output, ended };
   } finally {
-    for (const timer of timers) clearTimeout(timer);
+    clearTimeout(limit);
+    clearTimeout(grace);
     for (const signal of SIGNALS) process.off(signal, end);
   }
 }
@@ -176,8 +193,11 @@ function scriptedAgent(work, path) {
   };
 }
 
-/** Throws unless the commands ended with a green run that began with a red test, left as one commit on its own branch. */
-function checkRun(output, project, real) {
+/**
+ * Throws unless the commands, run with `env`, ended with a green run that began with a red test, left as one commit on its
+ * own branch.
+ */
+export function checkRun(output, project, real, env) {
   const lineOf = (name) => new RegExp(`^${name}: (.*)$`, "m").exec(output)?.[1] ?? "";
   if (!lineOf("stop").startsWith("green (gate-passed)"))
     throw new Error(`the run did not end green: ${lineOf("stop")}`);
@@ -185,7 +205,7 @@ function checkRun(output, project, real) {
   if (!real && !lineOf("testFirst").startsWith("red")) {
     throw new Error(`the run did not start with a red test: testFirst: ${lineOf("testFirst")}`);
   }
-  const git = (...args) => must("git", args, { cwd: project, env: ownEnvironment(process.env) }).trim();
+  const git = (...args) => must("git", args, { cwd: project, env }).trim();
   const [branch, squash] = [lineOf("branch"), lineOf("squash")];
   if (git("rev-parse", `refs/heads/${branch}`) !== squash) throw new Error(`the branch ${branch} is not at ${squash}`);
   if (git("rev-parse", `${squash}^`) !== git("rev-parse", "HEAD")) throw new Error("the run is not one commit on HEAD");
@@ -221,7 +241,7 @@ async function main() {
       .filter((dir) => !dir.includes("node_modules"))
       .join(delimiter);
     const env = { ...ownEnvironment(process.env), ...npmEnv, npm_config_userconfig: devNull, PATH };
-    const [{ filename }] = JSON.parse(must("npm", ["pack", "--json", "--pack-destination", work], { env }));
+    const [{ filename }] = packed(must("npm", ["pack", "--json", "--pack-destination", work], { env }));
     registry = await startRegistry(manifest, readFileSync(join(work, filename)));
     const gitConfig = join(work, "gitconfig");
     writeFileSync(
@@ -241,7 +261,7 @@ async function main() {
     const project = join(work, PROJECT);
     if (ended !== null) throw new Error(`the commands were ended: ${ended}`);
     if (code !== 0) throw new Error(`the commands exited ${code}`);
-    checkRun(output, project, real);
+    checkRun(output, project, real, env);
     console.log(
       `\ncheck-new-project: a green run from an empty directory in ${Math.round((Date.now() - started) / 1000)} s`,
     );

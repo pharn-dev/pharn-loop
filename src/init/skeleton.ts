@@ -60,15 +60,35 @@ export function skeletonOf({ vitest, coverageV8 }: SkeletonVersions): Skeleton {
   };
 }
 
+/** True when `line` of a `.gitignore` takes the directory `name` at the root back in: `!name`, or a pattern that matches it. */
+function takesBack(line: string, name: string): boolean {
+  if (!line.startsWith("!")) return false;
+  const pattern = line
+    .slice(1)
+    .trimEnd()
+    .replace(/^(?:\/|\*\*\/)/, "")
+    .replace(/\/$/, "");
+  // Any one character for a set in brackets: a line too many is harmless, one too few leaves a report git does not ignore.
+  const source = pattern
+    .replace(/\[[^\]]*\]/g, "?")
+    .replace(/[\\^$.|+()[\]{}]/g, "\\$&")
+    .replace(/\*+/g, "[^/]*")
+    .replace(/\?/g, "[^/]");
+  return new RegExp(`^${source}$`).test(name);
+}
+
 /**
- * The `.gitignore` of the new project: the one that is there, `existing`, as it is, with each line of SKELETON_IGNORED it
- * lacks at its end.
+ * The `.gitignore` of the new project: the one that is there, `existing`, as it is, with each line of SKELETON_IGNORED at
+ * its end that it lacks, or that a later line takes back. git goes by the last line that matches.
  */
 export function withIgnored(existing: string | null): string {
   const text = existing ?? "";
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const lines = new Set(text.split(/\r?\n/));
-  const missing = SKELETON_IGNORED.filter((line) => !lines.has(line));
+  const lines = text.split(/\r?\n/);
+  const missing = SKELETON_IGNORED.filter((name) => {
+    const at = lines.lastIndexOf(name);
+    return at === -1 || lines.slice(at + 1).some((line) => takesBack(line, name));
+  });
   if (missing.length === 0) return text;
   const start = text === "" || text.endsWith("\n") ? text : `${text}${eol}`;
   return start + missing.map((line) => `${line}${eol}`).join("");

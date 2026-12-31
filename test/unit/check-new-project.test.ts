@@ -11,10 +11,14 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { isolatedGitEnv } from "../support/fixture-repo.js";
 
 const script = new URL("../../scripts/check-new-project.mjs", import.meta.url).href;
-const { commandsFor, commandsOf, ownEnvironment, packument, runCommands } = (await import(script)) as {
+const { checkRun, commandsFor, commandsOf, ownEnvironment, packed, packument, runCommands } = (await import(
+  script
+)) as {
+  checkRun: (output: string, project: string, real: boolean, env: NodeJS.ProcessEnv) => void;
   commandsFor: (commands: string, agent: string) => string;
   commandsOf: (page: string) => string;
   ownEnvironment: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
+  packed: (json: string) => { filename: string }[];
   packument: (manifest: object, tarball: Buffer, url: string) => object;
   runCommands: (
     commands: string,
@@ -68,6 +72,49 @@ test("packument names the one version as latest, with the tarball's own hash", (
   });
 });
 
+test("packed reads what npm pack --json prints as a list, and as an object with each package under its name", () => {
+  const one = { filename: "p-1.2.3.tgz" };
+  expect(packed(JSON.stringify([one]))).toEqual([one]);
+  expect(packed(JSON.stringify({ p: one }))).toEqual([one]);
+});
+
+test("checkRun starts git with the environment it is given, not with the caller's configuration", () => {
+  const dir = newDir();
+  const project = join(dir, "project");
+  mkdirSync(project);
+  const env = isolatedGitEnv();
+  const id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: project, env, encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  git(...id, "commit", "--quiet", "--allow-empty", "--message", "base");
+  const base = git("rev-parse", "HEAD");
+  git("checkout", "--quiet", "-b", "run");
+  mkdirSync(join(project, "src"));
+  mkdirSync(join(project, "test"));
+  writeFileSync(join(project, "src/slugify.js"), "");
+  writeFileSync(join(project, "test/slugify.test.js"), "");
+  git("add", "--all");
+  git(...id, "commit", "--quiet", "--message", "run");
+  const squash = git("rev-parse", "HEAD");
+  git("checkout", "--quiet", "--detach", base);
+  // The caller's own configuration names a command that git status starts.
+  const ran = join(dir, "ran");
+  writeFileSync(join(dir, "callers"), `[core]\n\tfsmonitor = "echo ran >> '${ran}'; false"\n`);
+  const callers = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = join(dir, "callers");
+  onTestFinished(() => {
+    if (callers === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = callers;
+  });
+  const output = `stop: green (gate-passed): gate\nbranch: run\nsquash: ${squash}\ntestFirst: red\n`;
+
+  checkRun(output, project, false, env);
+  expect(existsSync(ran)).toBe(false);
+  // git started with the caller's configuration does start it: the fixture holds.
+  execFileSync("git", ["status"], { cwd: project, stdio: "ignore" });
+  expect(existsSync(ran)).toBe(true);
+});
+
 test("ownEnvironment drops npm's settings and the repository a git hook names, and keeps the rest", () => {
   // git gives a hook GIT_DIR: with it, the page's `git add` and `git commit` would act on the caller's repository.
   const env = { GIT_DIR: "/r/.git", GIT_INDEX_FILE: "i", npm_config_registry: "x", NPM_CONFIG_USERCONFIG: "y" };
@@ -113,6 +160,17 @@ console.log("started");
     const commands = "trap '' TERM; echo started; while :; do sleep 1 || :; done";
     const { code, ended } = await runCommands(commands, newDir(), process.env, 500, 500);
     expect({ code, ended }).toEqual({ code: null, ended: "the limit of 0.5 s" });
+  });
+
+  test("returns only once a command left in the background that passes over SIGTERM is gone", async () => {
+    const dir = newDir();
+    // It holds none of the shell's output, so the shell's end is all there is to see of it.
+    const stubborn = `sh -c 'trap "" TERM; echo $$ > pid; while :; do sleep 1 || :; done' > /dev/null 2>&1 &`;
+    const commands = `${stubborn}\nuntil [ -s pid ]; do sleep 0.05; done\necho started\nsleep 60`;
+    const { output, ended } = await runCommands(commands, dir, process.env, 1_500, 500);
+    expect({ output, ended }).toEqual({ output: "started\n", ended: "the limit of 1.5 s" });
+    const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow("ESRCH");
   });
 
   test("passes a signal that would end the script on to the commands, which a terminal's does not reach", async () => {

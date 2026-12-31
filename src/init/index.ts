@@ -157,6 +157,17 @@ function planSkills(
 }
 
 /**
+ * True when `init --new` may write its configuration in place of `existing`, the text of the one that is there, or null for
+ * none: when it is as init wrote it, for any agent, with nothing filled in. As for a skill, a checkout that turned the line
+ * breaks into CRLF is no change by hand.
+ */
+export function replacesConfig(existing: string | null): boolean {
+  if (existing === null) return true;
+  const untouched = Object.keys(AGENT_SKILLS).map((agent) => configText({ agent, gates: "fill-in" }));
+  return untouched.includes(withLf(existing));
+}
+
+/**
  * What `init --new` writes: a Node project whose test command passes, pinned to this version, with its configuration and
  * the skills. A configuration that is there is replaced only when it is as init wrote it, nothing filled in: a person who
  * ran init first can then go on with --new.
@@ -175,9 +186,7 @@ function planNew(request: InitRequest, versions: SkeletonVersions): InitPlan | {
   for (const [path, text] of Object.entries(files)) actions.push({ path, action: "write", text });
 
   const existing = read(CONFIG_PATH);
-  const untouched = Object.keys(AGENT_SKILLS).map((agent) => configText({ agent, gates: "fill-in" }));
-  // As for a skill: a checkout that turned the line breaks into CRLF is no change by hand.
-  if (existing !== null && !untouched.includes(withLf(existing))) {
+  if (!replacesConfig(existing)) {
     return {
       error: `${CONFIG_PATH} is yours to edit and init never replaces it: move it away, or run init without --new`,
     };

@@ -70,6 +70,26 @@ describe("the .gitignore of a new project", () => {
     // A pattern with a slash does not match a link of that name (CORE-1599).
     ["one with a slash at the end", "node_modules/\n", "node_modules/\nnode_modules\ncoverage\nreports\n"],
     ["one with CRLF line ends", "dist\r\nreports\r\n", "dist\r\nreports\r\nnode_modules\r\ncoverage\r\n"],
+    [
+      "one that takes a line back later",
+      "coverage\nreports\nnode_modules\n!coverage\n",
+      "coverage\nreports\nnode_modules\n!coverage\ncoverage\n",
+    ],
+    [
+      "one that takes all back with a pattern",
+      "node_modules\ncoverage\nreports\n!/*/\n",
+      "node_modules\ncoverage\nreports\n!/*/\nnode_modules\ncoverage\nreports\n",
+    ],
+    [
+      "one that takes others back",
+      "coverage\nreports\nnode_modules\n!.env.example\n!src/coverage\n",
+      "coverage\nreports\nnode_modules\n!.env.example\n!src/coverage\n",
+    ],
+    [
+      "one that has a line again after it",
+      "!reports\nnode_modules\ncoverage\nreports\n",
+      "!reports\nnode_modules\ncoverage\nreports\n",
+    ],
     ["one with all of them", "reports\nnode_modules\ncoverage", "reports\nnode_modules\ncoverage"],
   ])("from %s", (_name, existing, expected) => {
     expect(withIgnored(existing)).toBe(expected);

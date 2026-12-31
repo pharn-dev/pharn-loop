@@ -138,6 +138,7 @@ import {
   MANIFEST,
   planInit,
   readUnder,
+  replacesConfig,
   unsafePath,
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
@@ -1943,8 +1944,8 @@ function init(
   } else if (plan.actions.some((action) => action.action !== "unchanged" && action.action !== "kept")) {
     io.stdout(`commit these files: a run reads ${CONFIG_PATH} from the commit it starts from\n`);
   }
-  // Offered while the configuration is still as init wrote it: --new replaces no other.
-  if (!flags.fresh && code.length === 0 && plan.fillIn.includes("gate")) {
+  // Offered only while --new would take it: it replaces no configuration that a person changed.
+  if (!flags.fresh && code.length === 0 && replacesConfig(readUnder(root, CONFIG_PATH))) {
     io.stdout(
       `no code here yet: pharn-loop init --new --agent ${agents[0]} writes a Node project with a passing test to start from\n`,
     );

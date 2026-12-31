@@ -262,6 +262,21 @@ describe("init --new", () => {
     expect((await runCli(["init", "--agent", "codex"], code)).stdout).not.toContain("no code here yet");
     const filled = repoWith({ [CONFIG_PATH]: '{ "agent": "codex", "gate": ["make test"], "coverage": "c.info" }\n' });
     expect((await runCli(["init", "--agent", "codex"], filled)).stdout).not.toContain("no code here yet");
+    // Filled in only in part, --new would refuse it too.
+    const partly = repoWith();
+    expect((await runCli(["init", "--agent", "codex"], partly)).stdout).toContain(OFFER);
+    const config = { ...JSON.parse(read(partly, CONFIG_PATH)), coverage: "c.info" };
+    write(partly, CONFIG_PATH, `${JSON.stringify(config, null, 2)}\n`);
+    const again = await runCli(["init", "--agent", "codex"], partly);
+    expect(again.stdout).toContain("fill in: gate in");
+    expect(again.stdout).not.toContain("no code here yet");
+  });
+
+  test("leaves git ignoring what the first run writes where the .gitignore takes it back", async () => {
+    const repo = repoWith({ ".gitignore": "node_modules\ncoverage\nreports\n!coverage\n![r]eports/\n" });
+    expect((await runCli(["init", "--new", "--agent", "codex"], repo)).code).toBe(EXIT_OK);
+    for (const path of ["coverage/lcov.info", "reports/junit.xml", "node_modules/x"]) write(repo, path, "x\n");
+    expect(repo.git("status", "--porcelain", "--ignored")).toMatch(/^!! coverage\/\n!! node_modules\/\n!! reports\/$/m);
   });
 
   test("stops at a configuration a person edited, and at a .gitignore that is a link, before it writes a file", async () => {

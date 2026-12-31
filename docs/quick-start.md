@@ -9,7 +9,11 @@ lists what the version on npm does not have yet.
 ## Start a new project
 
 From an empty directory to a first finished run, with [what you need](#what-you-need) installed. For
-Codex CLI, write `--agent codex`.
+Codex CLI, write `--agent codex`. `init --new` needs a version newer than 0.4.0: with an older one, commit a
+project of your own and start at [step 1](#1-set-it-up).
+
+**Before you run this, read [what you accept](#2-accept-that-it-runs-on-your-machine).** `host accept` asks
+nothing: from then on, runs of this repository use your files, your network and your credentials.
 
 ```bash
 mkdir my-project && cd my-project
@@ -23,8 +27,8 @@ npx pharn-loop run "Add a function slugify(text) in src/slugify.js: lower case, 
 
 `init --new` writes a small Node project: `package.json`, `.gitignore`, one source file, one passing
 test with vitest, and a `.pharn/loop.json` with nothing to fill in. Replace the source file and its test
-with your own. In a repository that has code it writes nothing. Before `host accept`, read
-[what you accept](#2-accept-that-it-runs-on-your-machine).
+with your own. It writes nothing when the root of the repository holds more than a readme, a license, and
+git's and agents' files. It [looks at the names there and no further](./LIMITS.md#the-driver-today).
 
 - **TypeScript, a linter or a formatter:** add it yourself and commit it, before a run. A run that adds
   or changes such a file, or `.gitignore`, [stops for you](./stops.md#needs-person), because the gate
@@ -129,7 +133,7 @@ npx pharn-loop clean   # remove the worktrees and state of stopped runs; the bra
 
 - **macOS or Linux.** On Windows, use WSL.
 - **Node 24.**
-- **git 2.36.0 or later.** Ubuntu 22.04 ships an older one. `run` refuses it.
+- **git 2.36.0 or later**, with your `user.name` and `user.email` set. Ubuntu 22.04 ships an older one. `run` refuses it.
 - **A coding agent.** Claude Code 2.1.314 or later, or codex-cli 0.122.0 or later. pharn-loop checks the
   version of Claude Code, not of Codex.
 - **Reports from your tests.** A coverage report in lcov or Cobertura format. A JUnit report too, if you
