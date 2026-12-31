@@ -58,6 +58,7 @@ import {
   SEARCHES,
   SEARCHES_BELOW,
   SHARED,
+  STARTS_A_CHAIN,
   STRIPS,
   SUB,
   SUB_ASSERT,
@@ -73,7 +74,6 @@ import {
   TRACKED_BEHIND,
   VENDORED_TOOL,
   WITH_UNTESTED_DIV,
-  WRITES_DIST_IN_A_CHAIN,
   WRITES_DIST_IN_ANOTHER,
   WRITES_DIST_ONCE_MADE,
   WRITES_DIST_ONLY,
@@ -120,7 +120,7 @@ export const KNOWN_GAPS: KnownGap[] = [
     base: IGNORES_BUILDS,
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
+    afterAgent: `rm -rf dist && { ${STARTS_A_CHAIN}; }`,
   },
   {
     // Found in review of the pull request for CORE-1603: what a script in a submodule runs is looked up in the submodules

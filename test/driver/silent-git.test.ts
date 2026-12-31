@@ -36,6 +36,9 @@ vi.setConfig({ testTimeout: 120_000 });
 /** The limit of each, when a test sets one. */
 const limits = vi.hoisted((): { head?: number; reading?: number; look?: number } => ({}));
 
+/** What a test does as a reading of the git settings starts to ask where a path leads. */
+const asks = vi.hoisted((): { of?: (path: string) => void } => ({}));
+
 vi.mock("../../src/git.js", async (original) => {
   const real = await original<typeof import("../../src/git.js")>();
   return {
@@ -54,6 +57,10 @@ vi.mock("../../src/git.js", async (original) => {
         { ...about, limitMs: limits.reading ?? about.limitMs },
         read,
       )) as typeof real.readAsJudge,
+    placeOnWay: (...[path, places]: Parameters<typeof real.placeOnWay>) => {
+      asks.of?.(path);
+      return real.placeOnWay(path, places);
+    },
   };
 });
 
@@ -349,22 +356,39 @@ test("a reading of the git settings ends at its limit between two values that na
   const { env } = repo;
   const config = join(repo.dir, ".git/config");
   const before = readFileSync(config, "utf8");
-  /** How long the reading of `count` such values takes, and what ended it when it did not end by itself. */
-  const reads = async (count: number): Promise<{ ms: number; error: unknown }> => {
-    const values = Array.from({ length: count }, (_, at) => `\tx${at} = "${"/".repeat(100_000)}${at}"\n`);
+  const long = "/".repeat(100_000);
+  /** What ended the reading of `count` such values, when it did not end by itself, and the values it looked at. */
+  const reads = async (count: number): Promise<{ looked: string[]; error: unknown }> => {
+    const values = Array.from({ length: count }, (_, at) => `\tx${at} = "${long}${at}"\n`);
     writeFileSync(config, `${before}[long]\n${values.join("")}`);
-    const started = performance.now();
+    const looked = new Set<string>();
+    asks.of = (path) => {
+      if (!path.startsWith(long)) return;
+      looked.add(path.slice(long.length));
+      // One such value takes from one to many seconds, by the load of the machine. So the clock says how long the first
+      // one took, not the machine: with several to read, past any limit.
+      if (count > 1) ahead = 60 * 60_000;
+    };
     const error = await gitSettings(repo.dir, env).then(
       () => null,
       (thrown: unknown) => thrown,
     );
-    return { ms: performance.now() - started, error };
+    return { looked: [...looked], error };
   };
-  const one = await reads(1);
-  expect(one.error).toBeNull();
-  shorten({ reading: Math.ceil(one.ms) });
+  let ahead = 0;
+  const now = performance.now.bind(performance);
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + ahead);
+  onTestFinished(() => {
+    clock.mockRestore();
+    delete asks.of;
+  });
+  expect(await reads(1)).toEqual({ looked: ["0"], error: null });
   const many = await reads(20);
-  // The limit, and not another failure that would also be quick.
+  // The limit, and not another failure that would also be quick. No git was killed at it: none ran.
   expect(many.error).toBeInstanceOf(ReadTimeLimitError);
-  expect(many.ms).toBeLessThan(8 * one.ms);
+  expect((many.error as Error).message).toBe(
+    "the reading of the repository's git settings was ended at its limit of 120s",
+  );
+  // It ended before the next value.
+  expect(many.looked).toEqual(["0"]);
 });
