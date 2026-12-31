@@ -18,14 +18,14 @@ pnpm test
 
 Run `pnpm check` before you push. It runs what CI runs, in the same order, and stops at the first
 failure: an install from the lockfile, the format check, lint, typecheck, the tests with coverage
-(which build first), a clean build with the pack check, and the action pins check. It fails on a Node
+(which build first), a clean build with the pack check, the quick start's commands for a new project, and the action pins check. It fails on a Node
 major version other than the one in `.nvmrc`, which is the one CI uses. It does not run
 `pnpm audit`, pharn-guard or the GitHub Apps.
 
 | Check                                  | What it runs                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------- |
-| `CI (Linux)`                           | `pnpm audit --prod --audit-level=moderate`, `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`, `pnpm check:pack`, pharn-guard |
-| `Tests (macOS)`                        | `pnpm test`, `pnpm check:pack`                                                  |
+| `CI (Linux)`                           | `pnpm audit --prod --audit-level=moderate`, `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`, `pnpm check:pack`, `pnpm check:new-project`, pharn-guard |
+| `Tests (macOS)`                        | `pnpm test`, `pnpm check:pack`, `pnpm check:new-project`                        |
 | `Action pins`                          | `node scripts/check-action-pins.mjs`                                            |
 | `gitleaks`                             | Secret scan of the full git history                                             |
 | `Socket Security: Project Report`      | Socket Security GitHub App                                                      |
@@ -89,6 +89,12 @@ Test-first needs the JUnit report the test command writes: the `junit` input nam
 then (pharn-app: `VITEST_JUNIT_OUTPUT`). `test-first` passes `--test-first`. The record says where
 the run executed, its `--junit` and `--test-first`, and how test-first ended. It also says for each
 agent turn whether it stayed on the run's history.
+
+The `New project run` workflow (`.github/workflows/new-project-run.yml`) runs the commands of
+[Start a new project](./docs/quick-start.md#start-a-new-project) with a real agent, from an empty directory. It
+is started by hand from `main`, waits for approval in the same environment and reads the agents' two logins.
+`pnpm check:new-project` runs the same commands with a script as the agent, in CI and on your machine. It needs
+the network for npm and the gate's sandbox, and keeps everything in a temporary directory.
 
 The `Commit rewrites` workflow (`.github/workflows/commit-rewrites.yml`) runs real Claude Code sessions
 too, on a small project of its own, to count how often an agent rewrites the run's own commits

@@ -11,6 +11,8 @@
 | ------------------------------------------------------------------------------- | ------- |
 | `pharn-loop --version` and `--help`                                             | built ([test](./test/cli/bin.test.ts)) |
 | `pharn-loop init`: configuration, a pinned version, a thin command per agent    | built ([test](./test/fixtures/init.test.ts)) |
+| `pharn-loop init --new`: a Node project to start from, where there is no code yet, and the quick start's commands from an empty directory to a green run, with a script as the agent | built ([test](./test/driver/init-run.test.ts), [check](./scripts/check-new-project.mjs)) |
+| The same commands with a real agent                                             | planned (CORE-1925) |
 | `pharn-loop run "<task>"`: one task to a green branch                           | built ([record](./measurements/real-run-2026-12-20.md)) |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | built ([test](./test/driver/worktree.test.ts)) |
 | `pharn-loop clean [<id>]`: stopped runs' worktrees, refs and state; `--dry-run` | built ([test](./test/driver/worktree.test.ts)) |

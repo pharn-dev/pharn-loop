@@ -5,6 +5,7 @@
 | Command                                | What it does                                                                        |
 | -------------------------------------- | ----------------------------------------------------------------------------------- |
 | `init --agent <agent>`                 | Set the repository up: configuration, pinned version, one skill per agent.          |
+| `init --new --agent <agent>`           | The same, with a small Node project to [start from](./quick-start.md#start-a-new-project), where there is no code. |
 | `init --check`                         | Say what differs from what this version writes, and write nothing.                  |
 | `host accept`, `status`, `revoke`      | [Accept](./where-it-runs.md) that runs execute on this machine, show it, take it back. |
 | `run "<task>"`                         | Start a run.                                                                        |
@@ -45,4 +46,4 @@ UTF-8 text of at most 65536 bytes. Its checklist items (`- [ ] ...`) are its acc
 | ---- | ----------------------------------------------------------------------------- |
 | 0    | The run is green, or the command did its work.                                |
 | 1    | The run [stopped for another reason](./stops.md), or it could not start. Also: a green run could not be squashed, `init --check` found a difference, or `host status` found no acceptance. |
-| 2    | The command line or the configuration file has a mistake.                     |
+| 2    | The command line or the configuration file has a mistake, or `run` found no gate command.                     |

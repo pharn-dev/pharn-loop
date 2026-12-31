@@ -19,7 +19,7 @@ stop: needs-person (gate-command-changed): build (iteration 1)
 | `blocked-at-entry` | The starting commit or the setup is not ready for a run.    | 1         |
 | `terminal`         | A step broke, so the run could not go on.                   | 1         |
 
-Exit code 2 means that the command line or the configuration file has a mistake.
+Exit code 2 means that the command line or the configuration file has a mistake, or that `run` found no gate command.
 
 A stopped run keeps its branch and its worktree, so you can look at the work. Start a new run after you
 fix the cause.
@@ -49,7 +49,7 @@ No agent has started yet.
 
 | Cause                         | What happened                                                       | What to do                                                             |
 | ----------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `base-red`                    | A check, or Pharn Guard, fails on the starting commit.              | Fix it first. A package that is not found: set [`setup`](./quick-start.md#1-set-it-up). |
+| `base-red`                    | A check, or Pharn Guard, fails on the starting commit.              | Fix it first. A package that is not found: set [`setup`](./quick-start.md#1-set-it-up). No project yet: [start one](./quick-start.md#start-a-new-project). The line that starts `next:` says which. |
 | `base-unmeasured`             | A check did not finish in time.                                     | Raise `--gate-timeout` (30 minutes by default) or make it faster.      |
 | `coverage-missing`            | The checks wrote no coverage report where `coverage` says.          | Correct the path, or turn coverage on in the test command.             |
 | `setup-failed`                | The `setup` command failed, or it left a process running that may be yours. | Run it by hand in a new clone. When the stop names a process, start it before the run instead. |

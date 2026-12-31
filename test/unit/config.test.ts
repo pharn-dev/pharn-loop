@@ -131,6 +131,7 @@ describe("every key but the file-only ones has a command-line form", () => {
         "accept-host-execution",
         "force",
         "check",
+        "new",
         "answer-file",
         "dry-run",
         ...flags,
@@ -141,6 +142,7 @@ describe("every key but the file-only ones has a command-line form", () => {
     expect(options["answer-file"]).toEqual({ type: "string", multiple: true });
     expect(options.force).toEqual({ type: "boolean" });
     expect(options.check).toEqual({ type: "boolean" });
+    expect(options.new).toEqual({ type: "boolean" });
     expect(options["dry-run"]).toEqual({ type: "boolean" });
     expect(options["task-file"]).toEqual({ type: "string", multiple: true });
     expect(Object.keys(properties)).not.toContain("taskFile");

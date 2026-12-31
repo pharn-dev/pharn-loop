@@ -2,7 +2,8 @@
 
 One file: `.pharn/loop.json` in the root of your repository. A run reads it from the commit it starts from,
 so commit it. `pharn-loop init` writes it with `agent`, `coverage` and, where `package.json` has no scripts to
-use, `gate`. Add the other keys yourself.
+use, `gate`. Add the other keys yourself. `init --new`, for a [new project](./quick-start.md#start-a-new-project),
+writes `setup` and `junit` too.
 
 A Node project, whose checks come from the scripts in `package.json`:
 

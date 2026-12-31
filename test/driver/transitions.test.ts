@@ -48,7 +48,7 @@ import { expectedBuild, expectedHead } from "../support/expected-prompt.js";
 import { installFakeCrypt } from "../support/fake-filters.js";
 import { gitThatSquashes } from "../support/fake-git.js";
 import { letGoOf, plantFifo } from "../support/fifo.js";
-import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import {
   type Scenario,
   shellQuote,
@@ -395,7 +395,11 @@ describe("a run that cannot start", () => {
     repo.git("update-ref", "-d", "HEAD");
     const result = await runCli(["run", TASK, "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE], repo);
     expect(result.code).toBe(EXIT_STOPPED);
-    expect(result.stderr).toBe("pharn-loop: the repository has no commit to start from\n");
+    // The fixture's files are there and hold no package.json: the line says what they lack (test/unit/next-step.test.ts).
+    expect(result.stderr).toBe(
+      "pharn-loop: the repository has no commit to start from: commit a test command that passes and writes an lcov or " +
+        "Cobertura report, and name both with gate and coverage in .pharn/loop.json\n",
+    );
   });
 
   test("refuses a directory outside any git work tree", async () => {
@@ -1441,7 +1445,24 @@ describe("status", () => {
     const status = await runCli(["status"], ran.repo);
     expect(status.stdout).toContain(`run ${printedRunId(later.stdout)}\n`);
     expect(status.stdout).toContain("stop: blocked-at-entry (base-red)");
+    // What to do about it, in both, and the stop is still the last line of status, as docs/stops.md says.
+    const next =
+      "\nnext: make the gate pass on the commit you start from, commit that, and start the run again; a run's ";
+    expect(later.stdout).toContain(next);
+    expect(status.stdout).toContain(next);
+    expect(status.stdout.trimEnd().split("\n").at(-1)).toMatch(/^stop: /);
     expect((await runCli(["status", ran.id], ran.repo)).stdout).toContain("stop: green (gate-passed)");
+  });
+
+  test("of a run whose base is empty names the way to a new project, and once it is made, to commit it", async () => {
+    const repo = createFixtureRepo({ "README.md": "# app\n" });
+    onTestFinished(repo.cleanup);
+    const argv = ["run", TASK, "--agent-command", "true", "--gate", "false"];
+    const ran = await runCli(argv, repo);
+    expect(ran.stdout).toContain("\nnext: for a new Node project, run pharn-loop init --new --agent <agent>, then npm");
+    writeFileSync(join(repo.dir, "package.json"), "{}\n");
+    const status = await runCli(["status"], repo);
+    expect(status.stdout).toContain("\nnext: commit your files: a run starts from the commit HEAD points to\n");
   });
 
   test("says whether the driver of a run that has not stopped still runs", async () => {

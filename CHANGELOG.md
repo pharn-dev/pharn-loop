@@ -6,7 +6,20 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `pharn-loop init --new --agent <agent>` starts a project in a repository with no code
+  ([CORE-1925](https://linear.app/pharn-dev/issue/CORE-1925)). It writes a small Node project with a passing vitest test
+  that reports coverage and JUnit, and a configuration with nothing to fill in, and names each file. After `npm install`
+  and a commit, `run` can start. Where there is code it writes nothing and exits 1. `init` without `--new` offers it where
+  there is no code. The quick start has [a section for a new project](./docs/quick-start.md#start-a-new-project).
+
 ### Changed
+
+- `run` says what to do next, in one line, where there is nothing to start from
+  ([CORE-1925](https://linear.app/pharn-dev/issue/CORE-1925)): in a repository with no commit, where it finds no gate
+  command, which no longer prints the whole help, and after a stop `blocked-at-entry (base-red)`, in a line `next:` that
+  `status` shows too. The exit codes are the same.
 
 - The gate is `pharn-guard` 0.19.0, pinned to that exact version, in place of 0.17.0
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)). `run` and `status` print `gate: pharn-guard 0.19.0`. A run

@@ -74,6 +74,10 @@ jobs:
       - name: Run the packed tarball from an empty directory
         run: pnpm check:pack
 
+      # The commands of docs/quick-start.md, with a script as the agent: the build is check:pack's.
+      - name: Start a new project with the quick start's commands
+        run: pnpm check:new-project
+
       # The gate this project ships gates its own PRs. Its inputs set the whole gate here: pharn-guard reads
       # .pharn/ci.yml from the merge base, and this repository has none yet.
       - name: pharn-guard
@@ -123,3 +127,7 @@ jobs:
 
       - name: Run the packed tarball from an empty directory
         run: pnpm check:pack
+
+      # The commands of docs/quick-start.md, with a script as the agent: the build is check:pack's.
+      - name: Start a new project with the quick start's commands
+        run: pnpm check:new-project

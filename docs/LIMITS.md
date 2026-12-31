@@ -3701,6 +3701,12 @@
   is not measured yet.
 - **The files `init` installs are not protected yet.** A run can change them on its branch until
   the protected paths are built (PL5.4).
+- **`init --new` tells a repository with no code by the names in its root.** It starts no git, so it does not
+  see code that only a commit holds, as after a sparse checkout: it then writes its files in the work tree, where
+  `git status` shows them. A name it does not know counts as code, and it writes nothing.
+- **A run in a new project stops when it picks the tools.** A turn that adds a `tsconfig.json`, a linter's or a
+  formatter's settings, or a line to `.gitignore` stops it `needs-person (gate-command-changed)`, as in any
+  project. Add them yourself before the run.
 - **`init` does not run the package manager.** It pins the version in `package.json`; installing
   it and updating the lockfile are yours.
 
