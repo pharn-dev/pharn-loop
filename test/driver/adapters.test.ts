@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   CLAUDE_CODE_MIN_VERSION,
   CLAUDE_CODE_SETTINGS,
@@ -37,6 +37,12 @@ import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
+
+// `node:timers/promises` waits through the global setTimeout here, so a test can count every wait in one place.
+vi.mock("node:timers/promises", async (original) => ({
+  ...(await original<typeof import("node:timers/promises")>()),
+  setTimeout: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+}));
 
 const TASK = "Add feature.txt";
 const BUILD = { steps: [{ write: "feature.txt", content: "built\n" }, { print: "wrote feature.txt\n" }] };
@@ -417,6 +423,16 @@ describe("a hung agent", () => {
         gates: [GATE],
       });
       const ports = fixturePorts(repo, { agent: createAgentPort(fake.env) });
+      // How long the driver chooses to wait: the delay of each timer that went off, and of none it cleared first.
+      let idleMs = 0;
+      const start = globalThis.setTimeout;
+      const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation((does, ms = 0, ...args) =>
+        start(() => {
+          idleMs += ms;
+          does(...args);
+        }, ms),
+      );
+      onTestFinished(() => timers.mockRestore());
       const state = await startRun(run, ports);
 
       expect(state.stop).toEqual({ stop: "terminal", cause: "agent-timeout", step: "fix (iteration 2)" });
@@ -428,6 +444,11 @@ describe("a hung agent", () => {
         // by the signal at the limit, before the one that would follow after the grace.
         expect(turn.durationMs).toBeLessThan(agentTimeoutMs + KILL_GRACE_MS);
       }
+      // Nor did the driver idle elsewhere in the run, by what it chose to wait: a clock would count a busy machine too.
+      // That is the two limits, and less than the 2 s it gives a killed agent's output to close (CLOSE_WAIT_MS). On
+      // Linux it may look every 5 ms whether what it killed is reaped, for half a second a turn at most.
+      expect(idleMs).toBeGreaterThanOrEqual(turns.length * agentTimeoutMs);
+      expect(idleMs).toBeLessThan(turns.length * agentTimeoutMs + 2_000);
       // The stub that hung wrote its process id into the marker; it is gone, as is every process of the turn.
       expect(existsSync(marker)).toBe(true);
       const stubPid = Number.parseInt(readFileSync(marker, "utf8"), 10);
