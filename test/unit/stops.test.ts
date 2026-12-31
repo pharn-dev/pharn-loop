@@ -262,6 +262,11 @@ describe("validateState", () => {
     ["version 33, from before a run recorded what info/exclude names", { version: 33 }, notNow(33)],
     ["version 34, from before a run kept where an earlier run found the refs", { version: 34 }, notNow(34)],
     ["version 35, from before a run ran the swap check", { version: 35 }, notNow(35)],
+    [
+      "version 36, which can hold a secret argument of a command that a setting names, and says what to do with the run",
+      { version: 36 },
+      notNow(36, LEFT_TO_DO),
+    ],
     ["no mark of its steps", { stepMark: undefined }, /stepMark is not a whole number/],
     ["a mark that is no whole number", { stepMark: 6.5 }, /stepMark is not a whole number/],
     ["a list of processes a step left with none", left({ left: [] }), /stop\.left is not a list of processes/],

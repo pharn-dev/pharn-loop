@@ -62,6 +62,14 @@ afterEach(() => {
   rmSync(join(git, "hooks/pre-commit"), { force: true });
 });
 
+// Found in review of PR 174 (CORE-1942): the file held it as the name of a file that is not there.
+test("the file holds no secret argument of a command that a setting names", async () => {
+  repo.git("config", "credential.helper", `${join(git, "x.sh")} --token=abc`);
+  await kept.open(ID);
+  expect(readFileSync(file, "utf8")).toContain("x.sh");
+  expect(readFileSync(file, "utf8")).not.toContain("token=abc");
+});
+
 describe("a run of which nothing runs at its end", () => {
   test("and that changed nothing leaves no file", async () => {
     await kept.open(ID);
@@ -423,6 +431,18 @@ describe("what a setting or a variable names is shown too for a person whose run
     expect(lines.join("\n")).not.toContain("token=abc");
   });
 
+  test("and a file that has the name of such a command, without its argument", async () => {
+    const command = `${put(at("x.sh"))} --token=abc`;
+    repo.git("config", "credential.helper", command);
+    put(command);
+    const lines = await all();
+    expect(lines.filter((line) => line.startsWith("git file ") && line.includes("named"))).toEqual([
+      expect.stringMatching(/^git file "\.git\/named\/x\.sh": a file of 10 bytes, /),
+      expect.stringMatching(/^git file "\.git\/named\/x\.sh" \(the rest not shown\): a file of 10 bytes, /),
+    ]);
+    expect(lines.join("\n")).not.toContain("token=abc");
+  });
+
   test("but not what the work tree holds, where a path from there names it", async () => {
     const [husky, tools] = [join(repo.dir, "husky"), join(repo.dir, "tools")];
     for (const top of [husky, tools]) mkdirSync(top);
@@ -494,7 +514,8 @@ describe("the directory", () => {
     expect(Object.keys(before)).toContain('git file ".git/info/exclude"');
     delete before['git file ".git/info/exclude"'];
     writeFileSync(file, JSON.stringify({ version: KEPT_VERSION - 1, run: ID, ended: true, before, refs: [] }));
-    expect(() => another().found(ID)).toThrow(/is not one this pharn-loop writes$/);
+    const why = `is not one this pharn-loop writes: version is ${KEPT_VERSION - 1}, not ${KEPT_VERSION}`;
+    expect(() => another().found(ID)).toThrow(new RegExp(`${why}$`));
   });
 
   const other = { version: KEPT_VERSION, run: ID, ended: true, before: {}, refs: [] };

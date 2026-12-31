@@ -1374,6 +1374,145 @@ describe("what a stop says of a change", () => {
       expect(JSON.stringify(await record())).not.toContain(held);
     }),
   );
+
+  // The whole command counts as a file, for a program that no shell starts, and its name held the argument (CORE-1942).
+  describe("no secret argument of a command that a setting or a variable names", () => {
+    const CUT = 'git file ".git/named/x.sh" (the rest not shown)';
+    const x = (): string => join(git, "named/x.sh");
+    // Made as the test runs, so that no scanner takes it for a secret of this repository.
+    const held = Buffer.from("hi:hi").toString("base64");
+    const command = (): string => `${x()} --token=${held}`;
+
+    test.each<[string, () => void]>([
+      ["the whole command", () => set("credential.helper", command())],
+      ["a word in quotes", () => set("credential.helper", `!sh -c '${command()}'`)],
+      [
+        "a variable, whose option nothing tells for one of a secret",
+        () => {
+          env.GIT_SSH_COMMAND = `${x()} --pat=${held}`;
+        },
+      ],
+      ["the global configuration", () => globally(`[credential]\n\thelper = ${command()}\n`)],
+    ])("%s", async (_, sets) => {
+      await inRepository(async () => {
+        harmless(x());
+        sets();
+        const recorded = await record();
+        expect(JSON.stringify(recorded)).not.toContain(held);
+        expect(recorded[CUT]?.shows).toBe("not there");
+        expect(await since(recorded)).toEqual([]);
+
+        plant(x());
+        expect(await since(recorded)).toEqual(['git file ".git/named/x.sh"']);
+        harmless(x());
+        for (const option of ["token", "pat"]) harmless(`${x()} --${option}=${held}`);
+        const made = await changes(recorded);
+        expect(made.map(({ says }) => says)).toEqual([
+          expect.stringMatching(
+            /^git file "\.git\/named\/x\.sh" \(the rest not shown\): was not there; is a file of 17 bytes, /,
+          ),
+        ]);
+        expect(JSON.stringify(made)).not.toContain(held);
+        for (const option of ["token", "pat"]) rmSync(`${x()} --${option}=${held}`);
+
+        // Root searches the directory all the same.
+        if (process.getuid?.() === 0) return;
+        chmodSync(join(git, "named"), 0o600);
+        try {
+          const closed = await changes(recorded);
+          expect(closed.map(({ says }) => says)).toContain(`${CUT}: was not there; is not readable (EACCES)`);
+          expect(JSON.stringify(closed)).not.toContain(held);
+          const why = await record().then(String, (error: Error) => error.message);
+          expect(why).toContain("is not readable (EACCES), so no change of it would show");
+          expect(why).not.toContain(held);
+        } finally {
+          chmodSync(join(git, "named"), 0o755);
+        }
+      })();
+    });
+
+    // What follows a command counts where a file has that name.
+    test(
+      "nor in a word after a command",
+      inRepository(async () => {
+        harmless(command());
+        set("credential.helper", `!sh -c '"$(git rev-parse --git-common-dir)/named/x.sh --token=${held}"'`);
+        const recorded = await record();
+        plant(command());
+        const made = await changes(recorded);
+        expect(made.map(({ name }) => name)).toEqual([CUT]);
+        expect(JSON.stringify([recorded, made])).not.toContain(held);
+      }),
+    );
+
+    test(
+      "nor where the path leads through a link",
+      inRepository(async () => {
+        harmless(x());
+        symlinkSync("named", join(git, "link"));
+        set("credential.helper", `${join(git, "link/x.sh")} --token=${held}`);
+        const recorded = await record();
+        harmless(`${x()} --token=${held}`);
+        const made = await changes(recorded);
+        expect(made.map(({ says }) => says)).toEqual([
+          expect.stringMatching(/^git file "\.git\/link\/x\.sh" \(the rest not shown\): .* at ".*\/named\/x\.sh"$/),
+        ]);
+        expect(JSON.stringify([recorded, made])).not.toContain(held);
+      }),
+    );
+
+    test.skipIf(process.getuid?.() === 0)(
+      "nor where a file of that name keeps the record from being made",
+      inRepository(async () => {
+        set("credential.helper", command());
+        chmodSync(harmless(command()), 0o311);
+        const why = await record().then(String, (error: Error) => error.message);
+        expect(why).toMatch(
+          /^git file ".*\/named\/x\.sh" \(the rest not shown\) is not readable \(EACCES\), so no change/,
+        );
+      }),
+    );
+
+    test(
+      "but a program with a space in its name is still named, and so is one that takes the place of another",
+      inRepository(async () => {
+        const [one, two] = [join(git, "named/my tool.sh"), join(git, "named/my other.sh")];
+        const cut = 'git file ".git/named/my" (the rest not shown)';
+        set("credential.helper", `!'${harmless(one)}' --token=${held}; '${two}'`);
+        const recorded = await record();
+        plant(one);
+        expect(await since(recorded)).toEqual([cut]);
+        harmless(one);
+        expect(await since(recorded)).toEqual([]);
+        renameSync(one, two);
+        expect(await since(recorded)).toEqual([cut]);
+        // Each a link to one program: where they lead says nothing of which is there.
+        harmless(x());
+        symlinkSync("x.sh", one);
+        rmSync(two);
+        const linked = await record();
+        renameSync(one, two);
+        expect(await since(linked)).toEqual([cut]);
+      }),
+    );
+
+    test(
+      "and another argument, of a variable or the global configuration, changes nothing",
+      inRepository(async () => {
+        harmless(x());
+        env.GIT_SSH_COMMAND = command();
+        globally(`[credential]\n\thelper = ${command()}\n`);
+        const recorded = await record();
+        env.GIT_SSH_COMMAND = `${x()} --token=other`;
+        globally(`[credential]\n\thelper = ${x()} --token=other\n`);
+        expect(await since(recorded)).toEqual([]);
+        set("credential.helper", command());
+        const own = await record();
+        set("credential.helper", `${x()} --token=other`);
+        expect(await since(own)).toEqual(['git setting "credential.helper"']);
+      }),
+    );
+  });
 });
 
 describe("what stops no run", () => {

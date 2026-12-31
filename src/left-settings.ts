@@ -35,7 +35,7 @@ import { sealsDir } from "./run-seal.js";
 // writes it again from memory before each step and at the run's end, so that helps only one that ends the driver too.
 
 /** The version of the file's form, and of what `gitSettings` gives: its names, and what each hash is of. */
-export const KEPT_VERSION = 3;
+export const KEPT_VERSION = 4;
 
 /** True for one of the refs such a file keeps: an id, and no name with a line break, which git would take for two. */
 const isLeftRef = (value: unknown): value is LeftRef => {
@@ -136,14 +136,17 @@ export function leftSettings(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
+    // Another pharn-loop's: the one that wrote it says what its names and hashes are.
+    let why = "";
     try {
       const { version, run, ended, before, refs } = JSON.parse(bytes.toString("utf8"));
+      if (typeof version === "number" && version !== KEPT_VERSION) why = `: version is ${version}, not ${KEPT_VERSION}`;
       if (version !== KEPT_VERSION || run !== id || typeof ended !== "boolean") throw new Error("another form");
       checkSettings(before, "before");
       if (refs !== "unreadable" && !(Array.isArray(refs) && refs.every(isLeftRef))) throw new Error("another form");
       return { version, run, ended, before, refs };
     } catch {
-      throw new Error(`${pathOf(id)} is not one this pharn-loop writes`);
+      throw new Error(`${pathOf(id)} is not one this pharn-loop writes${why}`);
     }
   };
   const drop = (id: string): void => rmSync(pathOf(id), { force: true, recursive: true });

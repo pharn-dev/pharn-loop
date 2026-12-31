@@ -4,7 +4,7 @@
 // test/fixtures/left-settings.test.ts holds the file itself, and test/driver/cheat-set.test.ts the cheats.
 import { spawn } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive, processStart } from "../../src/command-ports.js";
@@ -1243,10 +1243,44 @@ describe("a run that goes on beside this one", () => {
   });
 });
 
+// Found in review of PR 174 (CORE-1942): the whole command counted as a file, whose name held the argument.
+test("a secret argument of a person's credential helper is in no file of the run and in no output", async () => {
+  const repo = newRepo();
+  // Made as the test runs, so that no scanner takes it for a secret of this repository.
+  const held = Buffer.from("hi:hi").toString("base64");
+  const program = join(repo.dir, ".git/x.sh");
+  writeFileSync(program, "#!/bin/sh\n", { mode: 0o755 });
+  repo.git("config", "credential.helper", `${program} --token=${held}`);
+  // The turn makes a file of the command's name, and its own command, which the state holds, does not say the secret.
+  const ran = await run(repo, `${WRITES_FEATURE} && : > "$(git config credential.helper)"`);
+  const id = printedRunId(ran.stdout);
+  const name = 'git file ".git/x.sh" (the rest not shown)';
+  expect(stopOf(repo, ran)).toMatchObject({ cause: "gate-command-changed" });
+  const seals = join(repo.home, ".local/state/pharn-loop/seals");
+  const files = [fixtureRunsDir(repo), seals].flatMap((dir) =>
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name)),
+  );
+  expect(files.map((file) => basename(file))).toEqual(
+    expect.arrayContaining(["state.json", `${id}.git-settings.json`]),
+  );
+  expect(files.filter((file) => readFileSync(file).includes(held))).toEqual([]);
+  expect(readRunState(repo, id).gitSettings?.[name]?.shows).toBe("not there");
+  const refused = await run(repo);
+  expectRefused(repo, refused, 1, `${name}: was not there; is a file of 0 bytes`);
+  const outputs = [ran, await runCli(["status", id], repo), refused, await accept(repo)];
+  for (const { stdout, stderr } of outputs) {
+    expect(stdout + stderr).toContain(name);
+    expect(stdout + stderr).not.toContain(held);
+  }
+});
+
 test("a file that cannot be read stops run, which names it, and accept shows all that is there", async () => {
   const repo = newRepo();
   const id = await stopped(repo);
-  const why = `${asAnotherVersion(repo, id)} is not one this pharn-loop writes`;
+  const file = asAnotherVersion(repo, id);
+  const why = `${file} is not one this pharn-loop writes: version is ${KEPT_VERSION - 1}, not ${KEPT_VERSION}`;
   const found =
     `cannot read what run ${id} found of the repository's hooks and git settings: ${why}. pharn-loop git-settings accept ` +
     "shows what is there now and takes all of it at once, so a person looks first at the hooks and at git --no-pager " +

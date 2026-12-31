@@ -150,6 +150,13 @@ function valueShown(key: string, value: string): string {
   return shown(cut.length > SHOWN_AT_MOST ? `${cut.slice(0, SHOWN_AT_MOST)}…` : cut);
 }
 
+/** True when a stop shows the value of the setting or the variable `key` as it is, and so may show what the value names too. */
+const isShownWhole = (key: string, value: string): boolean => valueShown(key, value) === shown(text(value));
+/** An option after a blank: a path that holds one is a command, or may be. */
+const OPTION = /[\t\n\r ]-/;
+/** What follows the start of a path in a name: the rest can be the arguments of a command, with a secret in them. */
+const REST = " (the rest not shown)";
+
 interface Setting {
   /** The file it is in, null when it is in none. */
   file: string | null;
@@ -328,8 +335,7 @@ export interface ReadingOptions {
   shared?: boolean;
   /**
    * True for a list for a person, held against nothing (CORE-1670): what starts nothing as it is is left out, a hook's
-   * sample, another worktree and a file that is not there, whose name can be a whole command with a secret in it. With
-   * `shared`.
+   * sample, another worktree and a file that is not there. With `shared`.
    */
   list?: boolean;
 }
@@ -485,8 +491,9 @@ async function readSettings(
     kind: string,
     name: string,
     { what, shows, passes = null, goes = null }: { what: unknown; shows: string; passes?: Passes; goes?: Goes },
+    rest = "",
   ): void => {
-    const label = `git ${kind}${owner} ${shown(text(name))}`;
+    const label = `git ${kind}${owner} ${shown(text(name))}${rest}`;
     const already = found.get(label) ?? { what: [], shows: [], passes, goes };
     already.what.push(what);
     already.shows.push(shows);
@@ -495,10 +502,24 @@ async function readSettings(
     if (already.goes !== goes) already.goes = null;
     found.set(label, already);
   };
-  /** Keeps from the record what cannot be read, for `why`: nothing would show that it changed. */
-  const unread = (kind: string, path: string, why: string): void => {
-    // What is there of it: the path can be a whole command, with a secret in it.
-    if (record) throw new Error(`git ${kind} ${shown(text(deepest(path)))} is ${why}, so no change of it would show`);
+  /**
+   * The start of `path` that holds no argument, where the path can be a whole command (CORE-1942): up to the first
+   * character, after the name of the work tree it is in, that a plain path seldom has.
+   */
+  const startOf = (path: string): string => {
+    const dir = [main, root].find((top) => path.startsWith(`${top}/`)) ?? "";
+    return dir + (/^[\w./+-]*/.exec(path.slice(dir.length))?.[0] ?? "");
+  };
+  /**
+   * Keeps from the record what cannot be read, for `why`: nothing would show that it changed. It names what is there of
+   * `path`, and of one that is not to be shown whole, as `isWhole` says, the start.
+   */
+  const unread = (kind: string, path: string, why: string, isWhole = true): void => {
+    if (!record) return;
+    const at = deepest(path);
+    const start = isWhole ? at : startOf(at);
+    const name = `${shown(text(start))}${start === at ? "" : REST}`;
+    throw new Error(`git ${kind} ${name} is ${why}, so no change of it would show`);
   };
   /** `path` as people read it: from the main work tree, or from this one. */
   const named = (path: string): string =>
@@ -593,7 +614,9 @@ async function readSettings(
     add("exclusion of", "more files", { what: [counts, taking], shows: `${more.length} more, ${saysOf(true)}` });
   };
 
+  /** The files that a setting or a variable names, or git reads: those named by their whole path, and by its start alone. */
   const files = new Map<string, Passes>();
+  const cutFiles = new Map<string, Passes>();
   const listed = new Set<string>();
   /** Adds what is at `path`, a hook in the hooks directory `top`. */
   const addHook = async (top: string, path: string): Promise<void> => {
@@ -647,12 +670,15 @@ async function readSettings(
     const ends = endsOf(value)
       .flatMap((end) => [common, own, main].map((dir) => `${dir}${end}`))
       .filter((path) => contentOf(path).kind !== "absent");
+    const isWhole = isShownWhole(name, value);
     // One that is not there counts as that: a turn could make it.
     for (const path of [...wordsOf(value, home).map(placed), ...ends]) {
-      if (inTree(path) || !inReach(path) || files.get(path) === null) continue;
+      // A map of each: a name that hung on another setting's value would hide a change as that one comes or goes.
+      const into = startOf(path) === path || (isWhole && !OPTION.test(path)) ? files : cutFiles;
+      if (inTree(path) || !inReach(path) || into.get(path) === null) continue;
       // A directory starts nothing. For a setting on record it says that no file was there.
       if (comes === null && contentOf(path).kind === "directory") continue;
-      files.set(path, comes);
+      into.set(path, comes);
     }
   };
   /**
@@ -724,21 +750,47 @@ async function readSettings(
     for (const name of ["attributes", "grafts"]) files.set(`${dir}/info/${name}`, null);
   };
   /**
-   * `files` for a list: without what is not there. Where a link that leads nowhere is on the way, that link counts by its own
-   * path: a merge can bring what it leads to.
+   * Leaves out of `files` and `cutFiles`, for a list, what is not there. Where a link that leads nowhere is on the way, that
+   * link counts by its own path: a merge can bring what it leads to.
    */
-  const presentFiles = (): Map<string, Passes> => {
-    const present = new Map<string, Passes>();
-    for (const [path, comes] of files) {
-      // Behind a directory that nobody may search it is unreadable, not gone, and addFiles says so.
-      const at = contentOf(path).kind === "absent" ? deadLinkOn(path) : path;
-      if (at !== null) present.set(at, comes);
+  const dropAbsent = (): void => {
+    for (const held of [cutFiles, files]) {
+      for (const [path, comes] of [...held]) {
+        // Behind a directory that nobody may search it is unreadable, not gone, and addFiles says so.
+        const at = contentOf(path).kind === "absent" ? deadLinkOn(path) : path;
+        if (at === path) continue;
+        held.delete(path);
+        if (at !== null) (startOf(at) === at ? files : held).set(at, comes);
+      }
     }
-    return present;
   };
-  /** Adds each of `files`, which are named, with what is there. */
+  /**
+   * Adds each of `cutFiles`, by the start of its path. Those of one start count as one, by what is there: with another
+   * argument alone, where no file has such a name, nothing changed.
+   */
+  const addCutFiles = (): void => {
+    for (const [name, held] of Map.groupBy(cutFiles, ([path]) => named(startOf(path)))) {
+      const there = held.flatMap(([path]) => {
+        inTime();
+        const { kind, what, shows } = contentOf(path);
+        if (kind === "absent") return [];
+        if (kind === "unreadable") unread("file", path, shows, false);
+        const place = placeOf(path);
+        const through = place === path ? "" : ` at ${shown(text(startOf(place)))}`;
+        // With its path: a turn can make one of them of another, and both can lead to one place.
+        return [{ what: [path, place, what], shows: `${shows}${through}` }];
+      });
+      const what = there.map((file) => file.what);
+      const shows = there.map((file) => file.shows).join(", ") || "not there";
+      const passes = held.some(([, comes]) => comes === null) ? null : "added or removed";
+      add("file", name, { what, shows, passes }, REST);
+    }
+    cutFiles.clear();
+  };
+  /** Adds each of `files` and `cutFiles`, which are named, with what is there. */
   const addFiles = (): void => {
-    for (const [path, comes] of list ? presentFiles() : files) {
+    if (list) dropAbsent();
+    for (const [path, comes] of files) {
       inTime();
       const { kind, what, shows } = contentOf(path);
       if (kind === "unreadable") unread("file", path, shows);
@@ -747,6 +799,7 @@ async function readSettings(
       add("file", named(path), { what: [place, what], shows: `${shows}${through}`, passes: comes });
     }
     files.clear();
+    addCutFiles();
   };
 
   if (of === "submodules") {
