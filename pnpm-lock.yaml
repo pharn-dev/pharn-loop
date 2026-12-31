@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       pharn-guard:
-        specifier: 0.17.0
-        version: 0.17.0
+        specifier: 0.19.0
+        version: 0.19.0
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.11
@@ -543,8 +543,8 @@ packages:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
 
-  pharn-guard@0.17.0:
-    resolution: {integrity: sha512-eO0U/O0ihsxLR/25P6zVotLwtDegetoGKAH0fTgyAUSfhehbFxvz3o8c9upDRfAcQFGu0BsctOyJBe2iZlTqCg==}
+  pharn-guard@0.19.0:
+    resolution: {integrity: sha512-fDq5BbVr3w7yP6DhX9TWfpSzr4pRH0mkwhV7ppIKjtMU/lWepMATJ6eBu67GrzJ8qDRtbMsdXig4mS/3qtAuCQ==}
     engines: {node: '>=24'}
     hasBin: true
 
@@ -1007,7 +1007,7 @@ snapshots:
 
   obug@3.0.0: {}
 
-  pharn-guard@0.17.0: {}
+  pharn-guard@0.19.0: {}
 
   picocolors@1.1.1: {}
 

@@ -65,7 +65,7 @@ import { type StaleFile, staleCoverage, tooLargeToCompare } from "./stale-covera
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
 /** The version of pharn-guard the run calls: the exact version of the dependency in package.json. */
-export const PHARN_GUARD_VERSION = "0.17.0";
+export const PHARN_GUARD_VERSION = "0.19.0";
 
 /**
  * The configuration file pharn-guard reads, relative to the repository root: the only one pharn-guard 0.17.0 names. It
