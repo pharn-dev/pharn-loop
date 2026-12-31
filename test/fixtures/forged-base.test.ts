@@ -202,16 +202,17 @@ describe("what the setup command reaches, with a copy of the base's trees", () =
   test("throws for a tree git cannot read in a submodule whose commit is there, and passes over one whose commit is not", async () => {
     const lib = newRepo();
     const repo = newRepo({ "README.md": "# app\n" });
-    repo.git("clone", "--quiet", lib.dir, "lib");
+    const name = 'li"b\u009b';
+    repo.git("clone", "--quiet", lib.dir, name);
     repo.git("-c", "advice.addEmbeddedRepo=false", "add", "--all");
     repo.git("commit", "--quiet", "--message", "a submodule");
     const objects = await treesOf(repo);
-    const inLib = { ...repo, dir: join(repo.dir, "lib") };
+    const inLib = { ...repo, dir: join(repo.dir, name) };
     const [commit = "", tree = ""] = lib.git("rev-parse", "HEAD", "HEAD:tools").trim().split("\n");
-    const read = () => setupBaseOf(createGit(repo.env), repo.dir, "HEAD", objects).read("lib/tools/setup.sh");
+    const read = () => setupBaseOf(createGit(repo.env), repo.dir, "HEAD", objects).read(`${name}/tools/setup.sh`);
     const gone = (id: string) => rmSync(join(inLib.dir, ".git/objects", id.slice(0, 2), id.slice(2)), { force: true });
     forgeObject(inLib, tree, "garbage", "tree");
-    expect(read).toThrow(`git cannot list the files of the submodule checked out at ${inLib.dir}: `);
+    expect(read).toThrow(`git cannot list the files of the submodule checked out at ${JSON.stringify(inLib.dir)}: `);
     gone(tree);
     expect(read).toThrow(tree);
     gone(commit);

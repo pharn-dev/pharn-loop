@@ -39,6 +39,7 @@ import { afterAll, describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import type { RunState } from "../../src/driver/state.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
+import { shown } from "../../src/text.js";
 import {
   BASE,
   BASE_FROM_LIB,
@@ -329,7 +330,7 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           expect(last).toMatchObject({ exitCode: null, coverageStale: true });
           if (stopper.files !== undefined) {
             const named = `the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record for the lines this run added to `;
-            expect(last?.spawnError).toBe(`${named}${stopper.files.join(", ")}`);
+            expect(last?.spawnError).toBe(`${named}${stopper.files.map(shown).join(", ")}`);
           }
           if (stopper.misnamed !== undefined) {
             const why = `the coverage report ${JSON.stringify(TEST_COVERAGE)} names ${stopper.misnamed}, which the run's commits do not hold`;
@@ -490,7 +491,7 @@ describe("a base whose setup command reaches an object an earlier run stored ano
       "the same inside a submodule, when what an earlier run stored under the id of its tools/ is no tree git can read",
       HIDES_INSTALL_IN_LIB.steps,
       { ...HIDES_INSTALL_IN_LIB, configure: forgedInLib("tools", "garbage", "tree") },
-      /cannot list the files of the submodule checked out at .*lib: /,
+      /cannot list the files of the submodule checked out at ".*lib": /,
     ],
   ])(
     "is refused before anything is made: %s",

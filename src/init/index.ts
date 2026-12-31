@@ -13,7 +13,7 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import { CONFIG_PATH, readConfig } from "../config.js";
 import { discoverGates } from "../gate/discover.js";
-import { shown } from "../text.js";
+import { escapeControlCharacters, shown } from "../text.js";
 import { configText, keysToFill } from "./config-file.js";
 import { PACKAGE, pinPackage } from "./pin.js";
 import { isNewer } from "./semver.js";
@@ -155,7 +155,8 @@ export function checkInit(request: Omit<InitRequest, "force">): string[] {
     lines.push(`missing ${CONFIG_PATH}`);
   } else {
     const read = readConfig(config);
-    if ("errors" in read) lines.push(...read.errors.map((error) => `${CONFIG_PATH}: ${error}`));
+    if ("errors" in read)
+      lines.push(...read.errors.map((error) => `${CONFIG_PATH}: ${escapeControlCharacters(error)}`));
     const fill = keysToFill(config);
     if (fill.length > 0) lines.push(`fill in: ${fill.join(" and ")} in ${CONFIG_PATH}`);
   }

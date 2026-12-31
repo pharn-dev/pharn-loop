@@ -787,4 +787,9 @@ export interface Ports {
   selfPid: number;
   /** Where the output of agent turns, gate commands and the check goes. */
   output: (chunk: string) => void;
+  /**
+   * Writes a line of the driver's own there, shown as text: what is said can hold what git or the system said, and a name an
+   * agent turn chose.
+   */
+  say: (text: string) => void;
 }

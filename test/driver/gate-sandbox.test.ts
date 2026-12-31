@@ -193,4 +193,27 @@ describe("a sandbox that cannot start", () => {
     });
     expect(readFileSync(path)).toEqual(before);
   });
+
+  test("resume shows what a sandbox that fails printed as text, its control characters and quotes escaped", async () => {
+    const repo = newRepo();
+    const ran = await run(repo, [WRITES_COVERAGE]);
+    const id = printedRunId(ran.stdout);
+    const program = join(repo.home, "failing-sandbox");
+    writeFileSync(program, "#!/bin/sh\nprintf 'no \"\\302\\233' >&2\nexit 1\n", { mode: 0o755 });
+    writeRunState(repo, {
+      ...readRunState(repo, id),
+      gateSandbox: { ...SANDBOX, program },
+      phase: "build",
+      iteration: 1,
+      stop: null,
+      squash: null,
+      swap: null,
+      inFlight: null,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+    } as RunState);
+    const { code, stderr } = await runCli(["resume", id], repo);
+    expect(code).toBe(EXIT_STOPPED);
+    expect(stderr).toContain(' exited 1: "no \\"\\u009b"');
+    expect(stderr).not.toContain("\u009b");
+  });
 });

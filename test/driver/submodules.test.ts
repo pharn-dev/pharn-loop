@@ -1501,7 +1501,7 @@ describe("clean after an agent's commit inside a submodule", () => {
       expect(
         cleaned.stderr.startsWith(
           `pharn-loop: cannot clean run ${state.id}: cannot tell whether its worktree holds the only copy of a ` +
-            `submodule commit its branch records: cannot read ${junk}: `,
+            `submodule commit its branch records: cannot read ${JSON.stringify(junk)}: `,
         ),
       ).toBe(true);
       // The copy's core.worktree names the worktree's old path: git reads it by its git directory alone.
@@ -1530,8 +1530,8 @@ describe("clean after an agent's commit inside a submodule", () => {
         stdout: "",
         stderr:
           `pharn-loop: cannot clean run ${state.id}: cannot tell whether its worktree holds the only copy of a ` +
-          `submodule commit its branch records: cannot read the alternates of ${own}: ` +
-          `${join(own, "objects", "info", "alternates")} holds a quoted entry\n`,
+          `submodule commit its branch records: cannot read the alternates of ${JSON.stringify(own)}: ` +
+          `${JSON.stringify(join(own, "objects", "info", "alternates"))} holds a quoted entry\n`,
       });
       expect(existsSync(state.root)).toBe(true);
       expect(holds(repo, join(state.root, "lib"), commit)).toBe(true);

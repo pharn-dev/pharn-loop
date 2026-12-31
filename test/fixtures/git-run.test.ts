@@ -1615,8 +1615,19 @@ describe("commitAll", () => {
       appendFileSync(join(repo.dir, ".git/config"), Buffer.from('[filter "caf\xe9"]\n\tclean = exit 1\n', "latin1"));
       writeFileSync(join(path, "base.key"), "secret\n");
 
-      await expect(git.commitAll(path, "turn")).rejects.toThrow("base.key: its filter's name is not UTF-8");
+      await expect(git.commitAll(path, "turn")).rejects.toThrow('"base.key": its filter\'s name is not UTF-8');
       expect(git.head(path)).toBe(base);
+    });
+
+    test("quotes the name of such a file, which a turn chose", async () => {
+      const { repo, git, path } = withFilter(UPPER);
+      writeFileSync(join(path, ".gitattributes"), Buffer.from("*.key filter=caf\xe9\n", "latin1"));
+      appendFileSync(join(repo.dir, ".git/config"), Buffer.from('[filter "caf\xe9"]\n\tclean = cat\n', "latin1"));
+      const name = 'a"b\u009b.key';
+      writeFileSync(join(path, name), "secret\n");
+      repo.git("-C", path, "add", "--force", "--", name);
+
+      await expect(git.commitAll(path, "turn")).rejects.toThrow('"a\\"b\u009b.key": its filter\'s name is not UTF-8');
     });
 
     test("names the file when git fails before it has read every path it is given", async () => {
@@ -4239,12 +4250,12 @@ describe("removeWorktree and deleteRefs", () => {
 
   test("refuse a run whose worktree git records at another path, and keep its record and its files", () => {
     const { repo, git, path, within } = withWorktree();
-    const moved = join(within, "moved", RUN);
+    const moved = join(within, 'mov"ed\u009b', RUN);
     mkdirSync(dirname(moved));
     repo.git("worktree", "move", path, moved);
 
     expect(() => git.removeWorktree(repo.dir, path)).toThrow(
-      `git records the worktree of run ${RUN} at ${moved}, not at ${path}, and nothing was removed; ` +
+      `git records the worktree of run ${RUN} at ${JSON.stringify(moved)}, not at ${JSON.stringify(path)}, and nothing was removed; ` +
         "once git no longer records it, clean removes the run",
     );
     expect(readFileSync(join(moved, "README.md"), "utf8")).toBe("# app\n");

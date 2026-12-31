@@ -556,6 +556,10 @@ describe("onlyCopiesWhy", () => {
     expect(onlyCopiesWhy([plain], "pharn-loop/a\tb", ROOT)).toContain(
       "(/w/a: the branch's name holds a control character: run `git push -- origin ",
     );
+    // So is one that turns the direction of the text: escaped, it would name another directory too.
+    expect(onlyCopiesWhy([{ ...plain, checkout: "/w/a\u202eb" }], BRANCH, ROOT)).toContain(
+      "(/w/a\\u202eb: its path holds a control character: run `git push -- origin ",
+    );
     // With no remote, the run's worktree it says to remove is shown, and no command for it.
     const none = onlyCopiesWhy([{ ...plain, remotes: [] }], BRANCH, "/s/w\nt");
     expect(none).toContain(

@@ -316,7 +316,8 @@ describe("the pinned pharn-guard", () => {
     const fake = fakePharnGuard();
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
-    const own = join(repo.stateHome, "own");
+    // Its name holds a quote and a control character: the output shows both as text.
+    const own = join(repo.stateHome, 'ow"n\u009b');
     repo.git("clone", "--quiet", "--no-checkout", "--shared", repo.dir, own);
     writeFileSync(join(repo.dir, ".git", "commondir"), `${join(own, ".git")}\n`);
     const { result, output } = await check(repo, base, fake.argv);
@@ -324,7 +325,8 @@ describe("the pinned pharn-guard", () => {
     expect(why).toMatch(
       /^cannot make the git directory the check reads the run through: git reads the work tree through the git directory "/,
     );
-    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(output).toBe(`pharn-loop: ${why.replaceAll("\u009b", "\\u009b")}\n`);
+    expect(output).toContain('/ow\\"n\\u009b/');
     expect(result).toMatchObject({ report: null, coverageMissing: false, coverageStale: false });
     expect(fake.calls()).toEqual([]);
   });

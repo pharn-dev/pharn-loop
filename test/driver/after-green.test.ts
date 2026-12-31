@@ -419,7 +419,10 @@ test("a green run ends with its summary when .git/hooks is no directory, and nam
   expect(ran.code, ran.stderr).toBe(EXIT_OK);
   expect(ran.stdout).toContain("\nsquash: ");
   expect(ran.stdout).not.toContain("git directory:");
-  expect(ran.stderr.split(`replace refs stand in for ${base} of the base, yours or left by`)).toHaveLength(2);
+  const line =
+    `pharn-loop: replace refs stand in for ${base} of the base, yours or left by a turn of an earlier run: git here ` +
+    "shows something else, and the run works on what the commits record\n";
+  expect(ran.stderr.split(line)).toHaveLength(2);
   const status = await runCli(["status"], repo);
   expect(status.code).toBe(EXIT_OK);
   for (const { stdout } of [ran, status]) {

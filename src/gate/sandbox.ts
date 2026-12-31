@@ -6,7 +6,7 @@ import { CONFIG_PATH } from "../config.js";
 import type { FileStats } from "../driver/ports.js";
 import type { GateSandbox, SandboxKind } from "../driver/state.js";
 import { findOnPath, isRunnableOutsideRuns, pathBytes } from "../git.js";
-import { escapeControlCharacters } from "../text.js";
+import { escapeControlCharacters, shown } from "../text.js";
 import { directoriesOf } from "./writes.js";
 
 // The gate's sandbox (CORE-1352). A test can rename the directory of the code under test away, load fixed code from a new
@@ -125,12 +125,12 @@ export function sandboxProblem(sandbox: GateSandbox, dir: string): string | null
   });
   if (probe.status === 0) return null;
   const name = sandboxName(sandbox.kind);
-  if (probe.error !== undefined) return `${name} could not be started: ${probe.error.message}`;
+  if (probe.error !== undefined) return `${name} could not be started: ${escapeControlCharacters(probe.error.message)}`;
   const said = probe.stderr.trim().split("\n")[0] ?? "";
   const how = probe.status === null ? `was killed by ${probe.signal}` : `exited ${probe.status}`;
   // sandbox-exec cannot apply a profile inside another sandbox, such as an agent's: it exits 71 (measured).
   const nested = sandbox.kind === "sandbox-exec" && probe.status === 71 ? ", as it does inside another sandbox" : "";
-  return `${name} ${how}${nested}${said === "" ? "" : `: ${JSON.stringify(said)}`}`;
+  return `${name} ${how}${nested}${said === "" ? "" : `: ${shown(said)}`}`;
 }
 
 /**
@@ -170,14 +170,14 @@ export function profileProblem(sandbox: GateSandbox, dirs: readonly string[]): s
     if (probe.status === 0) return null;
     const how =
       probe.error !== undefined
-        ? `could not be started: ${probe.error.message}`
+        ? `could not be started: ${escapeControlCharacters(probe.error.message)}`
         : probe.status === null
           ? `was killed by ${probe.signal}`
           : `exited ${probe.status}`;
     const said = (probe.stderr ?? "").trim().split("\n")[0] ?? "";
     return (
       `sandbox-exec ${how} on the profile that pins the ${dirs.length} directories of the base, its root and those ` +
-      `above it${said === "" ? "" : `: ${JSON.stringify(said)}`}`
+      `above it${said === "" ? "" : `: ${shown(said)}`}`
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

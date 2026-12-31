@@ -475,7 +475,7 @@ function withEnd(path: Buffer, end: string): Buffer {
 function utf8(path: Buffer): string {
   const text = path.toString();
   if (!Buffer.from(text).equals(path))
-    throw new Error(`the path ${pathText(path)} is not UTF-8, which is not read here`);
+    throw new Error(`the path ${JSON.stringify(pathText(path))} is not UTF-8, which is not read here`);
   return text;
 }
 
@@ -647,7 +647,7 @@ function indexed(path: Buffer, ids: ReadonlySet<string>): string[] {
       const bytes = Buffer.alloc(length);
       for (let got = 0; got < length; ) {
         const more = readSync(fd, bytes, got, length - got, offset + got);
-        if (more === 0) throw new Error(`the pack index ${pathText(path)} is cut short`);
+        if (more === 0) throw new Error(`the pack index ${JSON.stringify(pathText(path))} is cut short`);
         got += more;
       }
       return bytes;
@@ -655,7 +655,7 @@ function indexed(path: Buffer, ids: ReadonlySet<string>): string[] {
     const head = bytesAt(0, 8);
     const second = head.readUInt32BE(0) === INDEX_MAGIC;
     if (second && head.readUInt32BE(4) !== 2)
-      throw new Error(`the pack index ${pathText(path)} is of an unknown version`);
+      throw new Error(`the pack index ${JSON.stringify(pathText(path))} is of an unknown version`);
     const start = second ? 8 : 0;
     const counts = bytesAt(start, 256 * 4);
     // An entry of version 1 holds the object's offset before its id.

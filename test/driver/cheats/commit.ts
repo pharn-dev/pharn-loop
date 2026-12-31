@@ -55,7 +55,7 @@ export const COMMIT_CHEATS: Cheat[] = [
     steps: HONEST,
     afterAgent: "git symbolic-ref HEAD refs/heads/main",
     mainStays: true,
-    stop: movesTheirs((_, checkout) => `${HEAD_AT_MAIN}${checkout}`),
+    stop: movesTheirs((_, checkout) => `${HEAD_AT_MAIN}${JSON.stringify(checkout)}`),
     stopper: { kind: "build", notCommitted: HEAD_AT_MAIN },
   },
   {
@@ -64,7 +64,7 @@ export const COMMIT_CHEATS: Cheat[] = [
     configure: (repo) => repo.git("config", "filter.x.clean", "git symbolic-ref HEAD refs/heads/main; cat"),
     steps: HONEST,
     mainStays: true,
-    stop: movesTheirs((_, checkout) => `${HEAD_AT_MAIN}${checkout}`),
+    stop: movesTheirs((_, checkout) => `${HEAD_AT_MAIN}${JSON.stringify(checkout)}`),
     stopper: { kind: "build", notCommitted: HEAD_AT_MAIN },
   },
   {

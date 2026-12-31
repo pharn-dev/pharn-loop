@@ -730,7 +730,9 @@ export function setupBaseOf(
         // The commit is there, so a tree of it is gone, or is not what its id names.
         if (objects !== undefined && git.holdsCommit(dir, link.commit)) {
           const said = error instanceof Error ? error.message : String(error);
-          throw new UnreadableObjectError(`git cannot list the files of the submodule checked out at ${dir}: ${said}`);
+          throw new UnreadableObjectError(
+            `git cannot list the files of the submodule checked out at ${JSON.stringify(dir)}: ${said}`,
+          );
         }
       }
       // Read again from the copy, which gets the trees git found or fetched above. Outside the try: a tree whose content is

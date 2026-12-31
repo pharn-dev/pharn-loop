@@ -880,7 +880,7 @@ describe("the check port", () => {
 
     expect(result).toEqual({
       spawnError:
-        'the coverage report "lcov.info" has no record for the lines this run added to src/area.js, src/scale.js',
+        'the coverage report "lcov.info" has no record for the lines this run added to "src/area.js", "src/scale.js"',
       timedOut: false,
       report: null,
       coverageMissing: false,
@@ -901,7 +901,7 @@ describe("the check port", () => {
   test("after a round shows a file's name on the output as text, its control characters escaped", async () => {
     const fake = fakePharnGuard();
     onTestFinished(fake.cleanup);
-    const { repo, base } = changed({ "src/\u001b[31m.js": "export const o = f();\n" });
+    const { repo, base } = changed({ 'src/a", "b\u001b[31m.js': "export const o = f();\n" });
     writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
     const kept = join(scratchDir(), "base-coverage");
     writeFileSync(kept, BASE_LCOV);
@@ -912,7 +912,7 @@ describe("the check port", () => {
 
     expect(result).toMatchObject({ coverageStale: true });
     expect(output).toBe(
-      'pharn-loop: the coverage report "lcov.info" has no record for the lines this run added to src/\\u001b[31m.js\n',
+      'pharn-loop: the coverage report "lcov.info" has no record for the lines this run added to "src/a\\", \\"b\\u001b[31m.js"\n',
     );
   });
 
@@ -935,7 +935,7 @@ describe("the check port", () => {
     const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(asked);
 
     const why =
-      'the coverage report "lcov.info" has no record for the lines this run added to src/area.js, and names ' +
+      'the coverage report "lcov.info" has no record for the lines this run added to "src/area.js", and names ' +
       '"src/caf\u00e9.js" as "src/cafe\\u0301.js", "src/impl.js" as "src/Impl.js", which the run\'s commits do not hold';
     expect(result).toMatchObject({ spawnError: why, coverageStale: true, report: null });
     expect(result.fixes).toEqual([

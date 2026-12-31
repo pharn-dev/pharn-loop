@@ -94,7 +94,7 @@ export function writableRoot(cwd: string, env: NodeJS.ProcessEnv): string {
   }
   // A linked worktree's own git directory is another one than the repository's, which may be bare.
   if (gitDir === commonDir && isBare(commonDir)) {
-    throw new Error(`not inside a git work tree: ${commonDir} is a bare repository`);
+    throw new Error(`not inside a git work tree: ${JSON.stringify(commonDir)} is a bare repository`);
   }
   return root;
 }
@@ -134,7 +134,7 @@ function configOf(path: string): Setting[] {
     const part = CONFIG_PART.exec(text)?.groups;
     if (part === undefined) {
       const line = text.slice(0, at).split("\n").length;
-      throw new Error(`not inside a git work tree: git cannot read line ${line} of ${path}`);
+      throw new Error(`not inside a git work tree: git cannot read line ${line} of ${JSON.stringify(path)}`);
     }
     if (part.section !== undefined) section = `${part.section}.${part.sub ?? ""}`.toLowerCase();
     if (part.name === undefined) continue;
@@ -191,16 +191,16 @@ export function misledProblem(cwd: string, env: NodeJS.ProcessEnv): string | nul
     const linkless = [records, named].every((dir) => lstatSync(dir).isDirectory());
     if (linkless && commonDir === realPathOf(owner)) return null;
     return (
-      `${named} is not as git makes the git directory of a linked worktree, and git takes its hooks and settings from ` +
-      `another place: ${left}. Its file commondir must hold ../.. alone, and neither it nor ${records} may be a symbolic ` +
-      "link. Put that right, or start from another checkout, and try again"
+      `${JSON.stringify(named)} is not as git makes the git directory of a linked worktree, and git takes its hooks ` +
+      `and settings from another place: ${left}. Its file commondir must hold ../.. alone, and neither it nor ` +
+      `${JSON.stringify(records)} may be a symbolic link. Put that right, or start from another checkout, and try again`
     );
   }
   const file = join(gitDir, "commondir");
   if (!isThere(file)) return null;
   return (
-    `${file} is there, and git takes its hooks and settings from where it leads: git writes none in this place, and ` +
-    `${left}. Remove it and try again`
+    `${JSON.stringify(file)} is there, and git takes its hooks and settings from where it leads: git writes none in ` +
+    `this place, and ${left}. Remove it and try again`
   );
 }
 
@@ -346,7 +346,7 @@ export function commonDirNamed(gitDir: string): string | null {
   const at = join(gitDir, "commondir");
   if (statOf(at) === null) return null;
   const path = textOf(at)?.replace(/[\r\n]+$/, "");
-  if (path === undefined) throw new Error(`cannot tell which directory ${at} names`);
+  if (path === undefined) throw new Error(`cannot tell which directory ${JSON.stringify(at)} names`);
   return path === "" ? null : realPlaceAt(gitDir, path);
 }
 
@@ -391,7 +391,8 @@ function realPathOf(path: string): string {
       continue;
     }
     links += 1;
-    if (links > MAX_LINKS) throw new Error(`cannot follow ${path}: more than ${MAX_LINKS} symbolic links`);
+    if (links > MAX_LINKS)
+      throw new Error(`cannot follow ${JSON.stringify(path)}: more than ${MAX_LINKS} symbolic links`);
     const target = readlinkSync(next);
     if (isAbsolute(target)) at = "/";
     names.push(...target.split("/").reverse());

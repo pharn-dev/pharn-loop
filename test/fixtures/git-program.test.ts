@@ -592,7 +592,7 @@ describe("a git in the repository", () => {
         return join(repo.dir, ".trees/x");
       },
       // Its files are not as git writes them, so no command goes on there (CORE-1608).
-      "/.git/worktrees/x is not as git makes the git directory of a linked worktree, ",
+      '/.git/worktrees/x" is not as git makes the git directory of a linked worktree, ',
     ],
     [
       "a linked worktree in a checkout whose git directory is kept elsewhere",

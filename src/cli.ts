@@ -178,7 +178,7 @@ import {
 import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
-import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
+import { escapeControlCharacters, holdsControlCharacter, ownLine, shown } from "./text.js";
 import { version } from "./version.js";
 import { asidesOf, markIdle, removeStamp, removeSwap, touchedSince } from "./work-tree-files.js";
 import {
@@ -2856,6 +2856,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     stepMark,
     selfPid: process.pid,
     output: io.stderr,
+    say: (text) => io.stderr(ownLine(text)),
   };
 }
 

@@ -3357,7 +3357,9 @@ export function createGit(
     }
     // The same through the directory above it, whose `commondir` can still name the repository's by an absolute path.
     if (lstatIfPresent(dirname(own))?.isDirectory() !== true) {
-      throw new Error(`${path} is not the worktree git records there: ${dirname(own)} is a symbolic link`);
+      throw new Error(
+        `${path} is not the worktree git records there: ${JSON.stringify(dirname(own))} is a symbolic link`,
+      );
     }
     return { gitDir: own, commonDir };
   };
@@ -4199,7 +4201,7 @@ export function createGit(
       const turns = [...covered.keys()].filter(isTurns);
       const odd = turns.find((path) => unnamed.has(path));
       if (odd !== undefined) {
-        throw new Error(`${odd}: its filter's name is not UTF-8, so git cannot be told to require it`);
+        throw new Error(`${JSON.stringify(odd)}: its filter's name is not UTF-8, so git cannot be told to require it`);
       }
       // An empty file stands in the index for one that neither holds. Written, so that an index a killed driver leaves
       // names no object that is not there.
@@ -5092,7 +5094,7 @@ export function createGit(
           alone(leadingTo(ref, now, cwd));
           const holder = head === "" || head === ref ? undefined : holderOf(head, now.worktrees, cwd);
           if (holder !== undefined) {
-            stop(`HEAD of the run's worktree names ${head}, the branch checked out in ${holder}`);
+            stop(`HEAD of the run's worktree names ${head}, the branch checked out in ${JSON.stringify(holder)}`);
           }
           // The branch would lose a commit that HEAD left: the one the turn started from, or one the turn made there. A turn
           // that moved the branch off the first itself is the driver's to stop, once it is committed (Ports.descends).
@@ -5486,7 +5488,7 @@ export function createGit(
           .find((recorded) => basename(recorded) === basename(path));
         if (elsewhere !== undefined) {
           throw new Error(
-            `git records the worktree of run ${basename(path)} at ${elsewhere}, not at ${path}, and nothing was ` +
+            `git records the worktree of run ${basename(path)} at ${JSON.stringify(elsewhere)}, not at ${JSON.stringify(path)}, and nothing was ` +
               "removed; once git no longer records it, clean removes the run",
           );
         }
@@ -5643,7 +5645,7 @@ function readIfThere(path: string): string | null {
   } catch (error) {
     if (isAbsent(error)) return null;
     const { code, message } = error as NodeJS.ErrnoException;
-    throw Object.assign(new Error(`cannot read ${path}: ${message}`), { code });
+    throw Object.assign(new Error(`cannot read ${JSON.stringify(path)}: ${message}`), { code });
   }
 }
 
@@ -5839,7 +5841,8 @@ function moduleRepositories(gitDir: string): string[] {
   const found: string[] = [];
   const walk = (dir: string, depth: number): void => {
     if (depth > MODULES_DEPTH) {
-      if (existsSync(dir)) throw new Error(`cannot read ${dir}: it is more than ${MODULES_DEPTH} levels deep`);
+      if (existsSync(dir))
+        throw new Error(`cannot read ${JSON.stringify(dir)}: it is more than ${MODULES_DEPTH} levels deep`);
       return;
     }
     let entries: Dirent[];
@@ -5853,7 +5856,7 @@ function moduleRepositories(gitDir: string): string[] {
       if (!entry.isDirectory()) continue;
       // U+FFFD: Node read a byte of the name that is not UTF-8, so the name names another directory, if any.
       if (entry.name.includes("\ufffd"))
-        throw new Error(`cannot read ${dir}: the name of a directory in it is not UTF-8`);
+        throw new Error(`cannot read ${JSON.stringify(dir)}: the name of a directory in it is not UTF-8`);
       const path = join(dir, entry.name);
       if (existsSync(join(path, "HEAD")) && existsSync(join(path, "objects"))) {
         found.push(path);
@@ -5907,20 +5910,20 @@ function onlyCopiesOf(
     if (known !== undefined) return known;
     const result = inRepository(repository)(["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
     if (result.status !== 0 && result.status !== 1)
-      throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
+      throw new GitFailedError(`cannot read ${JSON.stringify(repository)}: ${saidBy(result)}`);
     held.set(key, result.status === 0);
     return result.status === 0;
   };
   /** True when a ref that `which` selects in `repository`, its remote-tracking refs or all its refs, reaches `commit`. */
   const reaches = (repository: string, commit: string, which: "--remotes" | typeof LOCAL_REFS): boolean => {
     const result = inRepository(repository)(["rev-list", "-n", "1", commit, "--not", which]);
-    if (result.status !== 0) throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${JSON.stringify(repository)}: ${saidBy(result)}`);
     return result.stdout.trim() === "";
   };
   /** The remotes of `repository`, as `git remote` lists them. */
   const remotesOf = (repository: string): string[] => {
     const result = inRepository(repository)(["remote"]);
-    if (result.status !== 0) throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${JSON.stringify(repository)}: ${saidBy(result)}`);
     return result.stdout.split("\n").filter((name) => name !== "");
   };
   /** The gitlinks that `to` holds and `from` (null: the empty tree) does not, in the repository `run` reads. */
@@ -5932,11 +5935,13 @@ function onlyCopiesOf(
   ): { path: string; commit: string }[] => {
     // The empty tree's id depends on the repository's object format, so git computes it.
     const empty = from === null ? run(["hash-object", "-t", "tree", devNull]) : null;
-    if (empty !== null && empty.status !== 0) throw new GitFailedError(`cannot read ${where}: ${saidBy(empty)}`);
+    if (empty !== null && empty.status !== 0)
+      throw new GitFailedError(`cannot read ${JSON.stringify(where)}: ${saidBy(empty)}`);
     const start = from ?? empty?.stdout.trim() ?? "";
     // Plumbing, so no external diff runs; a submodule its configuration ignores is listed all the same.
     const diff = run(["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", start, to]);
-    if (diff.status !== 0) throw new GitFailedError(`cannot compare ${start} with ${to} in ${where}: ${saidBy(diff)}`);
+    if (diff.status !== 0)
+      throw new GitFailedError(`cannot compare ${start} with ${to} in ${JSON.stringify(where)}: ${saidBy(diff)}`);
     // Each entry is ":<old mode> <new mode> <old object> <new object> <status>" and its path; a submodule's new mode is
     // 160000.
     const fields = diff.stdout.split("\0");
@@ -5948,7 +5953,7 @@ function onlyCopiesOf(
       // U+FFFD: git gave a path that is not UTF-8, decoded as another path, which can be neither found on disk nor
       // named to git. Whether its copy is the only one cannot be told.
       if (path.includes("\ufffd"))
-        throw new Error(`cannot read ${where}: the path of a submodule ${to} records is not UTF-8`);
+        throw new Error(`cannot read ${JSON.stringify(where)}: the path of a submodule ${to} records is not UTF-8`);
       links.push({ path, commit: object });
     }
     return links;
@@ -5957,7 +5962,7 @@ function onlyCopiesOf(
   const checkedOutAt = (checkout: string): string | null => {
     if (!existsSync(join(checkout, ".git"))) return null;
     const result = spawnGit(checkout, ["rev-parse", "--absolute-git-dir"], { env: read });
-    if (result.status !== 0) throw new GitFailedError(`cannot read ${checkout}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${JSON.stringify(checkout)}: ${saidBy(result)}`);
     return result.stdout.trim();
   };
 
@@ -5988,7 +5993,7 @@ function onlyCopiesOf(
         if (line === "" || line.startsWith("#")) continue;
         if (line.startsWith('"')) {
           throw new Error(
-            `cannot read the alternates of ${repository}: ${join(objects, "info", "alternates")} holds a quoted entry`,
+            `cannot read the alternates of ${JSON.stringify(repository)}: ${JSON.stringify(join(objects, "info", "alternates"))} holds a quoted entry`,
           );
         }
         pending.push(resolve(objects, line));
@@ -6025,7 +6030,9 @@ function onlyCopiesOf(
   ): void => {
     // Deeper than it reads, a copy would go unseen.
     if (depth > MODULES_DEPTH) {
-      throw new Error(`cannot read ${where}: its submodules are nested more than ${MODULES_DEPTH} levels deep`);
+      throw new Error(
+        `cannot read ${JSON.stringify(where)}: its submodules are nested more than ${MODULES_DEPTH} levels deep`,
+      );
     }
     for (const tip of commits) {
       for (const link of changedGitlinks(run, where, from, tip)) {
@@ -6127,7 +6134,7 @@ export function gitVersionRefusal(
     if ((read.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
       return `${unreadable} was killed at its limit of ${limit / 1000}s`;
     }
-    return `cannot run "git --version": ${read.error.message}`;
+    return `cannot run "git --version": ${escapeControlCharacters(read.error.message)}`;
   }
   if (read.status !== 0) {
     const said = firstLine(read.stderr ?? "");

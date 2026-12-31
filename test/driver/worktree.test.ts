@@ -348,12 +348,21 @@ describe("a run's worktree and branch", () => {
     [
       "points HEAD at main and changes nothing",
       "git symbolic-ref HEAD refs/heads/main",
-      (_, checkout) => `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${checkout}`,
+      (_, checkout) =>
+        `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${JSON.stringify(checkout)}`,
     ],
     [
       "makes the run's branch a name for main",
       'printf x > feature.txt; git symbolic-ref "$(git symbolic-ref HEAD)" refs/heads/main',
-      (_, checkout) => `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${checkout}`,
+      (_, checkout) =>
+        `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${JSON.stringify(checkout)}`,
+    ],
+    [
+      "points HEAD at the branch of a worktree it made, whose path is quoted",
+      `git worktree add --quiet -b other "$(git rev-parse --path-format=absolute --git-common-dir)/../../$(printf 'a"\\302\\233')" && ` +
+        "git symbolic-ref HEAD refs/heads/other",
+      (_, checkout) =>
+        `HEAD of the run's worktree names refs/heads/other, the branch checked out in ${JSON.stringify(join(dirname(checkout), 'a"\u009b'))}`,
     ],
     [
       "has HEAD of the checkout name the run's branch",
@@ -828,6 +837,18 @@ describe("a run's worktree and branch", () => {
     expect(readFileSync(join(state.root, "code.txt"), "utf8")).toBe("ok\n");
     // A run that started keeps its lock directory, for resume and clean.
     expect(locksLeft(repo)).toEqual([state.id]);
+  });
+
+  test("what a turn's commit fails on is one line of text, whatever a program that git started printed", async () => {
+    const repo = newRepo({ ".gitattributes": "feature.txt filter=broken\n" });
+    const says = "printf 'x\"\\033[2J\\npharn-loop: green\\n' >&2; exit 1";
+    repo.git("config", "filter.broken.clean", says);
+    repo.git("config", "filter.broken.required", "true");
+    const ran = await runCli(["run", TASK, "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.stderr).toMatch(/^pharn-loop: cannot commit .* failed: x"\\u001b\[2J\\u000apharn-loop: green\\u000a/m);
+    expect(ran.stderr).not.toContain("\u001b");
+    expect(ran.stderr).not.toMatch(/^pharn-loop: green/m);
   });
 
   // Each base passes the entry round and stops the first round after an agent turn, which a refusal at `run` saves

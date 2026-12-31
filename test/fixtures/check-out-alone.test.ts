@@ -1097,12 +1097,26 @@ describe("a submodule", () => {
       ],
       [
         "a symbolic link in the place of .git/worktrees, with a commondir that names the repository's by its path",
-        /worktrees is a symbolic link/,
+        /worktrees" is a symbolic link$/,
         (worktree) => {
           const away = join(dirname(worktree.repo.dir), "moved");
           writeFileSync(join(gitDirOf(worktree), "commondir"), `${realpathSync(worktree.common)}\n`);
           renameSync(join(worktree.common, "worktrees"), away);
           symlinkSync(away, join(worktree.common, "worktrees"));
+        },
+      ],
+      [
+        "such a link in the git directory that a commondir in .git names, whose path is quoted",
+        /git records there: ".*\/co\\"m\u009b\/worktrees" is a symbolic link$/,
+        (worktree) => {
+          const top = realpathSync(dirname(worktree.repo.dir));
+          const named = join(top, 'co"m\u009b');
+          cpSync(worktree.common, named, { recursive: true });
+          writeFileSync(join(gitDirOf(worktree), "commondir"), `${named}\n`);
+          renameSync(join(worktree.common, "worktrees"), join(top, "moved"));
+          rmSync(join(named, "worktrees"), { recursive: true });
+          for (const dir of [worktree.common, named]) symlinkSync(join(top, "moved"), join(dir, "worktrees"));
+          writeFileSync(join(worktree.common, "commondir"), `${named}\n`);
         },
       ],
       [
@@ -1144,7 +1158,7 @@ describe("a submodule", () => {
       const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
       expect(() => git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false })).toThrow(
         expect.objectContaining({
-          message: expect.stringMatching(/^cannot read .*commondir: EACCES: /),
+          message: expect.stringMatching(/^cannot read ".*commondir": EACCES: /),
           code: "EACCES",
         }),
       );

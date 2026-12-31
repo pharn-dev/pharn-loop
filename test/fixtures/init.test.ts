@@ -561,7 +561,7 @@ describe("init refuses", () => {
       execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, env: { ...repo.env, ...set }, stdio: "pipe" }),
     ).toThrow("this operation must be run in a work tree");
     const result = await runCli(["init", "--agent", "codex"], cwd, { ...repo.env, ...set });
-    const stderr = `pharn-loop: not inside a git work tree: ${bare} is a bare repository\n`;
+    const stderr = `pharn-loop: not inside a git work tree: ${JSON.stringify(bare)} is a bare repository\n`;
     expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr });
     expect(readdirSync(cwd).sort()).toEqual(before);
   });

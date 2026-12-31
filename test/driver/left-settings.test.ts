@@ -1168,6 +1168,22 @@ describe("a run that goes on beside this one", () => {
     );
   });
 
+  test("shows a control character and a quote in the name of such a gate file as text", async () => {
+    const repo = driverRepo({
+      ".gitignore": `${TEST_COVERAGE}\n*.cfg\n`,
+      ".pharn/loop.json": `${JSON.stringify({ gateFiles: ["*.cfg"] })}\n`,
+    });
+    onTestFinished(repo.cleanup);
+    goesOn(repo, (await killed(repo)).id);
+    const held = await run(
+      repo,
+      WRITES_FEATURE,
+      ...["--gate", `git config alias.x status && echo x > "$(printf 'a"\\302\\233.cfg')"`],
+    );
+    expect(held.stderr).toContain(': "a\\"\\u009b.cfg". The gate reads them');
+    expect(held.stderr).not.toContain("\u009b");
+  });
+
   test("has the driver ask after it read its record, show why, and write nothing", async () => {
     const repo = newRepo();
     const ports = fixturePorts(repo);
@@ -1341,7 +1357,7 @@ describe("a file commondir that a turn wrote", () => {
     const ran = await run(repo, `${SETS_ALIAS} && ${COMMON} && ${plant}`);
     const id = printedRunId(ran.stdout);
     const file = join(repo.dir, ".git/commondir");
-    const why = `pharn-loop: ${file} is there, and git takes its hooks and settings from where it leads`;
+    const why = `pharn-loop: ${JSON.stringify(file)} is there, and git takes its hooks and settings from where it leads`;
     for (const argv of [["status"], ["resume", id], ["clean", id], ["git-settings", "accept"]]) {
       const refused = await runCli(argv, repo);
       expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
@@ -1374,7 +1390,7 @@ describe("a file commondir that a turn wrote", () => {
     const refused = await run(at);
     expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
     expect(refused.stderr).toContain(
-      `pharn-loop: ${join(repo.dir, ".git/worktrees/linked")} is not as git makes the git directory of a linked worktree`,
+      `pharn-loop: ${JSON.stringify(join(repo.dir, ".git/worktrees/linked"))} is not as git makes the git directory of a linked worktree`,
     );
   });
 });
