@@ -4,6 +4,7 @@ import { isRunId } from "./driver/run-id.js";
 import { makeDirDurably, readRegularFile, replaceFile } from "./driver/run-store.js";
 import { checkEarlierRefs, checkRefs, type EarlierRef } from "./driver/state.js";
 import { type FoundRefs, movedByRuns, type Refs } from "./gate/refs.js";
+import { ownLine } from "./text.js";
 
 // Where a run found the refs of the repository, kept for the next `run` (CORE-1661).
 //
@@ -138,7 +139,7 @@ export function leftRefs(dir: string, say: (text: string) => void = () => {}): L
         write(id, { ...found, after });
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
-        say(`pharn-loop: cannot keep where the refs led when this run ended, for the next run: ${why}\n`);
+        say(ownLine(`cannot keep where the refs led when this run ended, for the next run: ${why}`));
       }
     },
     takeOver: async (own, now, atRest) => {

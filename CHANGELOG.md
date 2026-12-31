@@ -14,6 +14,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   weaken or switch off tests, so a change that passed before can now be red
   ([release notes](https://github.com/pharn-dev/pharn-guard/releases)).
 
+### Fixed
+
+- What git, the system or a program said when the driver, or the check it starts pharn-guard with, could not read,
+  compare or commit something was printed as it was
+  ([CORE-1947](https://linear.app/pharn-dev/issue/CORE-1947)). It can hold a name an agent turn chose, so it could clear
+  the terminal or add a line that looked like one of pharn-loop's own. Each such message is now one line on standard
+  error, with a control character and a line break shown as their escapes, such as `\u000a`. The paths that a turn can
+  choose in these messages, and the files a coverage report has no record for, are in quotes.
+
 ## [0.4.0] - 2026-12-31
 
 ### Breaking changes

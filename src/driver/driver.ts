@@ -724,9 +724,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         const files = Object.keys(ignored ?? {});
         if (files.length > 0) {
           const named = namedObjects(files.map((file) => JSON.stringify(file)));
-          ports.output(
-            `pharn-loop: a hook or a program set there can also have written these gate files, which git ignores, in ${root}: ` +
-              `${named}. The gate reads them, and a resume keeps them: look at each first, or start a new run\n`,
+          ports.say(
+            `a hook or a program set there can also have written these gate files, which git ignores, in ${root}: ` +
+              `${named}. The gate reads them, and a resume keeps them: look at each first, or start a new run`,
           );
         }
         return state;
@@ -1422,7 +1422,7 @@ export function lackedBy(
  * is compared with that. Or the step a stop names when there is none, as `copyRoundObjects` says it.
  */
 async function copyTrees(
-  ports: Pick<Ports, "copyTrees" | "output">,
+  ports: Pick<Ports, "copyTrees" | "say">,
   state: RunState,
   step: Step,
   { commit, tree }: { commit: string; tree: string },
@@ -1447,7 +1447,7 @@ async function copyTrees(
  * why the run is not green after all, as its stop names it: the run then keeps its iterations on its branch.
  */
 async function deliverable(
-  ports: Pick<Ports, "otherGitDir" | "squashCommit" | "copyTrees" | "readAsShown" | "output">,
+  ports: Pick<Ports, "otherGitDir" | "squashCommit" | "copyTrees" | "readAsShown" | "say">,
   state: RunState,
   step: Step,
   { commit: tip, tree }: { commit: string; tree: string },
@@ -1463,7 +1463,7 @@ async function deliverable(
  * repository's, since git would write it there. When it cannot be made, why is written to the output.
  */
 function makeSquash(
-  ports: Pick<Ports, "otherGitDir" | "squashCommit" | "output">,
+  ports: Pick<Ports, "otherGitDir" | "squashCommit" | "say">,
   state: RunState,
   step: Step,
   tip: string,
@@ -1476,7 +1476,7 @@ function makeSquash(
     }
     return { commit: ports.squashCommit(squashRequest(state, tip)) };
   } catch (error) {
-    ports.output(`pharn-loop: cannot make the squash of run ${state.id} after ${stepName(step)}: ${message(error)}\n`);
+    ports.say(`cannot make the squash of run ${state.id} after ${stepName(step)}: ${message(error)}`);
     return { stop: stepName(step), why: `the squash cannot be made: ${oneLine(error)}` };
   }
 }
@@ -1488,7 +1488,7 @@ function makeSquash(
  * written to the output. It changes nothing in the repository.
  */
 async function lookAt(
-  ports: Pick<Ports, "copyTrees" | "readAsShown" | "output">,
+  ports: Pick<Ports, "copyTrees" | "readAsShown" | "say">,
   state: RunState,
   step: Step,
   { tip, commit, tree }: { tip: string; commit: string; tree: string },
@@ -1502,9 +1502,7 @@ async function lookAt(
     const why = shownOtherwise(shown, state);
     return why === null ? null : { stop: `${stepName(step)}: ${why}` };
   } catch (error) {
-    ports.output(
-      `pharn-loop: cannot read what git shows of the run's commit after ${stepName(step)}: ${message(error)}\n`,
-    );
+    ports.say(`cannot read what git shows of the run's commit after ${stepName(step)}: ${message(error)}`);
     return { stop: stepName(step), why: `what git shows of the run's commit cannot be read: ${oneLine(error)}` };
   } finally {
     copy.remove();
@@ -1991,7 +1989,7 @@ async function commitTurn(
     );
     return null;
   } catch (error) {
-    ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${message(error)}\n`);
+    ports.say(`cannot commit ${stepName(step)}: ${message(error)}`);
     // The port gives what still runs with the error, when that is why.
     const left = error instanceof Error && "left" in error ? (error.left as LeftRunning) : undefined;
     return { why: oneLine(error), ...(left !== undefined && { left }) };
@@ -2015,7 +2013,7 @@ export function stoppedByLook({ stop, steps, swap }: RunState): boolean {
  */
 export async function deliver(
   state: RunState,
-  ports: Pick<Ports, "otherGitDir" | "squashCommit" | "squash" | "copyTrees" | "readAsShown" | "store" | "output">,
+  ports: Pick<Ports, "otherGitDir" | "squashCommit" | "squash" | "copyTrees" | "readAsShown" | "store" | "say">,
 ): Promise<RunState> {
   const last = state.steps.at(-1);
   if (state.squash !== null || (state.stop?.stop !== "green" && !stoppedByLook(state))) return state;
@@ -2047,13 +2045,13 @@ function squashRequest(state: RunState, tip: string): SquashRequest {
  * Moves the branch of the green run `state` to `commit`, which the look read, and records the squash. A squash that fails
  * leaves the run green and not squashed, and says why on the output: a resume looks and squashes again.
  */
-function squashTo(commit: string | null, state: RunState, ports: Pick<Ports, "squash" | "store" | "output">): RunState {
+function squashTo(commit: string | null, state: RunState, ports: Pick<Ports, "squash" | "store" | "say">): RunState {
   const tip = state.steps.at(-1)?.commit ?? null;
   try {
     if (tip === null) throw new Error("the run recorded no commit");
     ports.squash({ ...squashRequest(state, tip), commit });
   } catch (error) {
-    ports.output(`pharn-loop: cannot squash the iterations of run ${state.id}: ${message(error)}\n`);
+    ports.say(`cannot squash the iterations of run ${state.id}: ${message(error)}`);
     return state;
   }
   // Outside the catch: a state that cannot be written stops the driver, as at every other write, and a resume records
@@ -2081,8 +2079,8 @@ function oneLine(error: unknown): string {
  * `why` of a stop says it, which names the step itself: in one line, with that of the error (oneLine), shown and never
  * read (CORE-1659).
  */
-function cannot(ports: Pick<Ports, "output">, step: Step, what: (at: string) => string, error: unknown): string {
-  ports.output(`pharn-loop: ${what(stepName(step))}: ${message(error)}\n`);
+function cannot(ports: Pick<Ports, "say">, step: Step, what: (at: string) => string, error: unknown): string {
+  ports.say(`${what(stepName(step))}: ${message(error)}`);
   return `${what("this step")}: ${oneLine(error)}`;
 }
 

@@ -8,7 +8,7 @@ import { FILE_MODE, readRegularFile } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runStep } from "../process.js";
-import { escapeControlCharacters, shown, shownInAscii } from "../text.js";
+import { ownLine, shown, shownInAscii } from "../text.js";
 import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
 import { isAncestor } from "./git-read.js";
 import { hiddenFiles } from "./hidden-text.js";
@@ -193,7 +193,7 @@ export function createCheckPort(
     // base commit added from it (CORE-1343).
     const notHeld = whyNotHeld(git, request.cwd, request.base);
     if (notHeld !== null) {
-      request.output(`pharn-loop: ${notHeld}\n`);
+      request.output(ownLine(notHeld));
       return notJudged(notHeld);
     }
     // At entry, the digest of the report kept for later checks: every result from here on carries it to the driver.
@@ -207,7 +207,7 @@ export function createCheckPort(
         kept = keepBaseCoverage(coverage, request.baseCoverage);
       } catch (error) {
         const why = `cannot hold a later round's coverage report against the base round's, ${JSON.stringify(request.coverage)}: ${messageOf(error)}`;
-        request.output(`pharn-loop: ${why}\n`);
+        request.output(ownLine(why));
         return notJudged(why);
       }
     }
@@ -217,7 +217,7 @@ export function createCheckPort(
       // by the digest the run's state holds, is read, and only once (CORE-1367).
       const baseReport = keptReport(request);
       if (typeof baseReport === "string") {
-        request.output(`pharn-loop: ${baseReport}\n`);
+        request.output(ownLine(baseReport));
         return notJudged(baseReport);
       }
       let stale: StaleFile[];
@@ -232,12 +232,12 @@ export function createCheckPort(
       } catch (error) {
         // A report no rule could hold against the base round's is not handed to pharn-guard: it would pass a copy.
         const why = `cannot tell whether the coverage report ${JSON.stringify(request.coverage)} was written for the run's change: ${messageOf(error)}`;
-        request.output(`pharn-loop: ${why}\n`);
+        request.output(ownLine(why));
         return notJudged(why);
       }
       if (stale.length > 0) {
         const why = whyStale(request.coverage, stale);
-        request.output(`pharn-loop: ${escapeControlCharacters(why)}\n`);
+        request.output(ownLine(why));
         return {
           spawnError: why,
           timedOut: false,
@@ -258,7 +258,7 @@ export function createCheckPort(
     if (missing.length > 0) {
       const named = namedObjects(missing);
       const why = `the repository does not hold git's objects ${named} that the check reads, and the check fetches nothing`;
-      request.output(`pharn-loop: ${why}\n`);
+      request.output(ownLine(why));
       return done(notJudged(why));
     }
     const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
@@ -300,7 +300,7 @@ export function createCheckPort(
     if (!request.entry && !outcome.timedOut && outcome.exitCode === 0) {
       const unread = whyNotRead({ git, cwd: request.cwd, base: request.base });
       if (unread !== null) {
-        request.output(`pharn-loop: ${unread}\n`);
+        request.output(ownLine(unread));
         return { ...notJudged(unread), report };
       }
     }
@@ -339,7 +339,7 @@ export function createCheckPort(
         made = makeGitDir(env, request.cwd, repository);
       } catch (error) {
         const why = `cannot make the git directory the check reads the run through: ${messageOf(error)}`;
-        request.output(`pharn-loop: ${why}\n`);
+        request.output(ownLine(why));
         return notJudged(why);
       }
       try {
@@ -349,12 +349,12 @@ export function createCheckPort(
           copied = await readThroughCopy(made, request.cwd, request.base);
         } catch (error) {
           const why = `cannot copy the objects the check reads: ${messageOf(error)}`;
-          request.output(`pharn-loop: ${why}\n`);
+          request.output(ownLine(why));
           return notJudged(why);
         }
         if ("mismatched" in copied) {
           const why = `git's objects ${namedObjects(copied.mismatched)} do not hold what their ids name`;
-          request.output(`pharn-loop: ${why}\n`);
+          request.output(ownLine(why));
           return notJudged(why);
         }
         return await check(request, coverage, copied.git, copied.missing);
@@ -635,7 +635,9 @@ function whyStale(coverage: string, stale: readonly StaleFile[]): string {
   const misnamed = all.slice(0, MAX_MISNAMED);
   if (all.length > MAX_MISNAMED) misnamed.push(`and ${all.length - MAX_MISNAMED} more`);
   const parts = [
-    ...(unrecorded.length > 0 ? [`has no record for the lines this run added to ${unrecorded.join(", ")}`] : []),
+    ...(unrecorded.length > 0
+      ? [`has no record for the lines this run added to ${unrecorded.map(shown).join(", ")}`]
+      : []),
     ...(misnamed.length > 0 ? [`names ${misnamed.join(", ")}, which the run's commits do not hold`] : []),
   ];
   return `the coverage report ${JSON.stringify(coverage)} ${parts.join(", and ")}`;

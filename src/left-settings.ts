@@ -8,6 +8,7 @@ import { gitSettings, type SettingChange, settingChanges } from "./gate/git-sett
 import { stillThere } from "./gate/refs.js";
 import { worktreeEnv } from "./git.js";
 import { sealsDir } from "./run-seal.js";
+import { ownLine } from "./text.js";
 
 // What a run found of the hooks and git settings that every worktree of the repository shares, kept for the next `run`
 // (CORE-1608).
@@ -166,9 +167,7 @@ export function leftSettings(
         return true;
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
-        say(
-          `pharn-loop: cannot tell whether the git settings are as this run found them, and the next run asks: ${why}\n`,
-        );
+        say(ownLine(`cannot tell whether the git settings are as this run found them, and the next run asks: ${why}`));
         return false;
       }
     },

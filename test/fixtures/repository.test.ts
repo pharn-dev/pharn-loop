@@ -551,7 +551,16 @@ test("a path through more symbolic links than the system follows is an error", (
   writeFileSync(join(repo.dir, "src/.git"), "gitdir: ../l99\n");
   expect(() => findRepository(join(repo.dir, "src"), envOf(repo))).toThrow(/^ELOOP: /);
   expect(() => findRepository(repo.dir, envOf(repo, { GIT_WORK_TREE: "l99" }))).toThrow(
-    /^cannot follow .*\/l99: more than 40 symbolic links$/,
+    /^cannot follow ".*\/l99": more than 40 symbolic links$/,
+  );
+});
+
+test("the message of such an error quotes the path, which a turn can choose", () => {
+  const { repo } = newRepo();
+  const name = 'l"\u009b';
+  for (let i = 0; i < 100; i += 1) symlinkSync(i === 0 ? ".git" : `${name}${i - 1}`, join(repo.dir, `${name}${i}`));
+  expect(() => findRepository(repo.dir, envOf(repo, { GIT_WORK_TREE: `${name}99` }))).toThrow(
+    /^cannot follow ".*\/l\\"\u009b99": more than 40 symbolic links$/,
   );
 });
 

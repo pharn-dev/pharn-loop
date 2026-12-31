@@ -303,14 +303,14 @@ describe("onlyCopies", () => {
     const run = withRun();
     agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
     const tip = await turn(run);
-    const junk = join(run.admin, "modules", "junk");
+    const junk = join(run.admin, "modules", 'ju"nk\u009b');
     mkdirSync(join(junk, "objects"), { recursive: true });
     writeFileSync(join(junk, "HEAD"), "not a ref\n");
     // With no checkout to read first, every repository under the worktree's own git directory is read.
     renameSync(run.path, `${run.path}-moved`);
 
     expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
-      `cannot read ${junk}: `,
+      `cannot read ${JSON.stringify(junk)}: `,
     );
   });
   // CORE-1270: `sub-café` with its é written in Latin-1, a name Linux takes and macOS refuses on disk. Node reads such a
@@ -330,7 +330,7 @@ describe("onlyCopies", () => {
     const tip = run.git.head(run.path);
 
     expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
-      `cannot read ${run.repo.dir}: the path of a submodule ${tip} records is not UTF-8`,
+      `cannot read ${JSON.stringify(run.repo.dir)}: the path of a submodule ${tip} records is not UTF-8`,
     );
   });
 
@@ -346,7 +346,7 @@ describe("onlyCopies", () => {
       renameSync(run.path, `${run.path}-moved`);
 
       expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
-        `cannot read ${modules}: the name of a directory in it is not UTF-8`,
+        `cannot read ${JSON.stringify(modules)}: the name of a directory in it is not UTF-8`,
       );
     },
   );
@@ -501,7 +501,7 @@ describe("onlyCopies", () => {
     onTestFinished(() => chmodSync(record, 0o644));
 
     expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
-      `cannot read ${record}: `,
+      `cannot read ${JSON.stringify(record)}: `,
     );
   });
 
@@ -515,7 +515,7 @@ describe("onlyCopies", () => {
     renameSync(run.path, `${run.path}-moved`);
 
     expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
-      "levels deep",
+      '": it is more than ',
     );
   });
 
@@ -577,7 +577,7 @@ describe("onlyCopies", () => {
     expect(run.repo.git("--git-dir", own, "cat-file", "-t", commit).trim()).toBe("commit");
 
     expect(() => run.git.onlyCopies(run.repo.dir, request)).toThrow(
-      `cannot read the alternates of ${own}: ${join(own, "objects", "info", "alternates")} holds a quoted entry`,
+      `cannot read the alternates of ${JSON.stringify(own)}: ${JSON.stringify(join(own, "objects", "info", "alternates"))} holds a quoted entry`,
     );
 
     // Followed from one alternates file to the next, a quoted entry further on throws too.
@@ -587,7 +587,7 @@ describe("onlyCopies", () => {
     writeFileSync(join(middle, "objects", "info", "alternates"), `"${copy}"\n`);
     expect(run.repo.git("--git-dir", own, "cat-file", "-t", commit).trim()).toBe("commit");
     expect(() => run.git.onlyCopies(run.repo.dir, request)).toThrow(
-      `cannot read the alternates of ${own}: ${join(middle, "objects", "info", "alternates")} holds a quoted entry`,
+      `cannot read the alternates of ${JSON.stringify(own)}: ${JSON.stringify(join(middle, "objects", "info", "alternates"))} holds a quoted entry`,
     );
   });
 

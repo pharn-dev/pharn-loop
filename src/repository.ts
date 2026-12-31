@@ -391,7 +391,8 @@ function realPathOf(path: string): string {
       continue;
     }
     links += 1;
-    if (links > MAX_LINKS) throw new Error(`cannot follow ${path}: more than ${MAX_LINKS} symbolic links`);
+    if (links > MAX_LINKS)
+      throw new Error(`cannot follow ${JSON.stringify(path)}: more than ${MAX_LINKS} symbolic links`);
     const target = readlinkSync(next);
     if (isAbsolute(target)) at = "/";
     names.push(...target.split("/").reverse());

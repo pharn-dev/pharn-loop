@@ -681,6 +681,20 @@ describe("a copy that git finds, however it is stored, is found", () => {
     expect([[id], "unread"]).toContainEqual(await read);
   });
 
+  test.each([
+    ["is cut short", Buffer.from("\xfftOc", "latin1")],
+    ["is of an unknown version", Buffer.from("\xfftOc\0\0\0\x07", "latin1")],
+  ])("a pack index of an alternate that %s, whose path is quoted", async (why, bytes) => {
+    const run = await turned();
+    const lent = join(dirname(run.repo.dir), 'le"nt\u009b');
+    mkdirSync(join(lent, "pack"), { recursive: true });
+    writeFileSync(join(lent, "pack", "pack-0000.idx"), bytes);
+    writeFileSync(join(lent, "pack", "pack-0000.pack"), "");
+    mkdirSync(join(run.repo.dir, ".git", "objects", "info"), { recursive: true });
+    writeFileSync(join(run.repo.dir, ".git", "objects", "info", "alternates"), `${lent}\n`);
+    await expect(shownIn(run)).rejects.toThrow(`/le\\"nt\u009b/pack/pack-0000.idx" ${why}`);
+  });
+
   test("a pack that lists an object and cannot give it", async () => {
     const run = await turned();
     run.repo.git("repack", "--quiet", "-a", "-d");

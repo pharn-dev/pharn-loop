@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { escapeControlCharacters, shown, shownInAscii } from "../../src/text.js";
+import { escapeControlCharacters, ownLine, shown, shownInAscii } from "../../src/text.js";
 
 describe("escapeControlCharacters", () => {
   test.each([
@@ -13,6 +13,13 @@ describe("escapeControlCharacters", () => {
     ["\u{10080}.txt", "\u{10080}.txt"],
   ])("%j is shown as %j", (text, escaped) => {
     expect(escapeControlCharacters(text)).toBe(escaped);
+  });
+});
+
+describe("ownLine", () => {
+  test("is one line, whatever the text holds, and escapes nothing twice", () => {
+    expect(ownLine("fatal: x\u009b\npharn-loop: green")).toBe("pharn-loop: fatal: x\\u009b\\u000apharn-loop: green\n");
+    expect(ownLine(`cannot read ${JSON.stringify('a"\u001b')}`)).toBe('pharn-loop: cannot read "a\\"\\u001b"\n');
   });
 });
 

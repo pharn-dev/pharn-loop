@@ -1168,6 +1168,22 @@ describe("a run that goes on beside this one", () => {
     );
   });
 
+  test("shows a control character and a quote in the name of such a gate file as text", async () => {
+    const repo = driverRepo({
+      ".gitignore": `${TEST_COVERAGE}\n*.cfg\n`,
+      ".pharn/loop.json": `${JSON.stringify({ gateFiles: ["*.cfg"] })}\n`,
+    });
+    onTestFinished(repo.cleanup);
+    goesOn(repo, (await killed(repo)).id);
+    const held = await run(
+      repo,
+      WRITES_FEATURE,
+      ...["--gate", `git config alias.x status && echo x > "$(printf 'a"\\302\\233.cfg')"`],
+    );
+    expect(held.stderr).toContain(': "a\\"\\u009b.cfg". The gate reads them');
+    expect(held.stderr).not.toContain("\u009b");
+  });
+
   test("has the driver ask after it read its record, show why, and write nothing", async () => {
     const repo = newRepo();
     const ports = fixturePorts(repo);

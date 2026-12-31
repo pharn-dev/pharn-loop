@@ -46,6 +46,7 @@ import { type LeftSettings, leftSettings } from "../../src/left-settings.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import { sealsDir } from "../../src/run-seal.js";
 import { isTestFile } from "../../src/test-files.js";
+import { ownLine } from "../../src/text.js";
 import { markIdle, touchedSince } from "../../src/work-tree-files.js";
 import { worktreePath } from "../../src/worktree-path.js";
 import { GREEN_PHARN_GUARD } from "./fake-pharn-guard.js";
@@ -317,6 +318,10 @@ export function fixturePorts(
     selfPid: process.pid,
     output: (chunk) => {
       collected += chunk;
+    },
+    // As the command line does.
+    say: (text) => {
+      collected += ownLine(text);
     },
     collected: () => collected,
     ...overrides,

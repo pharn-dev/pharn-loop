@@ -595,13 +595,15 @@ describe("a squash that fails", () => {
     const run = options(repo, stubAgentCommand(stub.path));
     const failing = fixturePorts(repo, {
       squash: () => {
-        throw new Error("cannot lock ref");
+        throw new Error('cannot lock ref "\u001b[2J\nfatal: more');
       },
     });
     const done = await startRun(run, failing);
     expect(done.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
     expect(done.squash).toBeNull();
-    expect(failing.collected()).toBe(`pharn-loop: cannot squash the iterations of run ${run.id}: cannot lock ref\n`);
+    expect(failing.collected()).toBe(
+      `pharn-loop: cannot squash the iterations of run ${run.id}: cannot lock ref "\\u001b[2J\\u000afatal: more\n`,
+    );
     // The branch still holds the iterations: nothing was lost.
     expect(repo.git("rev-parse", run.branch).trim()).toBe(done.steps.at(-1)?.commit);
 

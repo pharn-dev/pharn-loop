@@ -101,6 +101,18 @@ test("an end that cannot be kept is said, and stops nothing", async () => {
   );
 });
 
+test("an end that cannot be kept says the system's reason on one line, its control characters and quotes as text", async () => {
+  const file = join(dir, "..", 'a"\u001b[2J\nfile');
+  const there = leftRefs(join(file, "seals"), (text) => {
+    said += text;
+  });
+  await there.open(ONE, { before: { [MAIN]: P }, earlier: [] });
+  rmSync(file, { recursive: true });
+  writeFileSync(file, "");
+  await there.close(ONE, { [MAIN]: P });
+  expect(said).toMatch(/^pharn-loop: cannot keep where the refs led .+\/a"\\u001b\[2J\\u000afile\/seals.*\n$/);
+});
+
 test("another run takes over what moved, and removes the file only once it says so, and not that of a run that goes on", async () => {
   await kept.open(ONE, { before: { [MAIN]: P }, earlier: [] });
   await kept.close(ONE, { [MAIN]: X });

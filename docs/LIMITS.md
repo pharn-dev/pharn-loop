@@ -2751,7 +2751,8 @@
     past 2,000 characters. A system error is named by its code alone, such as `EACCES`: its message holds
     a path, which a turn can choose. What git said is shown as git wrote it, so it can hold the name of a
     file that a turn chose. The run's output holds the whole message, such as `pharn-loop: cannot tell
-    whether the commit of <step> descends from <commit>: …`. A stop for a command or a check that did
+    whether the commit of <step> descends from <commit>: …`, on one line, with each control character and
+    line break as its escape, such as `\u000a`. A stop for a command or a check that did
     not start, such as `terminal (gate-error)`, still names the step alone: its record in the run's state
     holds the reason (`spawnError`). The swap check's says why (above).
   - An honest turn that amends, resets or rebases a commit an earlier turn made, or the driver made

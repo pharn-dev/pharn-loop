@@ -830,6 +830,18 @@ describe("a run's worktree and branch", () => {
     expect(locksLeft(repo)).toEqual([state.id]);
   });
 
+  test("what a turn's commit fails on is one line of text, whatever a program that git started printed", async () => {
+    const repo = newRepo({ ".gitattributes": "feature.txt filter=broken\n" });
+    const says = "printf 'x\"\\033[2J\\npharn-loop: green\\n' >&2; exit 1";
+    repo.git("config", "filter.broken.clean", says);
+    repo.git("config", "filter.broken.required", "true");
+    const ran = await runCli(["run", TASK, "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.stderr).toMatch(/^pharn-loop: cannot commit .* failed: x"\\u001b\[2J\\u000apharn-loop: green\\u000a/m);
+    expect(ran.stderr).not.toContain("\u001b");
+    expect(ran.stderr).not.toMatch(/^pharn-loop: green/m);
+  });
+
   // Each base passes the entry round and stops the first round after an agent turn, which a refusal at `run` saves
   // (CORE-1370). `remedy` does what the message says to do.
   interface ConvertedBase {

@@ -172,6 +172,16 @@ describe("a run that did not compare at its end", () => {
     expect((await left())?.names).toEqual([ALIAS]);
   });
 
+  test("says so on one line, with a control character and a quote that git printed shown as text", async () => {
+    await kept.open(ID);
+    const broken = join(repo.stateHome, 'bro"ken\u009b');
+    writeFileSync(broken, "[core\n");
+    repo.git("config", "include.path", broken);
+    await kept.close(ID, false);
+    expect(said).toMatch(/^pharn-loop: cannot tell whether .+\/bro"ken\\u009b.*\n$/);
+    expect(said).not.toContain("\u009b");
+  });
+
   test("and was not opened here leaves its file", async () => {
     await kept.open(ID);
     said = "";

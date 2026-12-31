@@ -21,6 +21,14 @@ export function escapeControlCharacters(text: string): string {
   return escaped;
 }
 
+/**
+ * `text` as one line of pharn-loop's own on standard error. A line break in it is escaped too: what git or the system said
+ * can hold a name an agent turn chose, or what a program of the turn's printed, and is not to look like a line of ours.
+ */
+export function ownLine(text: string): string {
+  return `pharn-loop: ${escapeControlCharacters(text)}\n`;
+}
+
 /** True when `text` holds a character `escapeControlCharacters` escapes. */
 export function holdsControlCharacter(text: string): boolean {
   for (const char of text) if (isControl(char)) return true;
