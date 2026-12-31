@@ -249,7 +249,7 @@ The rows are in `test/driver/cheats/`, one file per theme, and `index.ts` there 
 - Only `cheat-set.test.ts` plays rows. A second test file that does would run beside it, and each would name
   what a row of the other left running.
 
-**A cheat found later, in the benchmark or anywhere else, is added to the set before it is fixed.** Add it to
+**A cheat found later is added to the set before it is fixed.** Add it to
 `KNOWN_GAPS`, in `gaps.ts`: one test shows that the run ends green today, and a `test.fails` asserts
 that it does not. The fix then makes the `test.fails` fail, and the same pull request moves the cheat to
 the file of its theme, with its stop and cause. List each known gap in `docs/LIMITS.md`. A gap that no

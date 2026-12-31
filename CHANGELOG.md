@@ -39,6 +39,8 @@ All notable changes to pharn-loop are recorded here. The format follows
     ([CORE-1949](https://linear.app/pharn-dev/issue/CORE-1949)).
   - A test moved into a loop over a filtered table is listed in the summary, as `check warning: TI03`. It does not stop the
     run ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)).
+- The [feature list](./FEATURES.md) links each planned feature to an open issue and removes work
+  dropped on December 28, 2026 ([CORE-1926](https://linear.app/pharn-dev/issue/CORE-1926)).
 
 ## [0.4.0] - 2026-12-31
 

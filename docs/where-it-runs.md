@@ -21,7 +21,7 @@ The gate reads the diff. Nothing watches what the agent's code does outside Git:
 - **The network.** What it downloads, uploads or calls.
 - **Secrets.** An SSH key, a token in your environment or the agent's own key can be read and sent out.
 
-## The three places
+## The two places
 
 `run`, `status` and the summary print where a run executes, as `where:`, and whether someone is there to
 answer it, as `unattended:`.
@@ -30,7 +30,6 @@ answer it, as `unattended:`.
 | -------- | -------------------------------------------------------------------------- | -------------- |
 | `ci`     | A job on a GitHub-hosted runner                                            | No             |
 | `local`  | Everywhere else, a self-hosted runner and a container you start included   | Yes            |
-| `hosted` | Planned. A runner Pharn hosts. It does not exist yet.                      |                |
 
 It reads this from `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`, as GitHub sets them in
 every job. It does not read `CI`.
