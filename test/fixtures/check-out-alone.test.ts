@@ -29,6 +29,7 @@ import { copyRepositoryObjects } from "../../src/objects.js";
 import {
   asidesOf,
   emptyWorkTree,
+  isMountPoint,
   markIdle,
   mountPointIn,
   mountPoints,
@@ -444,6 +445,17 @@ describe("nothing outside the run's worktree is removed", () => {
   test("finds no mount point in a directory without one", () => {
     const { root } = withWorktree(FILES);
     expect(mountPointIn(root)).toBeNull();
+  });
+
+  test("tells a directory that something is mounted at itself, by Linux's list or by its device", () => {
+    const { root } = withWorktree(FILES);
+    const list = join(dirname(root), "mountinfo");
+    // As a bind mount of the same device shows, which nothing but this list tells.
+    writeFileSync(list, `98 22 8:1 /srv/data ${realpathSync(root)} rw shared:1 - ext4 /dev/sda1 rw\n`);
+    expect(isMountPoint(root, list)).toBe(true);
+    expect(isMountPoint(join(root, "src"), list)).toBe(false);
+    expect(isMountPoint(root)).toBe(false);
+    expect(isMountPoint("/dev")).toBe(true);
   });
 
   test("on Linux, refuses when the list of mount points cannot be read; elsewhere there is none to read", () => {

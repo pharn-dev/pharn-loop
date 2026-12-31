@@ -102,7 +102,7 @@ const SILENT =
 function killed(repo: FixtureRepo, id: string): RunState {
   const state = readRunState(repo, id);
   repo.git("update-ref", `refs/heads/${state.branch}`, state.steps.at(-1)?.commit as string);
-  const left = { ...state, phase: "gate", stop: null, squash: null, inFlight: null } as RunState;
+  const left = { ...state, phase: "gate", stop: null, squash: null, swap: null, inFlight: null } as RunState;
   writeRunState(repo, { ...left, driverStart: "Thu Jan  1 00:00:00 2026" });
   return readRunState(repo, id);
 }
@@ -173,7 +173,7 @@ describe("while git's configuration is a pipe", () => {
       named: { gitSettingChanges: ['git file ".git/config.worktree"'] },
       "at entry": { gitSettingChanges: [] },
       "not read": { gitSettingChanges: null },
-      "no stop": { phase: "gate", stop: null, squash: null, inFlight: null },
+      "no stop": { phase: "gate", stop: null, squash: null, swap: null, inFlight: null },
     };
     for (const [what, other] of Object.entries(states)) {
       writeRunState(repo, { ...state, ...other } as RunState);

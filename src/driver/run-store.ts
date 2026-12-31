@@ -72,6 +72,8 @@ export interface Store {
   transcriptPath: (id: string, seq: number) => string;
   /** Where the report of step `seq`, the check, goes. Nothing is written. */
   reportPath: (id: string, seq: number) => string;
+  /** Where the report of step `seq`, the swap check, goes. Nothing is written. */
+  swapReportPath: (id: string, seq: number) => string;
   /** Where the check at entry keeps the base round's coverage report. Nothing is written. */
   baseCoveragePath: (id: string) => string;
   /** The transcript of step `seq` when one was written, or null. */
@@ -334,6 +336,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
     },
     transcriptPath: (id, seq) => join(ownRunDir(id), `transcript-${seq}.jsonl`),
     reportPath: (id, seq) => join(ownRunDir(id), `report-${seq}.json`),
+    swapReportPath: (id, seq) => join(ownRunDir(id), `swap-${seq}.json`),
     baseCoveragePath: (id) => join(ownRunDir(id), "base-coverage"),
     writtenTranscript: (id, seq) => {
       const path = join(ownRunDir(id), `transcript-${seq}.jsonl`);

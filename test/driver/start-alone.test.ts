@@ -304,7 +304,7 @@ test.runIf(process.platform === "darwin")(
     const id = printedRunId(ran.stdout);
     writeRunState(repo, {
       ...readRunState(repo, id),
-      ...{ phase: "build", iteration: 1, stop: null, squash: null, inFlight: null },
+      ...{ phase: "build", iteration: 1, stop: null, squash: null, swap: null, inFlight: null },
     } as RunState);
     const before = readRunState(repo, id);
     const refused = await runBinary(["resume", id], repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", HIDES]);

@@ -402,7 +402,7 @@ const MAX_HIDDEN = 20;
 const MAX_OBJECTS = 20;
 
 /** `ids` as a check names them: the first MAX_OBJECTS, then how many more. */
-function namedObjects(ids: readonly string[]): string {
+export function namedObjects(ids: readonly string[]): string {
   const named = ids.slice(0, MAX_OBJECTS);
   if (ids.length > MAX_OBJECTS) named.push(`and ${ids.length - MAX_OBJECTS} more`);
   return named.join(", ");

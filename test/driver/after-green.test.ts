@@ -218,6 +218,7 @@ describe("a run the look stopped, or that was green and not squashed, is looked 
       baseTree: git.tree(repo.dir),
       phase: "stopped",
       stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
+      swap: { kind: "off", why: "no-test-command" },
       iteration: 1,
       gateTimeoutsMs: [120_000, 120_000],
     });

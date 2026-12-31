@@ -15,7 +15,8 @@ command template), with a time limit per turn. Each gate round starts from the t
 after the setup command. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
 base, then pharn-guard at a pinned version, with test integrity in block mode and a strict policy
-that only the base's configuration turns off. The task comes from an argument, a file (`--task-file`) or
+that only the base's configuration turns off, then its swap check, which runs the run's changed tests on
+the base code and stops a run whose tests all pass there too. The task comes from an argument, a file (`--task-file`) or
 standard input (`-`), and its checklist items are its acceptance criteria. Each agent turn gets one
 prompt: the task, its acceptance criteria, the gate commands and the limits. After a red gate the
 next one also gets what was red, and only that, until the gate is green or the iteration cap is
@@ -48,7 +49,7 @@ and reads `status`.
   and asks whether the file system there tells letter case apart, `letter-case.ts` says how two paths compare where it does not,
   `disk-names.ts` decides from the names which files a turn renamed on disk in letter case alone,
   `work-tree-files.ts` empties it before a gate round, once `git.ts` has checked that it is the
-  run's own, finds a file system mounted in it, and marks beside it when the driver last left it
+  run's own, finds a file system mounted in it, removes the swap check's base tree beside it, and marks beside it when the driver last left it
   with no step running, for a resume to tell a person's files; `git.ts` then checks the commit out,
   with no filter, whatever configuration defines it, but the Git LFS and git-crypt ones the
   run recorded, and reads every file back, so a round whose checkout git converted in any other way
@@ -113,7 +114,9 @@ and reads `status`.
   those that an earlier run left hiding its change are still there, and which are not where an earlier run found them; `stale-coverage.ts` says whether a
   round's coverage report was written for the run's change, against the base round's report, and names files as the
   commit does, before pharn-guard starts; `hidden-text.ts` names the changed files whose text git did not show pharn-guard,
-  when it passes; `git-dir.ts` makes the git directory pharn-guard and both of these read the run
+  when it passes; `swap.ts` runs pharn-guard's swap check after the last green check, the test command on the base code
+  in a base tree beside the run's worktree, as the gate runs it, and validates the report the driver maps to a stop;
+  `git-dir.ts` makes the git directory pharn-guard and all of these read the run
   through, so nothing an agent turn wrote to the repository's shapes what they read; `git-read.ts` is
   how the two read git; `shown.ts` says, before a run's branch moves to its squash, whether git in the person's
   repository shows that commit as it is recorded, says which objects of the base a person's own replace refs stand in

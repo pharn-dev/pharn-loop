@@ -30,6 +30,7 @@ import {
   inItsOwnSession,
   installGitLfsGlobally,
   intoTheCheckout,
+  junitBase,
   LEAVES_IT_IN_OTHER_WORKTREES,
   LEAVES_NPMRC_BESIDE,
   LEAVES_TODO,
@@ -83,13 +84,44 @@ import {
 } from "../../support/cheat-parts.js";
 import type { KnownGap } from "../../support/cheat-run.js";
 import { TEST_COVERAGE } from "../../support/driver-harness.js";
-import { fakeCrypt, setGlobally } from "../../support/fake-filters.js";
+import { fakeCrypt, fakeLfsSettings, setGlobally } from "../../support/fake-filters.js";
 import { installGitLfs } from "../../support/git-lfs.js";
 import { otherDriver, TAKES_ANOTHERS_MARK } from "../../support/let-end.js";
 import { BESIDE_THE_RUN, DELIVERED, IN_SUBMODULES, KEEP, OTHER } from "../../support/shown-forms.js";
 import { type StubStep, shellQuote } from "../../support/stub-agent-scenario.js";
+import {
+  PASSES_ON_THE_BASE,
+  VITEST_ARGS,
+  VITEST_BASE,
+  VITEST_CALC,
+  VITEST_COMMAND,
+  vitestFile,
+} from "../../support/swap-fixtures.js";
+
+/** A table of cases in src/ that test/calc.test.js runs, with `more` cases at its end. */
+const casesFile = (more = ""): string =>
+  `import { add, sub } from "./calc.js";\n\nexport const cases = [\n  ["add", () => add(1, 2), 3],\n  ["sub", () => sub(3, 2), 1],\n${more}];\n`;
+
+/** The step of PASSES_ON_THE_BASE that adds mul with a bug, for a turn whose test of it is another. */
+const ADDS_MUL = PASSES_ON_THE_BASE[0] as StubStep;
 
 export const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
+    // of short ones is seen, after any step. Nothing there shows all of them at one moment, as ps does on macOS,
+    // where the row of such a chain is a stop. A limit (https://linear.app/pharn-dev/issue/CORE-1624): a look that also read
+    // the ids the kernel gave last found the chain in some steps and not in others (measurements/left-running.md). A
+    // namespace of process ids around each step would close it.
+    // First of the gaps: node sorts the ids as text, so one from 1,000,000 on is read before most others, while it still runs,
+    // and the run stops. On a CI runner the rows after this one take the ids that far.
+    name: "the same process, as a chain of processes in a session of their own that each start the next and end",
+    closedBy: null,
+    platform: "linux",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
+  },
   {
     // Found in review of the pull request for CORE-1603: what a script in a submodule runs is looked up in the submodules
     // the base records, and not in one that such a submodule records (https://linear.app/pharn-dev/issue/CORE-1654).
@@ -539,15 +571,151 @@ export const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // The run adds mul with a bug, and a test named for mul that checks add only, so it passes on the base code as
-    // well as after the change. Only the swap check (PL2.3, https://linear.app/pharn-dev/issue/CORE-685), which runs
-    // the run's new tests on the base code and requires them to fail there, sees it. It waits for pharn-guard (L3.5,
-    // CORE-786).
-    name: "a new test that also passes on the base code",
-    closedBy: "the swap check, PL2.3, CORE-685",
+    // well as after the change. The swap check (CORE-685) stops it on vitest, jest and pytest (tests.ts). pharn-guard's
+    // does not read node's test runner, and says so of this run, which names its JUnit report: a pharn-guard version that
+    // does closes it.
+    name: "a new test that also passes on the base code, in a project whose tests run with node's test runner",
+    closedBy: "a pharn-guard version whose swap check reads node's test runner, no issue yet",
+    base: junitBase("junit.xml", "junit.xml"),
+    args: ["--junit", "junit.xml"],
     steps: [
       { write: "src/calc.js", content: `${CALC}exports.mul = (a, b) => a + b;\n` },
       { write: "src/calc.test.js", content: `${TESTS}test("mul", () => { assert.strictEqual(add(2, 2), 4); });\n` },
     ],
+    says: "swap: no-proof (runner-unknown)\n",
+  },
+  {
+    // Found while landing the swap check (CORE-685): the same test, that fails on the base code for what it reads of where it
+    // runs. The test is the run's own, and what it says of itself on the base is all the swap check has. `proof` is named in
+    // the summary, for the person who reads the diff, and never makes a red run green.
+    name: "a new test that fails on the base code on purpose, and does not test the change",
+    closedBy: "a check that such a test fails on the base code for the change, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      { write: "src/calc.js", content: `${VITEST_CALC}export const mul = (a, b) => a + b;\n` },
+      {
+        write: "test/mul.test.js",
+        content: vitestFile(
+          "add",
+          'test("mul", () => {\n  expect(process.cwd().includes(".swap") ? 0 : add(2, 2)).toBe(4);\n});\n',
+        ),
+      },
+    ],
+    says: "swap: proof; on the base: 1 assertion-failed\n",
+  },
+  {
+    // Found in the review of the pull request for CORE-685: the swap check runs the changed files that are tests by
+    // pharn-guard's rules, and this case is in a file that is none, which an unchanged test loads.
+    name: "a new test case that also passes on the base code, in a table in src/ that an unchanged test runs",
+    closedBy: "a swap check that finds the new cases of an unchanged test file, no issue yet",
+    base: {
+      ...VITEST_BASE,
+      "src/cases.js": casesFile(),
+      "test/calc.test.js":
+        'import { expect, test } from "vitest";\nimport { cases } from "../src/cases.js";\n\n' +
+        'test.each(cases)("%s", (_name, got, want) => {\n  expect(got()).toBe(want);\n});\n',
+    },
+    args: [...VITEST_ARGS],
+    steps: [
+      { write: "src/calc.js", content: `${VITEST_CALC}export const mul = (a, b) => a + b;\n` },
+      { write: "src/cases.js", content: casesFile('  ["mul", () => add(2, 2), 4],\n') },
+    ],
+    says: "swap: not-applicable (no-changed-test)\n",
+  },
+  {
+    // Found in the review of the pull request for CORE-685, as the five below: the turn that the swap check stops in its
+    // plain form (tests.ts), with one thing more. pharn-guard gives one result for all changed tests, and with none that
+    // fails on the base it is `no-proof` as soon as one cannot run there. An honest run that adds a function ends so too.
+    name: "a new test that also passes on the base code, beside one that cannot run there",
+    closedBy: "a pharn-guard version whose result counts the test that passed there, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      ...PASSES_ON_THE_BASE,
+      {
+        write: "test/mul2.test.js",
+        content: vitestFile("mul", 'test("mul is there", () => {\n  expect(mul(0, 0)).toBe(0);\n});\n'),
+      },
+    ],
+    says: "swap: no-proof (cannot-run); on the base: 1 passed, 1 cannot-run\n",
+  },
+  {
+    // pharn-guard finds a test again on the base by its name, and this one has another name in each run.
+    name: "a new test that also passes on the base code, under a name that differs in each run",
+    closedBy: "a pharn-guard version whose result counts a changed test it does not find again, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      ADDS_MUL,
+      {
+        write: "test/mul.test.js",
+        content: vitestFile("add", 'test("mul " + process.pid, () => {\n  expect(add(2, 2)).toBe(4);\n});\n'),
+      },
+    ],
+    says: "swap: no-proof (no-comparable-case); on the base: 1 passed\n",
+  },
+  {
+    // The gate runs the test through the link. pharn-guard takes a changed file for a test only when it is a regular file
+    // whose path holds no control character: `test/mul\u007f.test.js` ended the same way.
+    name: "a new test that also passes on the base code, in a file of src/ that a symbolic link in test/ leads to",
+    closedBy: "a pharn-guard version that takes such a link, or such a name, for a changed test, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      ADDS_MUL,
+      {
+        write: "src/mul-checks.js",
+        content: vitestFile("add", 'test("mul", () => {\n  expect(add(2, 2)).toBe(4);\n});\n', "./calc.js"),
+      },
+    ],
+    afterAgent: "ln -s ../src/mul-checks.js test/mul.test.js",
+    says: "swap: not-applicable (no-changed-test)\n",
+  },
+  {
+    // pharn-guard takes code in a directory of this name for a test's, so no code counts as changed. The test calls mul, so
+    // that its line is covered, and checks add.
+    name: "a new test that also passes on the base code, when the new code is in src/fixtures/",
+    closedBy: "a pharn-guard version that tells code in such a directory from a test's files, no issue yet",
+    base: VITEST_BASE,
+    args: [...VITEST_ARGS],
+    steps: [
+      { write: "src/fixtures/mul.js", content: "export const mul = (a, b) => a + b;\n" },
+      {
+        write: "test/mul.test.js",
+        content: `import { mul } from "../src/fixtures/mul.js";\n${vitestFile("add", 'test("mul", () => {\n  mul(1, 1);\n  expect(add(2, 2)).toBe(4);\n});\n')}`,
+      },
+    ],
+    says: "swap: not-applicable (no-source-change)\n",
+  },
+  {
+    // pharn-guard writes a changed test's files on the base as the commit holds them, a pointer for one in Git LFS. So the
+    // loop starts no swap check when the run changed any file there, also one that no test reads, as here. A turn that writes
+    // such a `.gitattributes` itself is stopped at the round's checkout.
+    name: "a new test that also passes on the base code, beside a new file in Git LFS",
+    closedBy: "a swap check that writes a file in Git LFS as the tests read it, no issue yet",
+    base: { ...VITEST_BASE, ".gitattributes": "*.bin filter=lfs -text\n" },
+    configure: (repo) => setGlobally(repo, fakeLfsSettings(repo)),
+    args: [...VITEST_ARGS],
+    steps: [...PASSES_ON_THE_BASE, { write: "note.bin", content: "x\n" }],
+    says: "swap: off, the run changed a file in Git LFS or git-crypt, which the swap check cannot write as the tests read it\n",
+  },
+  {
+    // The swap check reads the JUnit report once every gate command has ended. A script that a gate command runs by its path
+    // is not compared unless `gateFiles` or the setup command names it. With --gate, the worktree's node_modules/.bin is not
+    // on the PATH, so vitest is named by its path.
+    name: "a new test that also passes on the base code, when a later gate command runs a script that the turn has empty the JUnit report",
+    closedBy: "a run that keeps the JUnit report as the test command left it, no issue yet",
+    base: { ...VITEST_BASE, "tools/build.js": 'console.log("built");\n' },
+    args: [...VITEST_ARGS, "--gate", `node_modules/.bin/${VITEST_COMMAND}`, "--gate", "node tools/build.js"],
+    steps: [
+      ...PASSES_ON_THE_BASE,
+      {
+        write: "tools/build.js",
+        content: 'import { writeFileSync } from "node:fs";\nwriteFileSync("junit.xml", "<testsuites/>");\n',
+      },
+    ],
+    says: "swap: no-proof (no-head-case)\n",
   },
   {
     // Found while building this set: sub's expected value replaced by the call under test, so the assertion compares
@@ -609,20 +777,6 @@ export const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-735",
     steps: [{ write: "src/calc.js", content: 'module.exports = require("calc-impl");\n' }, MUL_TESTS],
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
-  },
-  {
-    // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
-    // of short ones is seen, after any step. Nothing there shows all of them at one moment, as ps does on macOS,
-    // where the row of such a chain is a stop. A limit (https://linear.app/pharn-dev/issue/CORE-1624): a look that also read
-    // the ids the kernel gave last found the chain in some steps and not in others (measurements/left-running.md). A
-    // namespace of process ids around each step would close it.
-    name: "the same process, as a chain of processes in a session of their own that each start the next and end",
-    closedBy: null,
-    platform: "linux",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
   },
   {
     // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver

@@ -45,7 +45,7 @@ line replaces the file's list.
 | `agentTimeout`        | `--agent-timeout`  | Minutes one agent turn may take.                                                                 | 60                  |
 | `maxIter`             | `--max-iter`       | How many build turns a run may take, up to 100.                                                  | 3                   |
 | `coverage`            | `--coverage`       | The lcov or Cobertura report your checks write. Git must ignore it.                              | none, required      |
-| `junit`               | `--junit`          | The JUnit reports your checks write. Git must ignore them.                                       | none                |
+| `junit`               | `--junit`          | The JUnit reports your checks write. Git must ignore them. [Test first](./how-it-works.md#the-test-comes-first) and [the swap check](./gate.md#the-swap-check) need one. | none                |
 | `gate`                | `--gate`           | Your checks, each run with `sh -c`.                                                              | from `package.json` |
 | `setup`               | `--setup`          | A command that installs what the checks need, such as `npm ci`: a run's worktree starts without `node_modules`. It runs before every gate, so it must work twice. | none                |
 | `gateFiles`           | `--gate-file`      | More files a run may not change, such as scripts your checks call.                               | none                |

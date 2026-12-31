@@ -31,6 +31,7 @@ import { type RunState, STATE_VERSION } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { gitProgram } from "../../src/git.js";
 import { lockPath } from "../../src/lock.js";
+import { swapPath } from "../../src/work-tree-files.js";
 import {
   configLines,
   driverRepo,
@@ -45,6 +46,7 @@ import {
   runCli,
   stepTrace,
   stopShown,
+  swapLines,
   TEST_COVERAGE,
   TEST_LCOV,
   testFirstLines,
@@ -149,6 +151,46 @@ const TRACKED_REPORT_STOP = (reports: string) => ({
   stop: "blocked-at-entry",
   cause: "gate-changed-files-at-entry",
   step: `entry gate "true": ${reports} changed by the command`,
+});
+
+test("resume removes the base tree a swap check left when its driver was killed, and runs the swap check again", async () => {
+  const runner = fileURLToPath(new URL("../support/fake-test-runner.mjs", import.meta.url));
+  const tests = `${shellQuote(process.execPath)} ${shellQuote(runner)} junit.xml`;
+  const repo = driverRepo({
+    ".gitignore": `${TEST_COVERAGE}\njunit.xml\n`,
+    "code.txt": "ok\n",
+    "test/base.test.mjs":
+      'import assert from "node:assert/strict";\n\ntest("base", () => {\n  assert.equal(1, 1);\n});\n',
+  });
+  onTestFinished(repo.cleanup);
+  const stub = writeScenario({ steps: [{ write: "code.txt", content: "fixed\n" }] });
+  onTestFinished(stub.cleanup);
+  const ports = fixturePorts(repo);
+  const run = fixtureRun(repo, {
+    agent: stubAgentCommand(stub.path),
+    gates: [tests],
+    junit: ["junit.xml"],
+    testFirst: "never",
+  });
+  // Steps: 1 entry, 2 the check at entry, 3 build, 4 gate, 5 check, 6 the swap check, killed as it starts.
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 6, "at-start") })).rejects.toThrow(Killed);
+  expect(readRunState(repo, run.id).inFlight).toMatchObject({ kind: "swap", seq: 6, pid: null });
+  // What a driver killed with SIGKILL during the base run leaves: the base tree beside the worktree.
+  const left = join(swapPath(run.root), "pharn-guard-swap-left", "base");
+  mkdirSync(left, { recursive: true });
+  writeFileSync(join(left, "code.txt"), "ok\n");
+
+  const resumed = await resumeRun(run.id, fixturePorts(repo));
+  expect(resumed.kind).toBe("stopped");
+  if (resumed.kind !== "stopped") return;
+  expect(resumed.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+  expect(resumed.state.swap).toMatchObject({ kind: "checked", result: "not-applicable" });
+  expect(existsSync(swapPath(run.root))).toBe(false);
+  const worktrees = repo
+    .git("worktree", "list", "--porcelain")
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "));
+  expect(worktrees).toEqual([`worktree ${repo.dir}`, `worktree ${run.root}`]);
 });
 
 test("resume goes on when the driver removed a tracked coverage report and died before the command", async () => {
@@ -596,7 +638,7 @@ describe("a squash that fails", () => {
         `not squashed: pharn-loop resume ${id}\n` +
           // `git branch -D` writes it.
           "git directory: written since the run's first agent turn: config: read them before you run git here, a push included\n" +
-          `${testIntegrityLines(state)}${gateSandboxLine(state)}${configLines(state)}${testFirstLines(state)}`,
+          `${testIntegrityLines(state)}${gateSandboxLine(state)}${configLines(state)}${testFirstLines(state)}${swapLines(state)}`,
       ),
     ).toBe(true);
     expect(result.stderr).toContain(
@@ -833,6 +875,7 @@ describe("pharn-loop resume, in process", () => {
       phase: "build",
       stop: null,
       squash: null,
+      swap: null,
       driverPid: sleeper.pid,
       driverStart: processStart(sleeper.pid),
     });

@@ -55,7 +55,7 @@
 | pharn-guard at a pinned version after the project's commands, with the base | built ([test](./test/driver/gate.test.ts)) |
 | The gate's and the loop's configuration read from the base commit         | built ([test](./test/driver/config.test.ts)) |
 | Test integrity in block mode with the strict policy: a deleted, skipped or loosened test is red | built ([test](./test/driver/test-integrity.test.ts)) |
-| Swap check: the run's new tests must fail on the base code                | planned |
+| Swap check: a run whose new and changed tests all pass on the base code too stops for a person, where [it can run them](./docs/gate.md#the-swap-check) | built ([test](./test/driver/swap.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | Test-first: a test turn whose tests the driver sees fail before the build | built ([test](./test/driver/test-first.test.ts)) |
 | A changed gate command, a package script it or the setup command calls, a file the setup command reaches, an install script of any `package.json` the setup command's install runs, in a checked-out submodule too, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | A coverage report counts only when it was written for the files the run changed, not copied from the base, and names them as the commit does | built ([test](./test/driver/coverage-copy.test.ts)) |

@@ -452,6 +452,27 @@ test("a signal that stops the driver ends what the step left in a session of its
   await waitFor(() => left().every((pid) => !isAlive(pid)), "what the step left to be gone");
 });
 
+test("a signal that stops the driver ends what a node program of a step that passes signals to all started in a session of its own", async () => {
+  const dir = scratch();
+  const left = idsIn(dir);
+  // node gives what it starts no descriptor 3, and waits for this one: nothing but its parent shows whose it is.
+  const starts = `const child = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+    require("node:fs").writeFileSync("left", child.pid + "\\n");`;
+  const text = `import { runStep } from ${built("process")};
+    await runStep({ who: "the swap check", say: () => {}, argv: [process.execPath, "-e", process.argv[1]], cwd: ".",
+      env: process.env, stdin: "ignore", output: () => {}, onStart: () => {}, signalsAll: true });`;
+  const driver = spawn(process.execPath, ["--input-type=module", "-e", text, starts], {
+    cwd: dir,
+    env: isolatedGitEnv(),
+    stdio: "ignore",
+  });
+  const ended = new Promise((resolve) => driver.on("exit", (_, signal) => resolve(signal)));
+  await waitFor(() => left().length > 0, "the process to write its id");
+  driver.kill("SIGTERM");
+  expect(await ended).toBe("SIGTERM");
+  await waitFor(() => left().every((pid) => !isAlive(pid)), "what the step started to be gone");
+});
+
 describe.runIf(LINUX)("on Linux", () => {
   test("a step has a limit on file locks of its own, and the driver has none", async () => {
     const dir = scratch();

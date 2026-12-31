@@ -21,7 +21,9 @@ codes, from fields it checked against a schema, and from Git. It never asks a mo
 5. **Gate.** The worktree is reset to that commit. Your checks run, then Pharn Guard.
 6. **Red?** The agent gets the task again with what failed. Steps 4 to 6 repeat until the gate is green or
    the run has used its limit, 3 agent turns by default.
-7. **Green?** The run's commits become one commit on its branch. Nothing is pushed.
+7. **Do the tests see the change?** The tests the run changed are run on the old code. If they all pass there
+   too, the run stops for you ([the swap check](./gate.md#the-swap-check)).
+8. **Green.** The run's commits become one commit on its branch. Nothing is pushed.
 
 ## The test comes first
 

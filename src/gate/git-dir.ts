@@ -44,6 +44,25 @@ const SETTINGS = `[core]
 \tlogAllRefUpdates = false
 `;
 
+/** SETTINGS for a git directory that a commit is checked out from: git's own refusals of a path stay on. */
+const checkoutSettings = (ignoreCase: boolean): string => `[core]
+\tattributesFile = ${devNull}
+\tignoreCase = ${ignoreCase}
+\tlogAllRefUpdates = false
+`;
+
+/** What a git directory that a commit is checked out from needs besides, for the swap check's base tree. */
+export interface CheckoutFrom {
+  /** Whether the file system the commit is checked out on takes two names in another letter case for one. */
+  ignoreCase: boolean;
+  /**
+   * The names of the filters that the run recorded: a checkout that meets a file in one of them fails. No filter is set up
+   * here, and git would else write the pointer or the encrypted bytes that the commit holds in the file's place, with no
+   * word, for the tests to read (CORE-1369 has the run's own checkouts convert them).
+   */
+  filters: readonly string[];
+}
+
 /** A git directory made for one check. */
 export interface GitDir {
   /** Its path. */
@@ -58,9 +77,16 @@ export interface GitDir {
  * Makes the git directory of a check of the work tree whose top is `cwd`, outside the repository: its HEAD is the
  * commit HEAD names now, and its index holds that commit's tree. `repository` is the absolute path of the git directory
  * where the squash reads the run's commits. Throws, with git's message, when git cannot make it, and throws without
- * making anything when git reads the work tree through another git directory than `repository`.
+ * making anything when git reads the work tree through another git directory than `repository`. With `checkout`, a commit
+ * can be checked out from it too, into a worktree of its own: that worktree's record is in this directory, never in the
+ * repository's, and git refuses there the paths it refuses everywhere, such as `git~1`.
  */
-export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository: string): GitDir {
+export function makeGitDir(
+  inherited: NodeJS.ProcessEnv,
+  cwd: string,
+  repository: string,
+  checkout: CheckoutFrom | null = null,
+): GitDir {
   // Three lines: the format of the objects' ids, the git directory the repository's worktrees share, whose path may
   // itself hold a line break, and HEAD's commit.
   const asked = ["rev-parse", "--show-object-format", "--path-format=absolute", "--git-common-dir", "HEAD"];
@@ -98,7 +124,16 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository
     readGit(dir, own, ["init", "--quiet", "--bare", "--template=", `--object-format=${format}`, dir]);
     // The commits a shallow clone was cut at: git would look for their parents, which the clone does not hold.
     if (existsSync(join(repository, "shallow"))) copyFileSync(join(repository, "shallow"), join(dir, "shallow"));
-    appendFileSync(join(dir, "config"), SETTINGS);
+    appendFileSync(join(dir, "config"), checkout === null ? SETTINGS : checkoutSettings(checkout.ignoreCase));
+    for (const name of checkout?.filters ?? []) {
+      // git finds the names it is given here as they are: they come from a configuration git read.
+      for (const [key, value] of [
+        ["smudge", "exit 1"],
+        ["required", "true"],
+      ] as const) {
+        readGit(dir, own, ["config", "--file", join(dir, "config"), `filter.${name}.${key}`, value]);
+      }
+    }
     // The work tree by the name a program started in it gets: `cwd` can name it in another letter case or Unicode form,
     // and the absolute paths of a coverage report would then match no file. Asked through this directory, since a turn
     // can set `core.worktree` in the repository's.

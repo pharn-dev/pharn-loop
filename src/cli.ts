@@ -32,6 +32,8 @@ import {
   MAX_AGENT_TIMEOUT_MS,
   MAX_QUESTIONS,
   type RunState,
+  SWAP_OUTCOMES,
+  type SwapOff,
   TEST_FIRST_MODES,
   type TestFirstMode,
   type TestFirstOff,
@@ -84,6 +86,7 @@ import {
   replacedObjects,
   writtenSince,
 } from "./gate/shown.js";
+import { createSwapPort, FILTERED_FILE, NOT_ONE_COMMAND } from "./gate/swap.js";
 import {
   createGateChangesPort,
   createWatchAfterSetupPort,
@@ -177,7 +180,7 @@ import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type T
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
-import { asidesOf, markIdle, removeStamp, touchedSince } from "./work-tree-files.js";
+import { asidesOf, markIdle, removeStamp, removeSwap, touchedSince } from "./work-tree-files.js";
 import {
   foldsLetterCase,
   placeRefusal,
@@ -401,6 +404,12 @@ summary says when it is off and why. A test turn that changes another file, or w
 stops the run needs-person. The build turn may edit the tests; after a green check pharn-guard
 checks the build once more against the test turn's commit, so a test the build deleted, skipped or
 left with no assertion is red.
+
+After the last green check, pharn-guard's swap check runs the tests the run added or changed on
+the starting commit's code, with the test command: vitest, jest or pytest, as one command, whose
+--junit report says which file each test is in. Tests that all pass there do not detect the
+change: the run stops needs-person. Its other results end the run green, and the summary names
+each, or why the check did not run.
 
 --setup runs in the run's worktree before the gate, to install what the gate needs: at entry, and
 again before each round after an agent turn, which starts from the turn's commit alone, with every
@@ -2490,6 +2499,8 @@ async function cleanOne(
     if (state.squash !== null && unfinished.squashed !== state.squash) {
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
     }
+    // A swap check that was killed may have left its base tree beside the worktree.
+    removeSwap(state.root);
     git.removeWorktree(root, state.root);
     removeStamp(state.root);
     io.stdout(`removed the worktree ${state.root}\n`);
@@ -2771,6 +2782,9 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
       run: (request) => createCheckPort(env, context.pharnGuard ?? pharnGuardArgv(), commonDir).run(request),
       clear: clearCoverage,
     },
+    swap: {
+      run: (request) => createSwapPort(env, context.pharnGuard ?? pharnGuardArgv(), commonDir).run(request),
+    },
     store,
     commit: (root, branch, message, conversions, before, programs, unlisted, ledTo) => {
       const place = { root: commonDir, branch };
@@ -2926,7 +2940,8 @@ export function whereLines(state: RunState, git: Git, root: string, holder: numb
     testIntegrityLines(state) +
     gateSandboxLine(state.gateSandbox, state.base) +
     configLines(state, git, root) +
-    testFirstLines(state, git, root)
+    testFirstLines(state, git, root) +
+    swapLines(state)
   );
 }
 
@@ -3292,7 +3307,8 @@ const TEST_FIRST_OFF_LINES: Readonly<Record<TestFirstOff, string>> = {
 /**
  * The lines of a run's summary about test-first, once it is settled: off and why, or red and how, with the test files
  * the run changed after the test turn, read up to the squash or the last commit a step recorded. Nothing before then.
- * A red test turn is reported under its own name and never as a swap proof (PL2.3).
+ * A red test turn is reported under its own name and never as a swap proof: the swap check's result has its own line
+ * (`swapLines`).
  */
 function testFirstLines(state: RunState, git: Git, root: string): string {
   const result = state.testFirst.result;
@@ -3310,6 +3326,38 @@ function testFirstLines(state: RunState, git: Git, root: string): string {
   } catch (error) {
     return `${line}tests changed after the test turn: cannot be read: ${escapeControlCharacters(messageOf(error))}\n`;
   }
+}
+
+/** How a run's summary says why the swap check did not run. */
+const SWAP_OFF_LINES: Readonly<Record<SwapOff, string>> = {
+  "no-test-command": "no test command",
+  "not-one-command": NOT_ONE_COMMAND,
+  "filtered-file": FILTERED_FILE,
+};
+
+/** Said when a lockfile changed and the tests ran on the base: the driver decides nothing from it. */
+const SWAP_DEPENDENCIES =
+  "swap dependencies: a lockfile changed, and the old code ran with the run's installed packages\n";
+
+/**
+ * The lines of a run's summary about the swap check, once the run settled it: off and why, or pharn-guard's result,
+ * its reason, and how many of its test cases had each outcome on the base, in pharn-guard's words; then that a lockfile
+ * changed, when tests ran there; then where its report is. Nothing before then.
+ */
+function swapLines(state: RunState): string {
+  const swap = state.swap;
+  if (swap === null) return "";
+  if (swap.kind === "off") return `swap: off, ${SWAP_OFF_LINES[swap.why]}\n`;
+  const counted = SWAP_OUTCOMES.filter((outcome) => swap.outcomes[outcome] > 0).map(
+    (outcome) => `${swap.outcomes[outcome]} ${outcome}`,
+  );
+  const cases =
+    counted.length === 0 ? "" : `; on the base: ${counted.join(", ")}${swap.truncated ? ", and more not listed" : ""}`;
+  let lines = `swap: ${swap.result}${swap.reason === null ? "" : ` (${swap.reason})`}${cases}\n`;
+  if (counted.length > 0 && swap.lockfileChanged) lines += SWAP_DEPENDENCIES;
+  const report = state.steps.findLast((step) => step.kind === "swap")?.report ?? null;
+  if (report !== null) lines += `swap report: ${escapeControlCharacters(report)}\n`;
+  return lines;
 }
 
 /**

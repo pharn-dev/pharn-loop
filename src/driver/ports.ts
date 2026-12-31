@@ -6,6 +6,8 @@ import type {
   GateWatch,
   GitSetting,
   PersonFix,
+  SwapNotStarted,
+  SwapSummary,
   TestCounts,
   Usage,
 } from "./state.js";
@@ -277,6 +279,61 @@ export interface CheckPort {
 }
 
 /**
+ * The swap check after the run's last green check: the tests the run added or changed, run on the base code. The port
+ * that the command line builds knows the tool and builds its command from these fields: no other text of the run reaches
+ * it. `command` is the test command, as the gate runs it.
+ */
+export interface SwapRequest extends ProcessRequest {
+  /** The commit the run started from: its code is the base the tests run on. */
+  base: string;
+  /** The JUnit XML files the test command writes, relative to `cwd`: the head's results, and where the base run writes. */
+  junit: readonly string[];
+  /** Directories, relative to `cwd`, put first on the test command's PATH, as for the gate commands. */
+  path: readonly string[];
+  /** Where the check's report goes. */
+  reportPath: string;
+  /** The base run's time limit: the test command's, measured at entry. */
+  baseTimeoutMs: number;
+  /** The step's time limit. A check past it is killed with every process it started. */
+  timeoutMs: number;
+  /** The sandbox the test command runs in on the base, as `GateRequest.sandbox` says, or null for none. */
+  sandbox: { sandbox: GateSandbox; pinned: FileStats } | null;
+  /**
+   * The filters the run recorded: a base that keeps a file in one of them cannot be checked out for this check, and a run
+   * that changed a file in one is not checked.
+   */
+  conversions: Conversions;
+}
+
+/**
+ * How the swap check ended. `swap` is its report as the port validated it against the values pharn-guard defines, or
+ * null when it wrote none that validates; the driver decides from its result alone, and never reads the report.
+ * `off` says why the port started nothing, and the result then holds no exit code; null when it started pharn-guard or
+ * could not. `failed` says what it could not do, when it was to start the check and has no end of it to read: `what` for
+ * the stop, so with no path or name that a turn can choose, and the error, where there is one. The output has it whole.
+ */
+export type SwapResult = CommandResult & {
+  report: string | null;
+  swap: SwapSummary | null;
+  off: SwapNotStarted | null;
+  failed?: SwapFailure;
+};
+
+/**
+ * What the swap port could not do, as the stop says it, and the error that kept it from it: the stop shows that one's
+ * cause or code, so an error whose message names a path has a cause that does not.
+ */
+export interface SwapFailure {
+  what: string;
+  error?: unknown;
+}
+
+/** Runs the swap check and returns how it ended. */
+export interface SwapPort {
+  run: (request: SwapRequest) => Promise<SwapResult>;
+}
+
+/**
  * The test runner's results, from the JUnit XML reports the run names. The port reads and counts them; the driver
  * decides from the counts alone.
  */
@@ -339,6 +396,7 @@ export interface Ports {
   }) => readonly string[];
   gate: GatePort;
   check: CheckPort;
+  swap: SwapPort;
   store: Store;
   /**
    * Commits every change in the work tree at `root`, even when there is none, with the filters `conversions` recorded

@@ -14,7 +14,14 @@ import type { RunOptions } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir, type Store } from "../../src/driver/run-store.js";
-import { type GateSandbox, isAgentTurn, parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
+import {
+  type GateSandbox,
+  isAgentTurn,
+  parseState,
+  type RunState,
+  type StepRecord,
+  SWAP_OUTCOMES,
+} from "../../src/driver/state.js";
 import { gitSettings, settingChanges } from "../../src/gate/git-settings.js";
 import { clearJunit, readJunit } from "../../src/gate/junit.js";
 import {
@@ -29,6 +36,7 @@ import {
 import { hidingRefs, refIds, refsLeft, refsOf } from "../../src/gate/refs.js";
 import { findSandbox } from "../../src/gate/sandbox.js";
 import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.js";
+import { createSwapPort, FILTERED_FILE, NOT_ONE_COMMAND } from "../../src/gate/swap.js";
 import { createGateChangesPort, createWatchAfterSetupPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
@@ -251,6 +259,7 @@ export function fixturePorts(
         }
       : gate,
     check: createCheckPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
+    swap: createSwapPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
     store: fixtureStore(repo),
     commit: (root, branch, message, conversions, before, programs, unlisted, ledTo) => {
       const place = { root: join(repo.dir, ".git"), branch };
@@ -394,13 +403,47 @@ export function whereLines(state: RunState): string {
       lines += `check report: ${last.report}\n`;
     }
   }
-  return lines + testIntegrityLines(state) + gateSandboxLine(state) + configLines(state) + testFirstLines(state);
+  return (
+    lines +
+    testIntegrityLines(state) +
+    gateSandboxLine(state) +
+    configLines(state) +
+    testFirstLines(state) +
+    swapLines(state)
+  );
 }
 
 /** The line of a run's summary about the sandbox its gate commands run in, as the command line writes it. */
 export function gateSandboxLine(state: RunState): string {
   if (state.gateSandbox === null) return `gate sandbox: off: gateSandbox is false in ${CONFIG_PATH} at ${state.base}\n`;
   return `gate sandbox: ${state.gateSandbox.kind === "bwrap" ? "bubblewrap" : "sandbox-exec"}\n`;
+}
+
+/** The lines of a run's summary about the swap check, as the command line writes them. */
+export function swapLines(state: RunState): string {
+  const swap = state.swap;
+  if (swap === null) return "";
+  if (swap.kind === "off") {
+    const why = {
+      "no-test-command": "no test command",
+      "not-one-command": NOT_ONE_COMMAND,
+      "filtered-file": FILTERED_FILE,
+    }[swap.why];
+    return `swap: off, ${why}\n`;
+  }
+  const counted = SWAP_OUTCOMES.filter((outcome) => swap.outcomes[outcome] > 0).map(
+    (outcome) => `${swap.outcomes[outcome]} ${outcome}`,
+  );
+  const more = swap.truncated ? ", and more not listed" : "";
+  const cases = counted.length === 0 ? "" : `; on the base: ${counted.join(", ")}${more}`;
+  const report = state.steps.findLast((step) => step.kind === "swap")?.report ?? null;
+  return (
+    `swap: ${swap.result}${swap.reason === null ? "" : ` (${swap.reason})`}${cases}\n` +
+    (counted.length > 0 && swap.lockfileChanged
+      ? "swap dependencies: a lockfile changed, and the old code ran with the run's installed packages\n"
+      : "") +
+    (report === null ? "" : `swap report: ${report}\n`)
+  );
 }
 
 /** The lines of a run's summary about test-first, as the command line writes them. */

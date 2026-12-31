@@ -12,7 +12,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
   needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
   setting: write `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command instead.
-- The run state is version 35 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
+- The run state is version 36 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
   [CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
@@ -27,9 +27,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619),
   [CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611),
   [CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621),
-  [CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661)): a run that an earlier version started cannot
+  [CORE-1661](https://linear.app/pharn-dev/issue/CORE-1661),
+  [CORE-685](https://linear.app/pharn-dev/issue/CORE-685)): a run that an earlier version started cannot
   be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
+- A run whose new and changed tests all pass on the starting commit's code too no longer ends green
+  ([CORE-685](https://linear.app/pharn-dev/issue/CORE-685)): it stops `needs-person
+  (tests-do-not-detect-change)`, also for a refactor and for a fix that only upgrades a package. No option turns it
+  off. It asks only where the test command is vitest, jest or pytest, as one command, and its `--junit` report says
+  which file each test is in, which jest's does with `addFileAttribute: "true"` in jest-junit
+  ([the swap check](./docs/gate.md#the-swap-check)).
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
   anything over a directory that holds a file git does not ignore, the root of the run's worktree or any
   directory above it ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
@@ -171,6 +178,20 @@ All notable changes to pharn-loop are recorded here. The format follows
   turn when the base's own report is that large, and names the size. Such a report was read before when the memory was
   enough. Have the test command measure fewer files. A real report of 1,312 files is 0.85 MB
   ([limits](./docs/LIMITS.md#the-driver-today)).
+
+### Added
+
+- The swap check ([CORE-685](https://linear.app/pharn-dev/issue/CORE-685)): after the last green check,
+  pharn-guard 0.17.0 runs the tests the run added or changed on the starting commit's code
+  (`pharn-guard test --swap-check`), in the gate's sandbox and in a temporary tree beside the run's
+  worktree. `run` and `status` name its result: `swap: proof`, `swap: no-proof (<why>)`, `swap:
+  not-applicable (<why>)`, `swap: tests-do-not-detect-change`, which stops the run, or `swap: off, <why>`,
+  and where its report is. A swap check that cannot be read stops the run `terminal (check-error)`, and the
+  stop says why. The repository gets no record of that tree. `swap dependencies:` says when a lockfile changed. This closes the
+  known gap "a new test that also passes on the base code" where the swap check can run and compare the tests. It
+  stays open for node's test runner, for a test written to fail on the base on purpose, and for forms the check does
+  not compare, such as a test beside one that cannot run there, or one in a file that is no test by pharn-guard's
+  rules ([`docs/LIMITS.md`](./docs/LIMITS.md) lists them).
 
 ### Changed
 

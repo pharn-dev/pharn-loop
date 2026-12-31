@@ -1060,13 +1060,14 @@ describe("a step whose trees git cannot copy from their content to compare them 
     });
     // The test turn writes a test, and the build turn, which finds it there, a file.
     const agent = `if [ -e a.test.js ]; then ${WRITES_FEATURE}; else echo test > a.test.js; fi`;
-    // Red after the test turn, and green on the base and after the build turn.
-    const gates = ["[ ! -e a.test.js ] || [ -e feature.txt ]"];
+    // Red after the test turn, and green on the base and after the build turn. One command, so that the swap check runs it.
+    const gates = ["sh -c '[ ! -e a.test.js ] || [ -e feature.txt ]'"];
     const run = fixtureRun(repo, { task: "t", testFirst: "auto", setup: "true", junit: ["junit.xml"], agent, gates });
     const done = await startRun(run, ports);
     expect(done.stop, ports.collected()).toMatchObject({ stop: "green" });
     const compared = done.steps.filter(({ kind }) => !kind.startsWith("check"));
-    expect(compared.map(({ kind }) => kind)).toEqual(["setup", "entry", "test", "test-run", "build", "setup", "gate"]);
+    const entered = ["setup", "entry", "test", "test-run", "build"];
+    expect(compared.map(({ kind }) => kind)).toEqual([...entered, "setup", "gate", "swap"]);
     const [, , tested, , built] = compared.map(({ commit, tree }) => ({ commit, tree }));
     const { base } = run;
     const baseTree = repo.git("rev-parse", `${base}^{tree}`).trim();
@@ -1081,13 +1082,15 @@ describe("a step whose trees git cannot copy from their content to compare them 
       { commits: [built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
+      // The swap check runs the run's tests, so what it left is compared as after a gate command.
+      { commits: [base, built?.commit], trees: [built?.tree] },
       // Once the last check passed: what git shows a person of the commit the run delivers is compared with it.
       { commits: [base, done.squash, built?.commit], trees: [built?.tree] },
     ]);
-    const [setup, entry, testTurn, testRun, build, round, later, gate, last] = copies;
+    const [setup, entry, testTurn, testRun, build, round, later, gate, swap, last] = copies;
     expect(read).toEqual({
-      gateChanges: [setup, entry, testTurn, testRun, build, later, gate],
-      changedFiles: [entry, testRun, round, later, gate],
+      gateChanges: [setup, entry, testTurn, testRun, build, later, gate, swap],
+      changedFiles: [entry, testRun, round, later, gate, swap],
       nonTestFiles: [testTurn],
       readAsShown: [last],
     });
@@ -1563,6 +1566,6 @@ function checkOf(ran: Ran): string {
  * stopped has not been squashed either.
  */
 async function plantState(ran: Ran, fields: Record<string, unknown>): Promise<void> {
-  const squash = fields.stop === null ? { squash: null } : {};
+  const squash = fields.stop === null ? { squash: null, swap: null } : {};
   writeRunState(ran.repo, { ...readRunState(ran.repo, ran.id), ...squash, ...fields } as RunState);
 }

@@ -114,6 +114,7 @@ describe("the test turn", () => {
       "gate",
       "check",
       "check-tests",
+      "swap",
     ]);
     expect(testTurnPaths(repo, state)).toEqual(["test/slug.test.mjs"]);
     expect(testTurnPaths(repo, state).every(isTestFile)).toBe(true);
@@ -220,7 +221,9 @@ describe("the test turn", () => {
     expect(state.stop?.stop).toBe("green");
     expect(state.testFirst.result).toMatchObject({ kind: "red", assertion: 0, missing: 1 });
     expect(ran.stdout).toContain("testFirst: red, 1 because the code under test does not exist yet\n");
-    expect(`${ran.stdout}${ran.stderr}`).not.toContain("swap");
+    // The swap check's result has its own line, from pharn-guard (here the fake's): the test turn's red is never it.
+    expect(`${ran.stdout}${ran.stderr}`).not.toContain("swap: proof");
+    expect(ran.stdout).toContain("swap: not-applicable (no-changed-test)\n");
   });
 
   test("that answers the task has no behaviour to test is not committed, and the run goes on to the build turn", async () => {

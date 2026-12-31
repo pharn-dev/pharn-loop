@@ -1,4 +1,4 @@
-import { CHECK_TIMEOUT_MS, gateTimeoutMs } from "./gate-timeout.js";
+import { CHECK_TIMEOUT_MS, gateTimeoutMs, swapTimeoutsMs } from "./gate-timeout.js";
 import {
   isAgentTurn,
   type PersonFix,
@@ -7,6 +7,9 @@ import {
   type Step,
   type StepKind,
   type StepRecord,
+  type SwapNotStarted,
+  type SwapSettled,
+  type SwapSummary,
   type TestCounts,
   type TestFirstResult,
 } from "./state.js";
@@ -119,7 +122,27 @@ import { type Cause, stopReason } from "./stops.js";
 //   C1t check, a red test turn              0                      check-tests: the check against its commit
 //   C0r entry check                         1, other errors        blocked-at-entry (base-red)
 //   C0m entry check                         no coverage report     blocked-at-entry (coverage-missing)
-//   C1  check or check-tests                0                      green (gate-passed)
+//   C1  check or check-tests                0                      the swap check (SW1), or green with it off (SW0)
+//   SW0 C1, and no test command                                    green (gate-passed), swap off (no-test-command)
+//   SW1 C1, and a test command                                     swap: the changed tests on the base
+//   SW2 swap                                not started: not one   green (gate-passed), swap off (not-one-command,
+//                                           command, or a changed  filtered-file)
+//                                           file Git LFS or
+//                                           git-crypt keeps
+//   SW3 swap                                0, a validated report: green (gate-passed), swap checked
+//                                           proof, no-proof or
+//                                           not-applicable
+//   SW4 swap                                0, a validated report: needs-person (tests-do-not-detect-change)
+//                                           tests-do-not-detect-change
+//   SW5 swap                                any other, killed,     terminal (check-error), with why
+//                                           cannot be spawned
+//   SW6 swap                                any but SW2 and one    needs-person (gate-command-changed)
+//                                           not spawned, and the
+//                                           work tree changes the
+//                                           gate's definition
+//   SW7 swap                                the same, and it       needs-person (gate-changed-files)
+//                                           changed or wrote a
+//                                           file, or moved HEAD
 //   C2p check                               1, asks for a person   needs-person (review-requested, split-requested)
 //   C2  check                               1, iteration < cap     fix, iteration + 1
 //   C2  check                               1, iteration = cap     cap (iteration-cap)
@@ -249,6 +272,21 @@ import { type Cause, stopReason } from "./stops.js";
 // stops the run before any agent turn. A round that leaves no coverage report is never green: the report is removed
 // before each round, the port says so without starting the tool, on the base it blocks the run, later it is red.
 //
+// The swap check (SW). After the last green check, the one against the test turn's commit when the test turn was red, the
+// run's added or changed tests run on the base code: pharn-guard's swap check, in the mode where the loop's own gate
+// already ran them on the head. It needs the test command, the one the entry round finds whatever testFirst says; without
+// one the swap check is off and the run is green (SW0). The swap port says, without starting anything, when the test
+// command is not one command that test files can be added to, or when the run changed a file that Git LFS or git-crypt
+// keeps: off again, with the reason, green (SW2). Otherwise the port validates pharn-guard's report, and the driver
+// decides from its result alone, a value of a closed list that pharn-guard defines:
+// `tests-do-not-detect-change`, the tests ran on the base and all passed, stops the run for a person (SW4); `proof`,
+// `no-proof` and `not-applicable` end it green, and the summary names them (SW3). The loop judges no test itself. A swap
+// check that exits otherwise, is killed, or writes no report that validates is an error of the check (SW5), and the stop
+// says which: the run is never green on a check that did not end. The step runs the tests the run wrote after every
+// other judge has ended, and the run delivers the commit HEAD names after it: so what it left in the run's work tree is
+// compared as a gate command's is, before its result counts (SW6, SW7). A result pharn-guard gives can be forged by a
+// test written to fail on the base, so `proof` is shown and never a reason to pass.
+//
 // Three stops do not come from an exit code. When the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
 // So does a turn whose history git cannot read. E19 takes the same cause from a git fact the driver read, not from an
@@ -352,6 +390,15 @@ export interface StepOutcome {
    * off the disk counts as not checked out; empty for any other step and when there is none. Only counted, never read.
    */
   notCheckedOut: readonly string[];
+  /**
+   * For the swap check, its report as the swap port validated it; null when there is none that validates, and for any
+   * other step.
+   */
+  swap: SwapSummary | null;
+  /** Why the swap port started nothing, when the step was the swap check and it did not; null otherwise. */
+  off: SwapNotStarted | null;
+  /** In one line, what kept the swap check from an end that can be read, for its stop: shown, never read. Null for none. */
+  why: string | null;
 }
 
 /** The most entries of a turn's gate changes a stop names; the rest are counted. */
@@ -398,13 +445,19 @@ export function currentStep(state: RunState): Step {
         command: state.checker.command,
         timeoutMs: CHECK_TIMEOUT_MS,
       };
+    case "swap":
+      return {
+        kind: "swap",
+        iteration: state.iteration,
+        command: gateAt(state, testCommand(state)),
+        timeoutMs: swapLimits(state).step,
+      };
     case "test":
     case "build":
     case "fix":
       return { kind: state.phase, iteration: state.iteration, command: state.agent, timeoutMs: state.agentTimeoutMs };
     case "test-run": {
-      const index = state.testFirst.command;
-      if (index === null) throw new Error(`run ${state.id} has no test command`);
+      const index = testCommand(state);
       return {
         kind: "test-run",
         iteration: 0,
@@ -518,7 +571,7 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
       if (step.kind === "check" && state.testFirst.result?.kind === "red") {
         return { ...state, phase: "check-tests", gateIndex: 0, round: [] }; // C1t
       }
-      return stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`); // C1
+      return afterChecks(state); // C1
     }
     if (!timedOut && exitCode === CHECK_RED) {
       const red = `${where}: ${JSON.stringify(step.command)} exited ${exitCode}`;
@@ -528,6 +581,7 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     }
     return stopRun(state, "check-error", stepName(step)); // C3
   }
+  if (step.kind === "swap") return afterSwap(state, step, outcome);
   if (exitCode === null || (!timedOut && cannotStart(exitCode))) return stopRun(state, "gate-error", stepName(step)); // E4
   if (changesGate(outcome)) {
     const cause = step.kind === "entry" ? "gate-changed-at-entry" : "gate-command-changed";
@@ -617,6 +671,59 @@ function afterEntry(state: RunState): RunState {
   }
   if (mode === "auto" && entryTests === 0) return startBuild(state, { kind: "off", why: "no-test-ran" });
   return { ...state, phase: "test", iteration: 0, gateIndex: 0, round: [] };
+}
+
+/**
+ * The state after the run's last green check: the swap check when the entry round found the test command (SW1), else
+ * green with the swap check off (SW0).
+ */
+function afterChecks(state: RunState): RunState {
+  if (state.testFirst.command === null) return gatePassed(state, { kind: "off", why: "no-test-command" }); // SW0
+  return { ...state, phase: "swap", gateIndex: 0, round: [] }; // SW1
+}
+
+/** The state after the swap check. */
+function afterSwap(state: RunState, step: Step, outcome: StepOutcome): RunState {
+  const { exitCode, timedOut, swap } = outcome;
+  if (outcome.off !== null) return gatePassed(state, { kind: "off", why: outcome.off }); // SW2
+  if (exitCode === null) return stopRun(state, "check-error", stepName(step), outcome.why ?? undefined); // SW5
+  if (changesGate(outcome)) {
+    return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome)); // SW6
+  }
+  if (changedByCommand(outcome)) return stopRun(state, "gate-changed-files", changedStep(step, outcome)); // SW7
+  if (timedOut || exitCode !== 0 || swap === null) {
+    const how = timedOut
+      ? `it was killed at its limit of ${duration(step.timeoutMs ?? 0)}`
+      : exitCode !== 0
+        ? `it exited ${exitCode}`
+        : "it wrote no report that can be read";
+    return stopRun(state, "check-error", stepName(step), how); // SW5
+  }
+  const checked: SwapSettled = { kind: "checked", ...swap };
+  if (swap.result === "tests-do-not-detect-change") {
+    return { ...stopRun(state, "tests-do-not-detect-change", `${stepName(step)}: ${swap.result}`), swap: checked }; // SW4
+  }
+  return gatePassed(state, checked); // SW3
+}
+
+/** The run stopped green, the gate passed, with the swap check ended as `swap` says. */
+function gatePassed(state: RunState, swap: SwapSettled): RunState {
+  return { ...stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`), swap };
+}
+
+/** The index of the run's test command in its gate commands. Throws when the entry round found none. */
+function testCommand(state: RunState): number {
+  const index = state.testFirst.command;
+  if (index === null) throw new Error(`run ${state.id} has no test command`);
+  return index;
+}
+
+/**
+ * The limits of the swap check: the base run's, the test command's limit measured at entry, and the step's, with the
+ * check's own time on top (gate-timeout.ts).
+ */
+export function swapLimits(state: RunState): { base: number; step: number } {
+  return swapTimeoutsMs(limitAt(state, "gate", testCommand(state)));
 }
 
 /** The build turn, iteration 1, with test-first ended as `result` says. */
@@ -842,6 +949,7 @@ export function stepName(step: Step): string {
         ? `entry check ${JSON.stringify(step.command)}`
         : `check ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
     "check-tests": `check ${JSON.stringify(step.command)} against the test turn (iteration ${step.iteration})`,
+    swap: `swap check of ${JSON.stringify(step.command)} on the base (iteration ${step.iteration})`,
     test: "test turn",
     "test-run": `tests ${JSON.stringify(step.command)} after the test turn`,
     build: `build (iteration ${step.iteration})`,

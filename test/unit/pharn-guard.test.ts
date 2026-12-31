@@ -113,11 +113,11 @@ describe("every call of pharn-guard in src/", () => {
     .filter((name) => name.endsWith(".ts"))
     .map((name) => ({ name: name.split(sep).join("/"), code: codeOnly(readFileSync(join(SRC, name), "utf8")) }));
 
-  test("starts the pinned pharn-guard only as the check port or the version probe", () => {
+  test("starts the pinned pharn-guard only as the check port, the swap port or the version probe", () => {
     const uses = files.flatMap(({ name, code }) =>
       [...code.matchAll(/(\w+)\((?:[^()]|\(\))*?\bpharnGuardArgv\(\)/g)].map((match) => `${name}: ${match[1]}`),
     );
-    expect(uses.sort()).toEqual(["cli.ts: createCheckPort", "cli.ts: installedVersion"]);
+    expect(uses.sort()).toEqual(["cli.ts: createCheckPort", "cli.ts: createSwapPort", "cli.ts: installedVersion"]);
     // No other file names it, nor the program a test puts in its place.
     const naming = files.filter(({ code }) => code.includes("pharnGuardArgv") || code.includes("pharnGuard ??"));
     expect(naming.map(({ name }) => name).sort()).toEqual(["cli.ts", "gate/pharn-guard.ts"]);
