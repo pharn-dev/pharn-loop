@@ -12,12 +12,14 @@ const CLAUDE_KEYS = [
   "awsCredentialExport",
   "gcpAuthRefresh",
   "otelHeadersHelper",
+  "proxyAuthHelper",
   "env",
   // A project plugin can declare a language server. Its manifest can live outside the worktree.
   "enabledPlugins",
   "extraKnownMarketplaces",
   "additionalMarketplaces",
 ];
+const CODEX_KEYS = ["hooks", "mcp_servers", "plugins", "marketplaces"];
 const MAX_BYTES = 1024 * 1024;
 
 function settingsText(path: string): string {
@@ -61,7 +63,7 @@ function problem(root: string, dir: string, files: readonly string[]): string | 
       if (!table || (!toml && repeatedKeys(text).length !== 0)) {
         return `"${name}" must be a JSON object with no repeated keys`;
       }
-      const key = (toml ? ["hooks", "mcp_servers"] : CLAUDE_KEYS).find((key) => Object.hasOwn(table, key));
+      const key = (toml ? CODEX_KEYS : CLAUDE_KEYS).find((key) => Object.hasOwn(table, key));
       if (key) return `"${name}" sets "${key}", which ${risk}: remove that project setting before running`;
     }
     return null;

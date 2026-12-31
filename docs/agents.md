@@ -119,10 +119,10 @@ adapter checks the run's worktree and the main checkout when Git identifies one.
 `resume`, on `answer` and before each turn, even if you have accepted host execution.
 
 - **Claude Code** refuses `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`,
-  `otelHeadersHelper`, `env`, `enabledPlugins`, `extraKnownMarketplaces` and `additionalMarketplaces`
-  in either `.claude/settings.json` or `.claude/settings.local.json`.
-- **Codex** refuses `.codex/hooks.json` and the top-level `hooks` and `mcp_servers` keys in
-  `.codex/config.toml`.
+  `otelHeadersHelper`, `proxyAuthHelper`, `env`, `enabledPlugins`, `extraKnownMarketplaces` and
+  `additionalMarketplaces` in either `.claude/settings.json` or `.claude/settings.local.json`.
+- **Codex** refuses `.codex/hooks.json` and the top-level `hooks`, `mcp_servers`, `plugins` and
+  `marketplaces` keys in `.codex/config.toml`.
 
 A key alone suffices. This includes an empty environment, a disabled plugin or server and a hook
 you have never trusted. The adapter does not predict which command will run. It leaves your personal

@@ -3367,8 +3367,9 @@
   - **Planned ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).** The named adapters refuse
     [these settings](./agents.md#project-settings) before entry and before another turn, regardless of trust.
     The [measurement](../measurements/agent-settings.md) covers macOS. Linux is untested for these refusals.
-    The plugin language server did not demonstrate activation, so the check conservatively refuses project
-    plugin declarations. A refusal does not establish that the command would have run.
+    With proxy authentication enabled, Claude Code ran the edited `proxyAuthHelper` in the same session.
+    The tests did not confirm activation of Claude Code's plugin language server or the Codex plugin's
+    MCP server. Both adapters conservatively refuse project plugin and marketplace settings.
   - The check reads the files on disk in the run's worktree and the main checkout identified by a common
     directory named `.git`. Even a local file there can block a run. It refuses links, special files,
     unreadable settings, JSON with duplicate keys and settings it cannot parse as UTF-8 JSON or TOML

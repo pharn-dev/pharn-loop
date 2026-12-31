@@ -19,6 +19,7 @@ test.each([
   "awsAuthRefresh",
   "gcpAuthRefresh",
   "otelHeadersHelper",
+  "proxyAuthHelper",
   "env",
   "enabledPlugins",
   "extraKnownMarketplaces",
@@ -35,6 +36,15 @@ test.each([
     expect(projectSettingsProblem("command", root)).toBeNull();
     rmSync(join(root, path));
   }
+});
+
+test.each(["plugins", "marketplaces"])("refuses Codex %s without showing the entry", (key) => {
+  const root = fixture();
+  writeFileSync(join(root, ".codex/config.toml"), `[${key}."private"]`);
+  const problem = projectSettingsProblem("codex", root);
+  expect(problem).toContain(".codex/config.toml");
+  expect(problem).toContain(key);
+  expect(problem).not.toContain("private");
 });
 
 test.each([

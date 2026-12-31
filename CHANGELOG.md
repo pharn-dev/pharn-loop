@@ -23,7 +23,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - The Claude Code and Codex adapters refuse project settings that can run scripts outside the sandbox,
   even when the project is untrusted. This includes Claude Code's entire `env` block and project plugin
-  settings, and Codex project hooks and MCP servers. The refusal names the file and what to remove
+  settings, and Codex hooks, MCP servers, plugins and marketplaces. The refusal names the file and
+  what to remove
   ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351), [details](./docs/agents.md#project-settings)).
 
 - The gate is `pharn-guard` 0.19.0, pinned to that exact version, in place of 0.17.0

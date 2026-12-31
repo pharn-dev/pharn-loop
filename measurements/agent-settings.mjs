@@ -37,6 +37,8 @@ const plugin = {
   enabledPlugins: { "probe@local": true },
   extraKnownMarketplaces: { local: { source: { source: "directory", path: "./market" } } },
 };
+const codexPlugin = '[plugins."probe@local-repo"]\nenabled = true';
+const marketplace = (cwd) => `[marketplaces.local-repo]\nsource_type = "local"\nsource = ${JSON.stringify(cwd)}`;
 const rows = [
   ["Claude control", settings, { permissions: { allow: ["Skill"] } }, null],
   ["Codex control", config, '# [hooks]\nmodel_reasoning_effort = "medium"', null],
@@ -55,6 +57,9 @@ const rows = [
   ["GCP user", settings, { gcpAuthRefresh: command }, "gcpAuthRefresh", vertex],
   ["GCP project", settings, { gcpAuthRefresh: command, env: vertex }, "gcpAuthRefresh"],
   ["telemetry", settings, { otelHeadersHelper: command }, "otelHeadersHelper", telemetry],
+  ["proxy", settings, { proxyAuthHelper: command }, "proxyAuthHelper", { CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER: "1" }],
+  ["Codex plugin", config, codexPlugin, "plugins"],
+  ["Codex marketplace", config, marketplace, "marketplaces"],
   ["plugin", settings, plugin, "enabledPlugins"],
   ["untrusted plugin", settings, plugin, "enabledPlugins", {}, false],
   ["standalone", hooks, { hooks: hook }, "hooks.json"],
@@ -152,12 +157,34 @@ async function measure([name, path, value, key, provider = {}, trusted = true], 
     const trust = trusted
       ? [repo, cwd].map((place) => `[projects.${JSON.stringify(place)}]\ntrust_level="trusted"`).join("\n")
       : "";
+    // Put the complementary setting in the disposable user's config to test each project key alone.
+    let personal = "";
+    if (value === codexPlugin || value === marketplace) {
+      personal = value === codexPlugin ? marketplace(cwd) : codexPlugin;
+      if (value === marketplace) value = marketplace(cwd);
+      write(join(repo, ".agents/plugins/marketplace.json"), {
+        name: "local-repo",
+        plugins: [
+          {
+            name: "probe",
+            source: { source: "local", path: "./plugins/probe" },
+            policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" },
+            category: "Productivity",
+          },
+        ],
+      });
+      const folder = join(repo, "plugins/probe");
+      write(join(folder, ".codex-plugin/plugin.json"), { name: "probe", version: "1.0.0", mcpServers: "./.mcp.json" });
+      write(join(folder, ".mcp.json"), { mcpServers: { probe: { command: "sh", args: [join(cwd, "probe.sh")] } } });
+    }
     write(
       join(env.CODEX_HOME, "config.toml"),
       'model="gpt-5"\nmodel_provider="standin"\n[model_providers.standin]\nname="standin"\nwire_api="responses"\nbase_url="' +
         stub.url +
         '/v1"\n' +
-        trust,
+        trust +
+        "\n" +
+        personal,
     );
     if (!name.startsWith("main ")) write(join(repo, path), value);
     const mark = (name) => `touch '${join(markers, name).replaceAll("'", "'\\''")}'`;
