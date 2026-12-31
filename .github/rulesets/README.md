@@ -17,7 +17,7 @@ for name in main release-tags; do
   id="$(gh api repos/pharn-dev/pharn-loop/rulesets --jq ".[] | select(.name == \"$name\") | .id")"
   diff <(jq -S . ".github/rulesets/$name.json") \
     <(gh api "repos/pharn-dev/pharn-loop/rulesets/$id" |
-      jq -S '{name, target, enforcement, conditions, bypass_actors, rules}')
+      jq -S '{name, target, enforcement, conditions, bypass_actors, rules}') || echo "$name differs"
 done
 ```
 

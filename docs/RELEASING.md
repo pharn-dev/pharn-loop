@@ -41,7 +41,8 @@ stored. A maintainer runs `release.yml` by hand on `main`. It has four jobs, spl
    - Run `node scripts/release-notes.mjs X.Y.Z` (it prints the notes, or why it cannot) and
      `pnpm check` before you push. Merge it with every required check green.
    - Nothing else merges into `main` from this merge until `Release tag` is green or, when it fails, until
-     [the section on that](#when-release-tag-fails-after-the-publish) allows it. Before the run,
+     [the section on that](#when-release-tag-fails-after-the-publish) allows it. If a run fails for good
+     before the publish, nothing is released: merge the fix, then a new release PR. Before the run,
      `Release build` refuses a `HEAD` that is not `chore: release X.Y.Z (#N)`. During the run, a merge
      that changes a file under `.github/workflows/` can stop the tag after npm has the version.
 2. **Dry run.** `gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=true`. Only
