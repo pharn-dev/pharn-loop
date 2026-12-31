@@ -1,5 +1,5 @@
 // An unattended run states where it runs, and refuses the host without an explicit flag: the acceptance criteria of
-// PL2.5 (CORE-687), on the real driver. The fixture environment is a GitHub-hosted runner (`isolatedGitEnv`);
+// CORE-687, on the real driver. The fixture environment is a GitHub-hosted runner (`isolatedGitEnv`);
 // `hostEnv` takes its variables away, as a developer's machine has none of them. What the check reads is in
 // test/unit/place.test.ts; the skill's run on a host is in test/driver/init-run.test.ts.
 import { existsSync, readdirSync } from "node:fs";

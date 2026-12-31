@@ -1,5 +1,5 @@
 // A task enters the loop as an argument, a file or standard input, with its acceptance criteria: the reading and the
-// criteria of PL1.10 (CORE-699). The run itself is in test/driver/task-input.test.ts.
+// criteria of CORE-699. The run itself is in test/driver/task-input.test.ts.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

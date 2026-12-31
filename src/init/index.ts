@@ -28,7 +28,7 @@ export const MANIFEST = "package.json";
 
 /**
  * Every path init writes for `agents`, relative to the repository root: the configuration, the manifest of a Node
- * project, and each agent's files. The one list of them, for `init --check` and for the protected paths (PL13.4).
+ * project, and each agent's files. The one list of them, for `init --check` and for the protected paths (PL5.4).
  */
 export function installedPaths(agents: readonly string[], node: boolean): string[] {
   const paths = [CONFIG_PATH, ...(node ? [MANIFEST] : [])];

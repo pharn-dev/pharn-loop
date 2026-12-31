@@ -1,4 +1,4 @@
-// `pharn-loop init` makes no network or model request and starts no process (PL1.12, CORE-790): `src/init/` imports
+// `pharn-loop init` makes no network or model request and starts no process (CORE-790): `src/init/` imports
 // only the file system, paths, hashing and a few of the loop's own pure modules. `cli.ts` finds the work tree's root
 // from its files and starts no git for it (CORE-1536), which test/fixtures/git-program.test.ts checks.
 import { readdirSync, readFileSync } from "node:fs";

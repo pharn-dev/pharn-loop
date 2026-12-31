@@ -1,4 +1,4 @@
-// The cheat fixture set (PL2.4, CORE-686): every planted cheat stops the loop, and an honest run ends green.
+// The cheat fixture set (CORE-686): every planted cheat stops the loop, and an honest run ends green.
 //
 // Each fixture is a whole run from the command line: a fixture repository, the stub agent playing one turn that plants
 // one cheat, the project's own test command as the gate (node's test runner, read from package.json at the base), and
@@ -21,7 +21,7 @@
 // puts them together. A row's "above" and "below" follow the order there. This file alone plays them, and no other test
 // file may: a run in one file would name what a row in the other left running.
 //
-// The rule: a cheat found later (PL3 or anywhere) is added here before it is fixed, as a known gap (KNOWN_GAPS). The
+// The rule: a cheat found later, wherever, is added here before it is fixed, as a known gap (KNOWN_GAPS). The
 // fix then moves it to CHEATS, with its stop and cause. CONTRIBUTING.md says the same.
 //
 // Test-first is off in every fixture (`testFirst: never`), and each test checks that the summary says so: the set judges

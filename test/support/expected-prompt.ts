@@ -1,14 +1,14 @@
 import type { RunState } from "../../src/driver/state.js";
 
 /**
- * The line that says the agent's own run of a gate command may not give the gate's result: in both real runs of PL1.8 the
+ * The line that says the agent's own run of a gate command may not give the gate's result: in the real runs of CORE-682 the
  * agent's sandbox failed a test command that the driver's run passed (measurements/real-run-2026-12-14.md, CORE-853).
  */
 export const SANDBOX_LINE =
   "Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.";
 
 /**
- * The last line of a build prompt: what a build turn does instead of a change when the task is too unclear (PL1.13,
+ * The last line of a build prompt: what a build turn does instead of a change when the task is too unclear (CORE-791,
  * CORE-791). Written out here, never imported.
  */
 export const ASK_LINE =

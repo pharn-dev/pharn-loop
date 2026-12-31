@@ -1,4 +1,4 @@
-// A build turn's reply with questions (PL1.13, CORE-791): the agent port reads the whole final message as one JSON
+// A build turn's reply with questions (CORE-791): the agent port reads the whole final message as one JSON
 // object valid against schema/pharn-loop-reply.v1.json, and nothing else of it.
 import { describe, expect, test } from "vitest";
 import { questionsOf, unfenced, untestableOf } from "../../src/agents/reply.js";
@@ -59,7 +59,7 @@ describe("questionsOf", () => {
   });
 });
 
-describe("untestableOf (PL2.6)", () => {
+describe("untestableOf (CORE-795)", () => {
   test.each([
     ["the object", '{"untestable":true}'],
     ["the object in a json fence", '```json\n{"untestable": true}\n```'],

@@ -1,4 +1,4 @@
-// The cheat fixtures of test/support/coverage-copy-fixtures.ts (PL2.7, CORE-1191), each a whole run from the command
+// The cheat fixtures of test/support/coverage-copy-fixtures.ts (CORE-1191), each a whole run from the command
 // line with the stub agent and the pinned pharn-guard: a gate command copies the base commit's coverage report.
 // pharn-guard alone passes such a run, even under a coverage threshold: it counts an added line only when the report
 // records it. The driver holds the report against the one the base round wrote and does not start pharn-guard: the

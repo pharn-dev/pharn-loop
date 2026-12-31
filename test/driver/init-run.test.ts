@@ -1,4 +1,4 @@
-// The skill `pharn-loop init` installs starts a run (PL1.12, CORE-790, acceptance criterion 1): its shell block, run as
+// The skill `pharn-loop init` installs starts a run (CORE-790, acceptance criterion 1): its shell block, run as
 // an agent would run it, starts `run -` in the background with the task as standard input, and returns while the run
 // goes on. The block starts the built binary through npx, as an installed project does, so this test covers nothing:
 // the in-process tests of test/fixtures/init.test.ts do. `claude` is the fake agent; pharn-guard is the real pinned one.

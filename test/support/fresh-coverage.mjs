@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A coverage tool for driver tests whose agent changes source files: it writes an lcov report afresh for the work tree
-// as it is, as a project's tests write their coverage, so the check's stale-coverage rule (PL2.7) finds a report written
+// as it is, as a project's tests write their coverage, so the check's stale-coverage rule (CORE-1191) finds one written
 // for the run's change. Usage: node fresh-coverage.mjs <report>. Every non-blank line of each *.mjs file under src/,
 // in its working directory, is recorded as covered once.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";

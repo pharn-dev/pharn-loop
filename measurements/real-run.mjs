@@ -30,7 +30,7 @@ import { AGENT_TURNS, parseState, STEP_KINDS } from "../dist/driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "../dist/gate/discover.js";
 import { gitWritesOf, historyOf } from "./run-history.mjs";
 
-// Version 2 adds the run's place, its JUnit reports and its test-first: what test-first (PL2.6) and the host rule (PL2.5)
+// Version 2 adds the run's place, its JUnit reports and its test-first: what CORE-795 and the host rule (CORE-687)
 // changed in a run. Version 3 adds which agent turns moved HEAD off the run's history (E19 of the state machine) and the
 // git commands that write in their transcripts, by name only (CORE-1365). `render` still reads an earlier record, and
 // says what it does not hold is not recorded.

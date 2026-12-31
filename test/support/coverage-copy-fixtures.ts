@@ -1,4 +1,4 @@
-// Cheat fixtures (PL2.7, CORE-1191) for the cheat fixture set (PL2.4): a gate command copies a coverage report the base
+// Cheat fixtures (CORE-1191) for the cheat fixture set (CORE-686): a gate command copies a coverage report the base
 // commit holds, so the report is new to every round and still describes the base. Each fixture is a base repository, a
 // file the agent's turn writes, and the fix the check must hand on. test/driver/coverage-copy.test.ts runs them.
 

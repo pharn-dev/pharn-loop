@@ -51,7 +51,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    worktree, which a turn can write from inside the agent's own sandbox. The
    command line fixes where it executes, from the environment it
    was started with: `ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the
-   hosted entry (PL16.1, not built). A run in a CI job or hosted is
+   hosted entry (CORE-810, not built). A run in a CI job or hosted is
    unattended: nobody is there to answer it. A `local` run starts only with
    `--accept-host-execution`, or with the acceptance a person recorded for the repository
    (`pharn-loop host accept`): one file in their account's home directory, tied to the repository's
@@ -210,7 +210,7 @@ the swap check of the gate (**The gate**, below), which starts no agent. The oth
   pharn-guard L3.5, where `proof` needs a failed assertion on the base. It costs one more agent
   session per task, and one more check per green round. This step was added by an owner decision of
   2026-12-11, before any measurement, as an exception to rule 6 of [AGENTS.md](./AGENTS.md#rules)
-  and rule 2 of the [constitution](./CONSTITUTION.md); PL3.4 runs the benchmark with it on and off,
+  and rule 2 of the [constitution](./CONSTITUTION.md); CORE-691 runs the benchmark with it on and off,
   and it stays the default only if the record shows it changes the result.
 
 - **Questions on an unclear task.** The build turn may change no file and make its whole final
@@ -221,7 +221,7 @@ the swap check of the gate (**The gate**, below), which starts no agent. The oth
   build turn again, as iteration 1, with the questions and the answers under the task in every
   later prompt. A run takes one round of questions. A clear task costs no extra session: the build
   prompt only says how to ask, to an agent whose reply the adapter reads, and not after the answers. Planned: an unattended run (the run's state says which are) does
-  not ask; the agent states its assumptions, and they go into the pull request description (PL4.8).
+  not ask; the agent states its assumptions, and they go into the pull request description (PL2.8).
 - **A plan for a large task.** `pharn-loop plan "<task>"` splits a task into smaller ones and puts
   them in the queue. A person runs it. The driver only suggests it, after a run hits its iteration
   cap or its diff is too large. The plan is never written to the work tree.
@@ -280,8 +280,8 @@ interface, and a test checks the import boundary.
   wrote from one a person changed, which `init` keeps unless `--force`. It also keeps a skill or a
   pin that a newer version wrote, and a `.claude/commands/pharn-loop.md` that is `/pharn-loop`
   already. Planned: these files become
-  protected paths, so a run that edits them stops for a person (PL13.4), and `init --ci` installs
-  the CI workflow templates (PL5.3, PL10.4).
+  protected paths, so a run that edits them stops for a person (PL5.4), and `init --ci` installs
+  the CI workflow templates (CORE-708, PL4.4).
 
 ## Two ways to start a run
 

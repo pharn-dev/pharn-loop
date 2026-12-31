@@ -1,4 +1,4 @@
-// Pinning pharn-loop in a Node project's package.json (PL1.12, CORE-790): only the value changes, the rest of the text
+// Pinning pharn-loop in a Node project's package.json (CORE-790): only the value changes, the rest of the text
 // stays byte for byte.
 import { describe, expect, test } from "vitest";
 import { pinPackage } from "../../src/init/pin.js";

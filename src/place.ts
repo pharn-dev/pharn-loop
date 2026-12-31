@@ -18,7 +18,7 @@ import type { Place } from "./driver/state.js";
 // test`); the configuration file and every other file of the repository, at the base commit or in the work tree; the
 // run's agent, which starts after the place is fixed, cannot change the driver's environment, and whose turns never
 // read it again: `resume` and `answer` go on with the place the run's state recorded. `hosted` is never read from the
-// environment: only the hosted entry (PL16.1) will set it, and it does not exist yet, so no run is `hosted` today.
+// environment: only the hosted entry (CORE-810) will set it, and it does not exist yet, so no run is `hosted` today.
 //
 // What it cannot rule out: the variables come from whoever started the driver, and from what they let set them, such
 // as a shell profile, direnv, or the `env` of an agent's project settings when a skill starts the run from inside that

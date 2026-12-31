@@ -1,4 +1,4 @@
-// A person accepts host execution once per repository (PL1.23, CORE-1349): the acceptance criteria, on the real command
+// A person accepts host execution once per repository (CORE-1349): the acceptance criteria, on the real command
 // line. The record goes in the fixture's `home`, which stands in for the account's home directory. What a record must
 // be to count is in test/fixtures/host-acceptance.test.ts; the refusal and the flag are in test/driver/place.test.ts.
 import {

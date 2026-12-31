@@ -24,7 +24,7 @@ export const MAX_AGENT_TIMEOUT_MS = 2_147_483_647;
  * Where a run executes, one value fixed at entry and never read again: `local` on a machine a person uses, `ci` on a
  * runner a CI service gives one job and then discards, `hosted` on a runner Pharn hosts. The command line decides it
  * from its own environment before the run is made (src/place.ts says what it trusts); `hosted` comes only from the
- * hosted entry (PL16.1), which does not exist yet, so no run can have it today.
+ * hosted entry (CORE-810), which does not exist yet, so no run can have it today.
  */
 export const PLACES = ["local", "ci", "hosted"] as const;
 export type Place = (typeof PLACES)[number];

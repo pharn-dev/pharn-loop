@@ -1,4 +1,4 @@
-// Which of two exact versions is newer (PL1.12, CORE-790): an older pharn-loop's init must not move a project back.
+// Which of two exact versions is newer (CORE-790): an older pharn-loop's init must not move a project back.
 import { describe, expect, test } from "vitest";
 import { EXACT, isNewer } from "../../src/init/semver.js";
 

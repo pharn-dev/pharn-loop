@@ -1,4 +1,4 @@
-// Where a run executes and whether it is unattended (PL2.5, CORE-687): one value each, fixed at entry from the driver's
+// Where a run executes and whether it is unattended (CORE-687): one value each, fixed at entry from the driver's
 // own environment. These tests hold what the check reads and what it does not; the driver tests in
 // test/driver/place.test.ts hold what `run` does with it.
 import { readdirSync, readFileSync } from "node:fs";
@@ -38,7 +38,7 @@ describe("placementOf", () => {
     expect(placementOf(env)).toEqual({ where: "local", unattended: false });
   });
 
-  test("never reads hosted: only the hosted entry (PL16.1) will set it", () => {
+  test("never reads hosted: only the hosted entry (CORE-810) will set it", () => {
     for (const env of [GITHUB_HOSTED, {}, { PHARN_HOSTED: "1", PHARN_PLACE: "hosted", WHERE: "hosted" }]) {
       expect(placementOf(env).where).not.toBe("hosted");
     }

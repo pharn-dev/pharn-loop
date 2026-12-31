@@ -1,5 +1,5 @@
 // The fix loop: a fix turn gets only what was red in the round before it, and the loop stops green, at the cap, when only
-// a person can go on, or at the second agent timeout. The acceptance criteria of PL1.6 (CORE-680), with the stub agent,
+// a person can go on, or at the second agent timeout. The acceptance criteria of CORE-680, with the stub agent,
 // real gate commands and a fake pharn-guard whose report each test writes.
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";

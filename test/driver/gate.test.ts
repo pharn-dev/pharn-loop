@@ -1166,7 +1166,7 @@ describe("gate commands from package.json", () => {
 
   test("a script the agent rewrites in the work tree stops the run for a person before the gate runs it", async () => {
     // The gate runs the base commit's text of a discovered script, so a rewritten script would not run anyway; since
-    // PL2.1 the run does not go on to judge the turn at all (test/driver/gate-definition.test.ts).
+    // CORE-683 the run does not go on to judge the turn at all (test/driver/gate-definition.test.ts).
     const scripts = { test: `test ! -f broken.txt && ${WRITES_COVERAGE}` };
     const repo = newRepo({ "package.json": JSON.stringify({ name: "p", private: true, scripts }) });
     // The turn breaks the code and rewrites the script so that npm run test would pass.

@@ -1,4 +1,4 @@
-// What `pharn-loop init` decides from the files as they are (PL1.12, CORE-790), without a repository: the plan is pure.
+// What `pharn-loop init` decides from the files as they are (CORE-790), without a repository: the plan is pure.
 import { describe, expect, test } from "vitest";
 import { CONFIG_PATH, readConfig } from "../../src/config.js";
 import { configText, FILL_IN, keysToFill } from "../../src/init/config-file.js";

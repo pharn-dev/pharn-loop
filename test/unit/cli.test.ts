@@ -68,7 +68,7 @@ describe("main", () => {
     expect(HELP).toContain("needs-person (task-unclear)");
     expect(HELP).toContain("gate-changed-files");
     expect(HELP.replaceAll("\n", " ")).toContain("even when it puts the bytes back before it exits");
-    // The CI workflow templates are planned (PL5.3, PL10.4): no --ci until they are built.
+    // The CI workflow templates are planned (CORE-708, PL4.4): no --ci until they are built.
     expect(HELP.replaceAll("\n", " ")).toContain("One with a .git part is refused: no commit holds a file there.");
     expect(HELP).not.toContain("--ci");
   });

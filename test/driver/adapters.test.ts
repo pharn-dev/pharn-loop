@@ -1,8 +1,8 @@
 // The agent adapters: the same stub task goes through Claude Code, Codex CLI and a command template, a hung agent is
 // killed at its time limit, and usage is recorded when the agent reports it and is "unknown" otherwise. The acceptance
-// criteria of PL1.4 (CORE-678). `claude` and `codex` are played by test/support/fake-agent.mjs, which prints each
+// criteria of CORE-678. `claude` and `codex` are played by test/support/fake-agent.mjs, which prints each
 // agent's documented output and records the arguments and the standard input it was given. A Claude Code older than
-// the adapter's minimum, or whose version cannot be read, stops the run at entry (PL1.18, CORE-1189).
+// the adapter's minimum, or whose version cannot be read, stops the run at entry (CORE-1189).
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";

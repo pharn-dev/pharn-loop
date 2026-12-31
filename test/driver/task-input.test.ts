@@ -1,5 +1,5 @@
 // A task enters the loop as an argument, a file or standard input, with its acceptance criteria: the acceptance
-// criteria of PL1.10 (CORE-699), on the real driver. How the task is read and what is a criterion is in
+// criteria of CORE-699, on the real driver. How the task is read and what is a criterion is in
 // test/unit/task.test.ts.
 import {
   existsSync,

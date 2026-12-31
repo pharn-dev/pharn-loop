@@ -1,4 +1,4 @@
-// The skill `pharn-loop init` installs for each agent (PL1.12, CORE-790): one body for every agent, within its byte
+// The skill `pharn-loop init` installs for each agent (CORE-790): one body for every agent, within its byte
 // budget, holding no process to follow, and a hash that tells a file init wrote from one a person changed.
 import { describe, expect, test } from "vitest";
 import { NAMED_ADAPTERS } from "../../src/agents/index.js";
@@ -80,7 +80,7 @@ describe.each(AGENTS)("the skill of %s", (agent) => {
     expect(blocks).toHaveLength(1);
     expect(blocks[0]).toContain(`nohup npx --no pharn-loop run - >"$log" 2>&1 <<'${TASK_MARKER}' &\n`);
     expect(body).toContain("npx --no pharn-loop status <id>");
-    // A run started from a skill never runs commands on the host without a sandbox (PL2.5).
+    // A run started from a skill never runs commands on the host without a sandbox (CORE-687).
     expect(body).not.toContain("--accept-host-execution");
   });
 
