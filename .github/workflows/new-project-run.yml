@@ -107,7 +107,8 @@ jobs:
           unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY CODEX_API_KEY
           node scripts/check-new-project.mjs --real --agent "$AGENT" --out "$RUNNER_TEMP/new-project"
 
-      # Also for a run that did not end green: the record says how it ended.
+      # Also for a run that did not end green: the record says how it ended. The recorder is not piped: the step's shell gives
+      # a pipe's last exit code, so a record that could not be made would pass.
       - name: Record the run
         id: record
         if: always() && steps.run.outcome != 'skipped'
@@ -129,7 +130,9 @@ jobs:
             --runner "$ImageOS $ImageVersion" \
             --workflow-run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --loop-commit "$(git rev-parse HEAD)" \
-            --out "$RUNNER_TEMP/record.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            --out "$RUNNER_TEMP/record.json" \
+            > "$RUNNER_TEMP/record.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/record.md"
           git -C "$project" log --all --stat --format='%n%H %D%n%s' > "$RUNNER_TEMP/commits.txt"
 
       - name: Upload the record

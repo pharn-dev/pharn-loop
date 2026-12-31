@@ -177,6 +177,13 @@ describe("planInit for a new project", () => {
     });
   });
 
+  test("replaces it with the line breaks of a checkout that turns them into CRLF too: that is no change by hand", () => {
+    const checkedOut = configText({ agent: "codex", gates: "fill-in" }).replaceAll("\n", "\r\n");
+    const result = planNew({ [CONFIG_PATH]: checkedOut });
+    if ("error" in result) throw new Error(result.error);
+    expect(result.actions).toContainEqual(expect.objectContaining({ path: CONFIG_PATH, action: "replace" }));
+  });
+
   test("stops at a configuration a person edited", () => {
     const mine = configText({ agent: "codex", gates: "fill-in" }).replace(FILL_IN, "");
     expect(planNew({ [CONFIG_PATH]: mine })).toEqual({

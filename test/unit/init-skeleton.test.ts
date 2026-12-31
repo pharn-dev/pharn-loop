@@ -93,6 +93,20 @@ describe("codeIn", () => {
     expect(codeIn([])).toEqual([]);
   });
 
+  test("a readme in any language and a license by its name are no code; a program named like one is", () => {
+    const texts = [
+      "README.pl.md",
+      "README_zh-CN.md",
+      "Readme.rst",
+      "LICENSE.md",
+      "LICENSE-APACHE",
+      "LICENSE-APACHE-2.0",
+    ];
+    expect(codeIn([...texts, "LICENSE-MIT.txt", "LICENSE-BSD-3-Clause"])).toEqual([]);
+    const code = ["license-checker", "license-server", "license.go", "readme.js", "readme.py"];
+    expect(codeIn(code)).toEqual(code);
+  });
+
   test("any other name is code, sorted", () => {
     const names = ["src", ".git", "go.mod", "package.json", ".github", "readme-generator", "README.md", "licenses"];
     expect(codeIn(names)).toEqual([".github", "go.mod", "licenses", "package.json", "readme-generator", "src"]);

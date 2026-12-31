@@ -268,8 +268,9 @@ interface, and a test checks the import boundary.
   checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value but
   `strictTestIntegrity` and `gateSandbox` also has a command-line form, and the command line wins. Its keys for the allowed and protected paths
   are accepted and not used yet.
-- **What `init` installs:** the configuration `.pharn/loop.json`, written once and never replaced,
-  with the values only a person knows marked `FILL IN: `, which `run` refuses; in a Node project, an
+- **What `init` installs:** the configuration `.pharn/loop.json`, written once, with the
+  values only a person knows marked `FILL IN: `, which `run` refuses, and never replaced but by
+  `init --new` while nothing in it is changed; in a Node project, an
   exact pin of this version in `package.json`'s `devDependencies`; and one skill per chosen agent,
   from one body: `.claude/skills/pharn-loop/SKILL.md` for Claude Code, typed as `/pharn-loop <task>`,
   and `.agents/skills/pharn-loop/SKILL.md` for Codex CLI, typed as `$pharn-loop <task>`, with an

@@ -176,7 +176,8 @@ function planNew(request: InitRequest, versions: SkeletonVersions): InitPlan | {
 
   const existing = read(CONFIG_PATH);
   const untouched = Object.keys(AGENT_SKILLS).map((agent) => configText({ agent, gates: "fill-in" }));
-  if (existing !== null && !untouched.includes(existing)) {
+  // As for a skill: a checkout that turned the line breaks into CRLF is no change by hand.
+  if (existing !== null && !untouched.includes(withLf(existing))) {
     return {
       error: `${CONFIG_PATH} is yours to edit and init never replaces it: move it away, or run init without --new`,
     };

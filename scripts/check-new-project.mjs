@@ -26,6 +26,10 @@ const NPM = "https://registry.npmjs.org";
 /** The longest the commands may take with a script as the agent, and with a real one. */
 const LIMIT_MS = 5 * 60_000;
 const REAL_LIMIT_MS = 120 * 60_000;
+/** How long the commands get to end once they are asked to: the driver gives its agent 5 seconds of it. */
+const GRACE_MS = 20_000;
+/** The signals that end this script, which a terminal sends to its own process group alone. */
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 /** The one shell block under the page's heading for a new project. Throws when there is none, or more than one. */
 export function commandsOf(page) {
@@ -76,26 +80,48 @@ async function startRegistry(manifest, tarball) {
   return { url: `http://127.0.0.1:${server.address().port}`, close };
 }
 
-/** Runs the shell commands in `cwd`, showing and keeping what they print, and kills all they started at `limitMs`. */
-async function runCommands(commands, cwd, env, limitMs) {
-  // A process group of their own, so that a limit reached leaves none of them.
+/** What the commands get of `env`: not npm's settings, pnpm's or a person's own, nor the repository a git hook names. */
+export function ownEnvironment(env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:npm|git)_/i.test(name)));
+}
+
+/**
+ * Runs the shell commands in `cwd` and shows what they print. Gives their exit code, their standard output, and why they
+ * were ended, or null: at `limitMs`, or by a signal to this script.
+ */
+export async function runCommands(commands, cwd, env, limitMs, graceMs = GRACE_MS) {
+  // A process group of their own, so that all of them can be ended.
   const child = spawn("sh", ["-e", "-c", commands], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  // The run's summary is on standard output: what its agent and its gate print is not mixed in.
   let output = "";
-  for (const [stream, to] of [
-    [child.stdout, process.stdout],
-    [child.stderr, process.stderr],
-  ]) {
-    stream.setEncoding("utf8").on("data", (text) => {
-      output += text;
-      to.write(text);
-    });
-  }
-  const timer = setTimeout(() => process.kill(-child.pid, "SIGKILL"), limitMs);
+  child.stdout.setEncoding("utf8").on("data", (text) => {
+    output += text;
+    process.stdout.write(text);
+  });
+  child.stderr.setEncoding("utf8").on("data", (text) => process.stderr.write(text));
+  let ended = null;
+  const timers = [];
+  const send = (signal) => {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      // The group is gone already.
+    }
+  };
+  // The driver's agent and gate are in groups of their own. It ends them when it is asked to end, and SIGKILL would not ask.
+  const end = (why) => {
+    ended ??= why;
+    send("SIGTERM");
+    timers.push(setTimeout(() => send("SIGKILL"), graceMs));
+  };
+  for (const signal of SIGNALS) process.on(signal, end);
+  timers.push(setTimeout(() => end(`the limit of ${limitMs / 1000} s`), limitMs));
   try {
     const code = await new Promise((done, failed) => child.once("error", failed).once("close", done));
-    return { code, output };
+    return { code, output, ended };
   } finally {
-    clearTimeout(timer);
+    for (const timer of timers) clearTimeout(timer);
+    for (const signal of SIGNALS) process.off(signal, end);
   }
 }
 
@@ -159,7 +185,7 @@ function checkRun(output, project, real) {
   if (!real && !lineOf("testFirst").startsWith("red")) {
     throw new Error(`the run did not start with a red test: testFirst: ${lineOf("testFirst")}`);
   }
-  const git = (...args) => must("git", args, { cwd: project }).trim();
+  const git = (...args) => must("git", args, { cwd: project, env: ownEnvironment(process.env) }).trim();
   const [branch, squash] = [lineOf("branch"), lineOf("squash")];
   if (git("rev-parse", `refs/heads/${branch}`) !== squash) throw new Error(`the branch ${branch} is not at ${squash}`);
   if (git("rev-parse", `${squash}^`) !== git("rev-parse", "HEAD")) throw new Error("the run is not one commit on HEAD");
@@ -194,9 +220,7 @@ async function main() {
     const PATH = process.env.PATH.split(delimiter)
       .filter((dir) => !dir.includes("node_modules"))
       .join(delimiter);
-    // Nor do the npm settings pnpm hands on, or a person's own, count here.
-    const own = Object.entries(process.env).filter(([name]) => !/^npm_/i.test(name));
-    const env = { ...Object.fromEntries(own), ...npmEnv, npm_config_userconfig: devNull, PATH };
+    const env = { ...ownEnvironment(process.env), ...npmEnv, npm_config_userconfig: devNull, PATH };
     const [{ filename }] = JSON.parse(must("npm", ["pack", "--json", "--pack-destination", work], { env }));
     registry = await startRegistry(manifest, readFileSync(join(work, filename)));
     const gitConfig = join(work, "gitconfig");
@@ -213,8 +237,9 @@ async function main() {
     });
     console.log(`the commands of ${PAGE}, "${HEADING.slice(3)}":\n\n${commands}`);
     const started = Date.now();
-    const { code, output } = await runCommands(commands, work, env, real ? REAL_LIMIT_MS : LIMIT_MS);
+    const { code, output, ended } = await runCommands(commands, work, env, real ? REAL_LIMIT_MS : LIMIT_MS);
     const project = join(work, PROJECT);
+    if (ended !== null) throw new Error(`the commands were ended: ${ended}`);
     if (code !== 0) throw new Error(`the commands exited ${code}`);
     checkRun(output, project, real);
     console.log(

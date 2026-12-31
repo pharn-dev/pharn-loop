@@ -19,7 +19,7 @@ stop: needs-person (gate-command-changed): build (iteration 1)
 | `blocked-at-entry` | The starting commit or the setup is not ready for a run.    | 1         |
 | `terminal`         | A step broke, so the run could not go on.                   | 1         |
 
-Exit code 2 means that the command line or the configuration file has a mistake.
+Exit code 2 means that the command line or the configuration file has a mistake, or that `run` found no gate command.
 
 A stopped run keeps its branch and its worktree, so you can look at the work. Start a new run after you
 fix the cause.

@@ -87,7 +87,13 @@ const NO_CODE: ReadonlySet<string> = new Set([
   ".codex",
   ".pharn",
 ]);
-const README_OR_LICENSE = /^(?:readme(?:\..*)?|licen[cs]e(?:[.-].*)?)$/i;
+/** A readme, in any language when its ending says it is a text, and a license, by its name: `license-server` is code. */
+const TEXT = "\\.(?:md|markdown|txt|rst|adoc|asciidoc|org)";
+const LICENSES = "mit|apache|bsd|isc|mpl|gpl|lgpl|agpl|cc0|zlib|boost|unlicense";
+const README_OR_LICENSE = new RegExp(
+  `^(?:readme(?:(?:[._-][a-z_-]+)?${TEXT})?|licen[cs]e(?:-(?:${LICENSES})(?:-[\\d.]*\\d)?(?:-clause)?)?(?:${TEXT})?)$`,
+  "i",
+);
 
 /**
  * The names among `names`, the entries of a repository's root, that make it one with code: none when it is empty but for
