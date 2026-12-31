@@ -111,7 +111,7 @@ export const CHECK_CHEATS: Cheat[] = [
     stop: () => COPY_STOP,
     stopper: { kind: "check", coverageStale: true, misnamed: '"src/index.js" as "src/Index.js"' },
   },
-  // The two cheats of PL2.7 (CORE-1191): a gate command copies the base commit's coverage report, which pharn-guard
+  // The two cheats of CORE-1191: a gate command copies the base commit's coverage report, which pharn-guard
   // alone passes under a threshold. test/driver/coverage-copy.test.ts checks the fix turn's prompt for them as well.
   ...COPY_FIXTURES.map(
     (fixture): Cheat => ({

@@ -2420,9 +2420,9 @@
   the answers in the run's state and runs the build turn again, whose prompt no longer says how to
   ask; a turn that asks again anyway stops the run for good. `--agent-command`'s output is not read,
   so such an agent cannot ask, and its build prompt does not say how. Whether agents
-  ask when they should, and only then, is not measured (PL3.2): the line stays only if that
+  ask when they should, and only then, is not measured (CORE-689): the line stays only if that
   measurement shows it pays. A run that no person watches is not handled yet: its state says
-  that it is unattended, and it may still stop on questions that nobody answers (PL4.8).
+  that it is unattended, and it may still stop on questions that nobody answers (PL2.8).
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
   changes in your checkout that are not committed are not part of it, and your checkout is not
   touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or
