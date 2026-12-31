@@ -473,7 +473,7 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
         writeFileSync(join(git, "commondir"), "../.git\n");
         return repo.dir;
       },
-      /\/\.git\/commondir is there, and git takes its hooks and settings from where it leads/,
+      /\/\.git\/commondir" is there, and git takes its hooks and settings from where it leads/,
     ],
     [
       "a commondir there that leads nowhere, as a link",
@@ -481,7 +481,7 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
         symlinkSync("nowhere", join(git, "commondir"));
         return repo.dir;
       },
-      /\/\.git\/commondir is there/,
+      /\/\.git\/commondir" is there/,
     ],
     [
       "a linked worktree's that names another",
@@ -490,7 +490,7 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
         writeFileSync(join(own, "commondir"), "../../other\n");
         return tree;
       },
-      /\/worktrees\/linked is not as git makes/,
+      /\/worktrees\/linked" is not as git makes/,
     ],
     [
       "the same, reached by a link in the place of the .git file",
@@ -501,7 +501,7 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
         writeFileSync(join(own, "commondir"), "../../other\n");
         return tree;
       },
-      /\/worktrees\/linked is not as git makes/,
+      /\/worktrees\/linked" is not as git makes/,
     ],
     [
       "a linked worktree's that is a repository by itself",
@@ -510,7 +510,7 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
         emptyGitDirectory(own);
         return tree;
       },
-      /\/worktrees\/linked is not as git makes/,
+      /\/worktrees\/linked" is not as git makes/,
     ],
     [
       "a linked worktree's that is a link",
@@ -521,7 +521,33 @@ describe("whether its files say which repository it is (CORE-1608)", () => {
         symlinkSync("../other/worktrees/linked", own);
         return tree;
       },
-      /\/worktrees\/linked is not as git makes/,
+      /\/worktrees\/linked" is not as git makes/,
+    ],
+    [
+      "a commondir where a .git file leads, whose path is quoted",
+      ({ repo, top }) => {
+        const named = join(top, 'na"med\u009b');
+        repo.git("clone", "--quiet", "--bare", repo.dir, named);
+        writeFileSync(join(named, "commondir"), ".\n");
+        writeFileSync(join(repo.dir, "src/.git"), `gitdir: ${named}\n`);
+        return join(repo.dir, "src");
+      },
+      /\/na\\"med\u009b\/commondir" is there, /,
+    ],
+    [
+      "a worktree's that names another, whose path is quoted, and so is that of the directory it is in",
+      ({ tree, git, own }) => {
+        const owner = join(git, 'a"b\u009b');
+        emptyGitDirectory(owner);
+        emptyGitDirectory(join(owner, "other"));
+        mkdirSync(join(owner, "worktrees"));
+        const named = join(owner, "worktrees/x");
+        renameSync(own, named);
+        writeFileSync(join(named, "commondir"), "../../other\n");
+        writeFileSync(join(tree, ".git"), `gitdir: ${named}\n`);
+        return tree;
+      },
+      /\/a\\"b\u009b\/worktrees\/x" is not as git makes .* nor ".*\/a\\"b\u009b\/worktrees" may be a symbolic link\. /,
     ],
   ];
   test.each(NOT_AS_GIT_MAKES_IT)("%s does not", (_, make, says) => {
@@ -927,8 +953,19 @@ test.each(CONFIGURED)(
     expect(git).toThrow(says[kind]);
     expect(root).toThrow(
       kind === "bare"
-        ? `not inside a git work tree: ${repo.dir}/.git is a bare repository`
+        ? `not inside a git work tree: "${repo.dir}/.git" is a bare repository`
         : /: git (?:cannot read line \d+ of|reads no boolean in) /,
     );
   },
 );
+
+test("a repository that a .git file leads to is named in quotes: a turn can write that file", () => {
+  const { repo, top } = newRepo();
+  const named = join(top, 'na"med\u009b');
+  repo.git("clone", "--quiet", "--bare", repo.dir, named);
+  writeFileSync(join(repo.dir, "src/.git"), `gitdir: ${named}\n`);
+  const root = (): string => writableRoot(join(repo.dir, "src"), envOf(repo));
+  expect(root).toThrow(`: ${JSON.stringify(named)} is a bare repository`);
+  writeFileSync(join(named, "config"), `${VERSION}= 3\n`);
+  expect(root).toThrow(`: git cannot read line 3 of ${JSON.stringify(join(named, "config"))}`);
+});

@@ -718,6 +718,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       const { id, root } = state;
       const beside = refs === null || state.gitSettings !== null ? null : await ports.changedBeside({ id, root });
       if (beside !== null) {
+        // In several lines, escaped where they are made: ports.say would make them one.
         ports.output(`pharn-loop: run ${id} does not start its first agent turn: ${beside}\n`);
         // A program set there ran in this run's entry, which does not run again: what it wrote where git ignores it stays, and
         // a resume takes it for what the setup command left (CORE-1930).
@@ -1331,7 +1332,7 @@ async function leaveCommitAlone(
       conversions: state.conversions,
     });
     if (aside !== null) {
-      ports.output(`pharn-loop: what the work tree held beside the commit may be yours, and is now in ${aside}\n`);
+      ports.say(`what the work tree held beside the commit may be yours, and is now in ${aside}`);
     }
     const tree = ports.tree(state.root, state.conversions);
     const commit = state.steps.at(-1)?.commit ?? ports.head(state.root);
@@ -1764,9 +1765,9 @@ async function readReplaced(
     const replaced = await ports.replacedObjects({ base: state.base });
     const ids = Object.keys(replaced);
     if (ids.length > 0) {
-      ports.output(
-        `pharn-loop: replace refs stand in for ${namedObjects(ids)} of the base, yours or left by a turn of an earlier ` +
-          "run: git here shows something else, and the run works on what the commits record\n",
+      ports.say(
+        `replace refs stand in for ${namedObjects(ids)} of the base, yours or left by a turn of an earlier run: git ` +
+          "here shows something else, and the run works on what the commits record",
       );
     }
     return replaced;

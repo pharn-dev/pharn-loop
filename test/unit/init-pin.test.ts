@@ -110,6 +110,15 @@ describe("a package.json with a pin", () => {
     expect(pinPackage('{ "devDependencies": { "pharn-loop": 1 } }', VERSION, false)).toMatchObject({ action: "kept" });
   });
 
+  test.each(['"a\\u007f\\u009b"', '["a\\u007f\\u009b"]'])(
+    "of %s is shown with its control characters escaped",
+    (held) => {
+      expect(pinPackage(`{ "devDependencies": { "pharn-loop": ${held} } }`, VERSION, false)).toMatchObject({
+        reason: `devDependencies holds pharn-loop ${held}, not an exact version; init --force pins 0.2.0`,
+      });
+    },
+  );
+
   test("of another version in dependencies is kept, even with force, and says what pins it", () => {
     const text = '{ "dependencies": { "pharn-loop": "0.1.0" } }';
     for (const force of [false, true]) {

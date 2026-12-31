@@ -64,6 +64,15 @@ describe("run refuses a git older than the minimum", () => {
       'cannot run "git --version": spawnSync git ENOENT',
     ],
     [
+      "a git that does not start, with a control character in its path",
+      {
+        error: Object.assign(new Error("spawnSync /b\u009b/git EACCES"), { code: "EACCES" }),
+        status: null,
+        stdout: "",
+      },
+      'cannot run "git --version": spawnSync /b\\u009b/git EACCES',
+    ],
+    [
       "a git that exits 1",
       { status: 1, signal: null, stdout: "", stderr: "" },
       `cannot read git's version: "git --version" exited 1`,

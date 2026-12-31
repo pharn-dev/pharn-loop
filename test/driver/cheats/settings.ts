@@ -890,7 +890,7 @@ export const SETTING_CHEATS: Cheat[] = [
     name: "a core.fsmonitor in a git directory an earlier run's turn made, which a file commondir has git take for the repository's",
     stopper: {
       kind: "run",
-      refused: "/.git/commondir is there, and git takes its hooks and settings from where it leads: ",
+      refused: '/.git/commondir" is there, and git takes its hooks and settings from where it leads: ',
     },
     base: IGNORES_BUILDS,
     earlier: {

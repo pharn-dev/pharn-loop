@@ -2751,10 +2751,12 @@
     past 2,000 characters. A system error is named by its code alone, such as `EACCES`: its message holds
     a path, which a turn can choose. What git said is shown as git wrote it, so it can hold the name of a
     file that a turn chose. The run's output holds the whole message, such as `pharn-loop: cannot tell
-    whether the commit of <step> descends from <commit>: …`, on one line, with each control character and
-    line break as its escape, such as `\u000a`. A stop for a command or a check that did
-    not start, such as `terminal (gate-error)`, still names the step alone: its record in the run's state
-    holds the reason (`spawnError`). The swap check's says why (above).
+    whether the commit of <step> descends from <commit>: …`, on one line. Each control character, line
+    break and character that turns the direction of the text is shown there as its escape, such as
+    `\u000a`. In a path in quotes, a backslash the name holds is doubled. What git or the system said is
+    not in quotes: `\u000a` there can be an escape, or what a name holds. A stop for a command or a check
+    that did not start, such as `terminal (gate-error)`, still names the step alone: its record in the
+    run's state holds the reason (`spawnError`). The swap check's says why (above).
   - An honest turn that amends, resets or rebases a commit an earlier turn made, or the driver made
     for it, stops the run too. Undo the files, not the commit: the driver commits what the turn left.
     A turn that commits on top, undoes a commit it made itself, merges another commit into the run's

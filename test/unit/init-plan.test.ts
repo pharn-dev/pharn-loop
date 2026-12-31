@@ -225,6 +225,12 @@ describe("checkInit", () => {
     ).toContain(`${CONFIG_PATH}: maxIter: takes 1 to 100, not 0`);
   });
 
+  test("shows what the error of a configuration that is not JSON quotes of it as text", () => {
+    const lines = checkInit({ agents: ["claude-code"], version: VERSION, ...over({ [CONFIG_PATH]: "\u009b" }) });
+    expect(lines).toContainEqual(expect.stringMatching(/not JSON: .*\\u009b/));
+    expect(lines.join("\n")).not.toContain("\u009b");
+  });
+
   test("passes on the error of a plan that cannot be made", () => {
     expect(checkInit({ agents: ["codex"], version: VERSION, ...over({ "package.json": "[]" }) })).toEqual([
       "package.json is not a JSON object",

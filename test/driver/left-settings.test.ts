@@ -1357,7 +1357,7 @@ describe("a file commondir that a turn wrote", () => {
     const ran = await run(repo, `${SETS_ALIAS} && ${COMMON} && ${plant}`);
     const id = printedRunId(ran.stdout);
     const file = join(repo.dir, ".git/commondir");
-    const why = `pharn-loop: ${file} is there, and git takes its hooks and settings from where it leads`;
+    const why = `pharn-loop: ${JSON.stringify(file)} is there, and git takes its hooks and settings from where it leads`;
     for (const argv of [["status"], ["resume", id], ["clean", id], ["git-settings", "accept"]]) {
       const refused = await runCli(argv, repo);
       expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
@@ -1390,7 +1390,7 @@ describe("a file commondir that a turn wrote", () => {
     const refused = await run(at);
     expect(refused).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
     expect(refused.stderr).toContain(
-      `pharn-loop: ${join(repo.dir, ".git/worktrees/linked")} is not as git makes the git directory of a linked worktree`,
+      `pharn-loop: ${JSON.stringify(join(repo.dir, ".git/worktrees/linked"))} is not as git makes the git directory of a linked worktree`,
     );
   });
 });

@@ -348,12 +348,21 @@ describe("a run's worktree and branch", () => {
     [
       "points HEAD at main and changes nothing",
       "git symbolic-ref HEAD refs/heads/main",
-      (_, checkout) => `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${checkout}`,
+      (_, checkout) =>
+        `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${JSON.stringify(checkout)}`,
     ],
     [
       "makes the run's branch a name for main",
       'printf x > feature.txt; git symbolic-ref "$(git symbolic-ref HEAD)" refs/heads/main',
-      (_, checkout) => `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${checkout}`,
+      (_, checkout) =>
+        `HEAD of the run's worktree names refs/heads/main, the branch checked out in ${JSON.stringify(checkout)}`,
+    ],
+    [
+      "points HEAD at the branch of a worktree it made, whose path is quoted",
+      `git worktree add --quiet -b other "$(git rev-parse --path-format=absolute --git-common-dir)/../../$(printf 'a"\\302\\233')" && ` +
+        "git symbolic-ref HEAD refs/heads/other",
+      (_, checkout) =>
+        `HEAD of the run's worktree names refs/heads/other, the branch checked out in ${JSON.stringify(join(dirname(checkout), 'a"\u009b'))}`,
     ],
     [
       "has HEAD of the checkout name the run's branch",

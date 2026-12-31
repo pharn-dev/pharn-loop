@@ -220,4 +220,17 @@ describe(`the gate's sandbox on ${process.platform}`, () => {
     const gone = { ...sandbox, program: join(root, "no-such-program") };
     expect(sandboxProblem(gone, root)).toBe(`${JSON.stringify(gone.program)} is no longer a program this user can run`);
   });
+
+  test("what the system says of a program that does not start is shown as text", () => {
+    const { root } = workTree();
+    const program = join(root, "sand\u009bbox");
+    // The file is there, and the interpreter it names is not.
+    writeFileSync(program, "#!/nonexistent\n", { mode: 0o755 });
+    expect(sandboxProblem({ kind: "bwrap", program }, root)).toMatch(
+      /^bubblewrap could not be started: .*sand\\u009bbox E[A-Z]+$/,
+    );
+    expect(profileProblem({ kind: "sandbox-exec", program }, [root])).toMatch(
+      /^sandbox-exec could not be started: .*sand\\u009bbox E[A-Z]+ on the profile /,
+    );
+  });
 });

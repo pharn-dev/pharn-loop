@@ -125,7 +125,7 @@ export function sandboxProblem(sandbox: GateSandbox, dir: string): string | null
   });
   if (probe.status === 0) return null;
   const name = sandboxName(sandbox.kind);
-  if (probe.error !== undefined) return `${name} could not be started: ${probe.error.message}`;
+  if (probe.error !== undefined) return `${name} could not be started: ${escapeControlCharacters(probe.error.message)}`;
   const said = probe.stderr.trim().split("\n")[0] ?? "";
   const how = probe.status === null ? `was killed by ${probe.signal}` : `exited ${probe.status}`;
   // sandbox-exec cannot apply a profile inside another sandbox, such as an agent's: it exits 71 (measured).
@@ -170,7 +170,7 @@ export function profileProblem(sandbox: GateSandbox, dirs: readonly string[]): s
     if (probe.status === 0) return null;
     const how =
       probe.error !== undefined
-        ? `could not be started: ${probe.error.message}`
+        ? `could not be started: ${escapeControlCharacters(probe.error.message)}`
         : probe.status === null
           ? `was killed by ${probe.signal}`
           : `exited ${probe.status}`;

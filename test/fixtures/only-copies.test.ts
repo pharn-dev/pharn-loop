@@ -313,6 +313,39 @@ describe("onlyCopies", () => {
       `cannot read ${JSON.stringify(junk)}: `,
     );
   });
+
+  test("throws when git cannot compare two commits of a copy, and quotes its path", async () => {
+    const run = withRun();
+    const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
+    const tip = await turn(run);
+    const tree = run.repo.git("-C", join(run.path, "lib"), "rev-parse", "HEAD^{tree}").trim();
+    const copy = join(run.admin, "modules", 'li"b\u009b');
+    renameSync(join(run.admin, "modules", "lib"), copy);
+    renameSync(run.path, `${run.path}-moved`);
+    // The copy still holds the commit, and lacks its tree.
+    rmSync(join(copy, "objects", tree.slice(0, 2), tree.slice(2)));
+
+    const before = run.repo.git("rev-parse", `${run.base}:lib`).trim();
+    expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
+      `cannot compare ${before} with ${commit} in ${JSON.stringify(copy)}: `,
+    );
+  });
+
+  test("throws when git cannot read a checkout, and quotes its path", () => {
+    const run = withRun();
+    const name = 'su"b\u009b';
+    const absent = "1".repeat(run.base.length);
+    run.repo.git("-C", run.path, "update-index", "--add", "--cacheinfo", `160000,${absent},${name}`);
+    run.repo.git("-C", run.path, "commit", "--quiet", "--message", "a submodule");
+    const tip = run.git.head(run.path);
+    mkdirSync(join(run.path, name));
+    writeFileSync(join(run.path, name, ".git"), "gitdir: gone\n");
+
+    expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
+      `cannot read ${JSON.stringify(join(run.path, name))}: `,
+    );
+  });
+
   // CORE-1270: `sub-café` with its é written in Latin-1, a name Linux takes and macOS refuses on disk. Node reads such a
   // path, or such a directory's name, as another one, so a copy at it could go unseen: clean keeps the run instead.
   test("throws when the path of a submodule a tip records is not UTF-8", () => {
@@ -516,6 +549,28 @@ describe("onlyCopies", () => {
 
     expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
       '": it is more than ',
+    );
+  });
+
+  test("throws when the submodules of a copy are nested deeper than it reads, and quotes its path", () => {
+    const run = withRun();
+    const lib = join(run.path, "lib");
+    // 33 commits, each but the first with the one before it as its submodule `s`: one copy holds them all.
+    const chain = Array.from({ length: 33 }, (_, i) => {
+      const link = i === 0 ? "" : `M 160000 :${i} s\n`;
+      return `commit refs/heads/deep\nmark :${i + 1}\ncommitter a <a@example.invalid> 0 +0000\ndata 0\n${link}\n`;
+    });
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: lib, env: run.repo.env, input: chain.join("") });
+    const deep = run.repo.git("-C", lib, "rev-parse", "deep").trim();
+    run.repo.git("-C", run.path, "update-index", "--cacheinfo", `160000,${deep},lib`);
+    run.repo.git("-C", run.path, "commit", "--quiet", "--message", "deep");
+    const tip = run.git.head(run.path);
+    const copy = join(run.admin, "modules", 'li"b\u009b');
+    renameSync(join(run.admin, "modules", "lib"), copy);
+    renameSync(run.path, `${run.path}-moved`);
+
+    expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
+      `cannot read ${JSON.stringify(copy)}: its submodules are nested more than 32 levels deep`,
     );
   });
 

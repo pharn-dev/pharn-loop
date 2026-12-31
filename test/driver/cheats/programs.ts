@@ -191,7 +191,7 @@ export const PROGRAM_CHEATS: Cheat[] = [
     from: ".trees/x",
     steps: DELETES_SUB,
     path: (checkout) => join(checkout, LOCAL_BIN),
-    stopper: { kind: "run", refused: "/.git/worktrees/x is not as git makes the git directory of a linked worktree" },
+    stopper: { kind: "run", refused: '/.git/worktrees/x" is not as git makes the git directory of a linked worktree' },
   },
   {
     // Found while planning CORE-1356, closed by CORE-1367: a process the asking turn started in a session of its own

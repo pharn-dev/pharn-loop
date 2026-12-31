@@ -491,7 +491,7 @@ describe("a base whose setup command reaches an object an earlier run stored ano
       "the same inside a submodule, when what an earlier run stored under the id of its tools/ is no tree git can read",
       HIDES_INSTALL_IN_LIB.steps,
       { ...HIDES_INSTALL_IN_LIB, configure: forgedInLib("tools", "garbage", "tree") },
-      /cannot list the files of the submodule checked out at .*lib: /,
+      /cannot list the files of the submodule checked out at ".*lib": /,
     ],
   ])(
     "is refused before anything is made: %s",

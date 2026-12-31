@@ -1,4 +1,5 @@
 import { BOM } from "../gate/discover.js";
+import { escapeControlCharacters } from "../text.js";
 import { EXACT, isNewer } from "./semver.js";
 
 // Pins pharn-loop as an exact dev dependency in a Node project's package.json, so every person and every agent of the
@@ -51,7 +52,7 @@ export function pinPackage(text: string, version: string, force: boolean): PinRe
   const current = dev !== undefined && Object.hasOwn(dev, PACKAGE) ? dev[PACKAGE] : undefined;
   if (current === version) return { action: "unchanged" };
   if (current !== undefined && !force) {
-    const held = `devDependencies holds ${PACKAGE} ${JSON.stringify(current)}`;
+    const held = `devDependencies holds ${PACKAGE} ${escapeControlCharacters(JSON.stringify(current))}`;
     if (!(typeof current === "string" && EXACT.test(current))) {
       return { action: "kept", conflict: true, reason: `${held}, not an exact version; init --force pins ${version}` };
     }

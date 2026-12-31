@@ -3357,7 +3357,9 @@ export function createGit(
     }
     // The same through the directory above it, whose `commondir` can still name the repository's by an absolute path.
     if (lstatIfPresent(dirname(own))?.isDirectory() !== true) {
-      throw new Error(`${path} is not the worktree git records there: ${dirname(own)} is a symbolic link`);
+      throw new Error(
+        `${path} is not the worktree git records there: ${JSON.stringify(dirname(own))} is a symbolic link`,
+      );
     }
     return { gitDir: own, commonDir };
   };
@@ -5092,7 +5094,7 @@ export function createGit(
           alone(leadingTo(ref, now, cwd));
           const holder = head === "" || head === ref ? undefined : holderOf(head, now.worktrees, cwd);
           if (holder !== undefined) {
-            stop(`HEAD of the run's worktree names ${head}, the branch checked out in ${holder}`);
+            stop(`HEAD of the run's worktree names ${head}, the branch checked out in ${JSON.stringify(holder)}`);
           }
           // The branch would lose a commit that HEAD left: the one the turn started from, or one the turn made there. A turn
           // that moved the branch off the first itself is the driver's to stop, once it is committed (Ports.descends).
@@ -6132,7 +6134,7 @@ export function gitVersionRefusal(
     if ((read.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
       return `${unreadable} was killed at its limit of ${limit / 1000}s`;
     }
-    return `cannot run "git --version": ${read.error.message}`;
+    return `cannot run "git --version": ${escapeControlCharacters(read.error.message)}`;
   }
   if (read.status !== 0) {
     const said = firstLine(read.stderr ?? "");

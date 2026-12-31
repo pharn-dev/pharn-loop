@@ -695,6 +695,25 @@ describe("a copy that git finds, however it is stored, is found", () => {
     await expect(shownIn(run)).rejects.toThrow(`/le\\"nt\u009b/pack/pack-0000.idx" ${why}`);
   });
 
+  // macOS takes no such name.
+  test.runIf(process.platform === "linux")(
+    "an index of an alternate whose path is not UTF-8, which is quoted",
+    async () => {
+      const run = await turned();
+      const lent = join(dirname(run.repo.dir), "lent");
+      mkdirSync(join(lent, "pack"), { recursive: true });
+      writeFileSync(join(lent, "pack", "new-index"), "");
+      const named = Buffer.concat([Buffer.from(join(dirname(run.repo.dir), 'le"nt\u001b')), Buffer.of(0xe9)]);
+      renameSync(lent, named);
+      mkdirSync(join(run.repo.dir, ".git", "objects", "info"), { recursive: true });
+      writeFileSync(
+        join(run.repo.dir, ".git", "objects", "info", "alternates"),
+        Buffer.concat([named, Buffer.from("\n")]),
+      );
+      await expect(shownIn(run)).rejects.toThrow('/le\\"nt\\u001b\\udce9" is not UTF-8, which is not read here');
+    },
+  );
+
   test("a pack that lists an object and cannot give it", async () => {
     const run = await turned();
     run.repo.git("repack", "--quiet", "-a", "-d");
@@ -973,11 +992,20 @@ test("a file commondir that leads git to another directory is found, in the repo
   expect(otherGitDir(git)).toBeNull();
   writeFileSync(join(git, "commondir"), `other${"\n".repeat(10_000)}`);
   expect(seen(ELSEWHERE, run)).toContain(OTHER);
-  expect(() => otherGitDir(git)).toThrow(`cannot tell which directory ${join(git, "commondir")} names`);
+  expect(() => otherGitDir(git)).toThrow(`cannot tell which directory ${JSON.stringify(join(git, "commondir"))} names`);
   writeFileSync(join(git, "commondir"), "other\n");
   appendFileSync(join(git, "HEAD"), "\n".repeat(10_000));
   expect(seen(ELSEWHERE, run)).toContain(OTHER);
   expect(otherGitDir(git)).toBe(join(git, "other"));
+
+  // The same in the record of a worktree, whose name a turn can choose.
+  rmSync(join(git, "commondir"));
+  const record = join(git, "worktrees", 'a"b\u009b');
+  mkdirSync(record);
+  writeFileSync(join(record, "commondir"), "\n".repeat(10_000));
+  expect(() => otherGitDir(git)).toThrow(
+    `cannot tell which directory ${JSON.stringify(join(record, "commondir"))} names`,
+  );
 });
 
 describe("the squash, which is made before the look and which the branch is moved to after it", () => {

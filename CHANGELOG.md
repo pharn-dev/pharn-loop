@@ -20,8 +20,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   compare or commit something was printed as it was
   ([CORE-1947](https://linear.app/pharn-dev/issue/CORE-1947)). It can hold a name an agent turn chose, so it could clear
   the terminal or add a line that looked like one of pharn-loop's own. Each such message is now one line on standard
-  error, with a control character and a line break shown as their escapes, such as `\u000a`. The paths that a turn can
-  choose in these messages, and the files a coverage report has no record for, are in quotes.
+  error, with a control character and a line break shown as their escapes, such as `\u000a`. A path in it that a turn can
+  choose is in quotes, except in a list of what else leads to a branch, and so are the files a coverage report has no
+  record for. Why git or the gate's sandbox could not be started, and what `init` says of `package.json` and
+  `.pharn/loop.json`, are escaped too.
+- A name or a question with a character that turns the direction of the text, such as U+202E, or with a line separator,
+  U+2028 or U+2029, could show the rest of one of pharn-loop's lines reversed or as another line. Each is now shown as
+  its escape ([CORE-1947](https://linear.app/pharn-dev/issue/CORE-1947)). The marks U+200E, U+200F and U+061C stay.
 
 ## [0.4.0] - 2026-12-31
 
