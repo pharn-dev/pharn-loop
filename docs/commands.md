@@ -11,7 +11,7 @@
 | `run --task-file <file>`, `run -`      | The same, with the task from a file or from standard input.                         |
 | `status [<id>]`                        | Show a run and how it stopped. Without an id, the latest.                           |
 | `answer <id> "<answers>"`              | Answer the agent's questions and go on. Also `--answer-file <file>`, or `-`.        |
-| `resume <id>`                          | Continue a run whose driver was killed.                                             |
+| `resume <id>`                          | Continue a run whose driver was killed, or whose `status` says to resume it.        |
 | `clean [<id>]`                         | Remove stopped runs and keep their branches. `--dry-run` only says what it would do. |
 | `git-settings accept`                  | Take a changed Git hook, setting or ref as yours, after [`run` refused](./stops.md#run-refuses-to-start-after-an-earlier-run). |
 
@@ -44,5 +44,5 @@ UTF-8 text of at most 65536 bytes. Its checklist items (`- [ ] ...`) are its acc
 | Code | Meaning                                                                       |
 | ---- | ----------------------------------------------------------------------------- |
 | 0    | The run is green, or the command did its work.                                |
-| 1    | The run [stopped for another reason](./stops.md), or it could not start. Also: `init --check` found a difference, or `host status` found no acceptance. |
+| 1    | The run [stopped for another reason](./stops.md), or it could not start. Also: a green run could not be squashed, `init --check` found a difference, or `host status` found no acceptance. |
 | 2    | The command line or the configuration file has a mistake.                     |

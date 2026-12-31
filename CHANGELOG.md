@@ -6,8 +6,39 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Breaking changes
 
+To update a repository, first finish or clean the runs 0.3.0 started, with 0.3.0: `npx pharn-loop@0.3.0 clean` removes
+the stopped ones. 0.4.0 cannot show, resume, answer or clean them, since the run state went from version 20 to 36.
+Then run `npx pharn-loop@0.4.0 init`, with the version: where a Node project has 0.3.0 installed, a plain
+`npx pharn-loop init` runs 0.3.0. It updates the skills installed there, and in a Node project it moves the pin in
+`devDependencies` to 0.4.0. A skill you changed by hand and a version range, such as `^0.3.0`, are kept and named, and
+`--force` replaces them. A `pharn-loop` in `dependencies` is kept even with `--force`: set it to 0.4.0 yourself. Where
+no skill is installed, add `--agent`. In a Node project, then run your package manager's install: until then the skill
+goes on starting 0.3.0. Commit the files. Your `.pharn/loop.json` stays valid, unless `gateFiles` holds a pattern with
+a `.git` part (CORE-1672, under Fixed). On Linux, install bubblewrap (the gate's sandbox, below).
+
+- These, among others, now stop a run or make a round red, where 0.3.0 went on. The entries under Fixed say more:
+  - from the first agent turn on, a turn, a setup command or a gate command that changes a git hook or a git setting of
+    the repository, a turn's first install of a hook tool and `git push -u` included, also when you do it in the checkout
+    meanwhile ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)); hooks and settings that the setup command
+    writes the same each time stop nothing;
+  - a turn that fetches a new commit and merges it or rebases onto it ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)), and one that amends, resets or
+    rebases a commit an earlier turn made ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343));
+  - a turn that moves or adds a submodule and leaves it not checked out ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277));
+  - a file whose clean filter fails, when a turn changed it ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546));
+  - a gate command that copies attributes or times onto a directory that holds a tracked file, as `rsync -a` does, and
+    also makes or removes an entry in the directory above it ([CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271));
+  - a program that the setup command or a turn adds to a `node_modules/.bin` that git does not ignore: add `node_modules`
+    to `.gitignore`, with no `/` at its end, and commit it ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)).
+- An agent that only the setup command installs, in the run's worktree, is no longer found: install it for your user
+  ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599), under Fixed). A git inside the repository, as flox or pixi
+  install it, is passed over: have git 2.36.0 or later outside it on the `PATH`
+  ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536), under Fixed).
+- The next `run` refuses to start while a hook, a git setting or a ref that an earlier run left is still there, until you
+  undo it or `pharn-loop git-settings accept` takes it as yours ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608), [CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611), under Fixed).
 - git that the setup command or a gate command starts runs no command an `ext::` URL names, at entry too, even where your
   configuration sets `protocol.ext.allow` ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). When a command
   needs one, write `git -c protocol.ext.allow=always ...` in it. Where `GIT_ALLOW_PROTOCOL` is set, git reads no such
@@ -220,8 +251,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   - one that adds an image to `.clinerules/`, or converts a Markdown file from UTF-16 to UTF-8. Commit either on the base.
 
   A lockfile whose deprecation message has several lines, and `"node": "runtime:24"` in a `package.json`, are no longer
-  red. A run that 0.16.0 started and that has not stopped is refused by `resume` and `answer`, and `clean` removes it:
-  finish it before you update.
+  red. A run that 0.16.0 started cannot go on or be cleaned (the run state, above): finish it before you update.
 
 ### Fixed
 
@@ -291,7 +321,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   or when something else, such as `main` made another name for the run's branch or a link to its file, would move with it: such a
   run could end green with the change on your `main`. The squash is not made then either, and one that all the same moved another
   name in your repository is taken back: that run is green, not squashed, and exits 1. **A later turn that goes
-  back to a branch an earlier turn made stops the run too**, when that branch lacks what the run's holds ([limits](./docs/LIMITS.md#the-driver-today)).
+  back to a branch an earlier turn made stops the run too**, when the earlier turn had not committed everything there (CORE-1660, above;
+  [limits](./docs/LIMITS.md#the-driver-today)).
 - A run now follows what the setup command reaches in a submodule that your checkout does not hold, or holds without
   the commit the base records ([CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603)): it reads that in the run's own
   worktree, once the entry's setup command has checked the submodule out, and prints the files and package scripts it
@@ -713,9 +744,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   A copy that sets the attributes or times of a directory that holds a file git tracks, as `rsync -a`
   and, on macOS, `cp -R` do, stops the run too when the command also makes or removes an entry in the
   directory above it. A command that makes or removes an entry in the directory after it moved it
-  back, or on Linux runs `touch` on it, is not seen, and neither is one that moves a directory above
-  the run's worktree away and back, which changes nothing in it: both are known gaps
-  ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
+  back, or on Linux runs `touch` on it, is not seen by these times, and neither is one that moves a directory
+  above the run's worktree away and back, which changes nothing in it: the gate's sandbox refuses both moves
+  (above), unless `"gateSandbox": false` turns it off ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-moves.md)).
 - A submodule that no gate command ran on can no longer change unseen in a green run
   ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)). A turn could move the recorded commit
@@ -741,7 +772,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   clone was cut at, of your repository's own git directory, the one `run` found from your checkout
   before any agent turn, where the squash reads the run's commits. A run whose worktree names
   another, in its `.git` file or in `commondir` of its git directory, both of which a turn can write,
-  stops `terminal (check-error)`: objects there could show pharn-guard other content than your
+  stops: objects there could show pharn-guard other content than your
   repository holds under the ids the run's commits name.
 - A `git` that an agent turn writes is no longer run as the driver's or pharn-guard's
   ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)). With a relative or an empty entry on
@@ -763,7 +794,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   to start when only a relative or an empty entry leads to a git. A clean or smudge filter the
   driver's git starts is no longer looked up through such an entry: without its program, a clean
   filter over a file the run changed stops the run
-  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). The setup, agent and gate commands keep the `PATH` as it is. pharn-guard
+  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). What the setup, agent and gate commands get is above
+  (CORE-1599). pharn-guard
   finds that git through a script in the temporary directory: where no program can be started from
   it, because it is mounted `noexec` or has a `:` in its path, the run stops
   `terminal (check-error)` before any agent turn and asks for another `TMPDIR`.
@@ -807,9 +839,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   `node_modules/.bin`, or remove a source file whose build output stayed: the gate passed with that file
   there, and the squash failed the same gate in a new clone. Such a round is now red. Not closed yet, each
   a known gap in [`docs/LIMITS.md`](./docs/LIMITS.md): a file outside the worktree
-  ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), code from the commit that the setup command runs
-  and the comparison with the base does not cover, such as a dependency's install script
-  ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), and the gate files git ignores, which stay for
+  ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), what a dependency's
+  install script does when the setup command runs it
+  (CORE-735 too), and the gate files git ignores, which stay for
   the round and are held against their record; and one a limit: a test that writes the code it loads where git
   ignores it ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357),
   [measured](./measurements/ignored-code-writers.md)). A gate command that leaves a file in the directory of a
@@ -884,7 +916,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   `submodule.<name>.update = !<command>` in the repository's configuration does not run in a run either: set
   it in your global configuration. A submodule whose `.git` names a repository that no round makes again no
   longer counts as checked out once the run moves it, and a worktree whose `commondir` a turn changed stops the run
-  `terminal (git-error)` before the setup command.
+  before the setup command.
 - An object an agent turn stores under another object's id, beside the true one in another pack, no
   longer hides a change from the driver's own comparisons
   ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384)). git reads an object by its id and does
@@ -916,6 +948,26 @@ All notable changes to pharn-loop are recorded here. The format follows
   green. A run with a forged object stops `terminal (git-error)`, or the round is red. It adds about 0.2 s
   per round for a checked-out submodule
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)).
+
+### Known gaps
+
+A run can still end green on a change it should stop. The cheat fixture set plants 470 cheats, and 72 of them still end
+green: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) lists each one, and says which are limits that no check
+closes. Among them:
+
+- a new test that also passes on the base code, where the swap check cannot run or compare it, as with node's own test
+  runner, and a test written to fail on the base on purpose;
+- an expected value replaced by the call under test ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)), and a failing test moved into a loop over a table that
+  is empty ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291));
+- a test that has the module loader load the code under test fixed ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272)), or that writes the code it loads where git
+  ignores it ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357));
+- what a turn writes outside the run's worktree, such as a program in another directory of your `PATH` or a file above the
+  worktree, until a run can execute in a container ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735));
+- a file of the commit that a git hook of yours runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)): `gateFiles` can name it.
+
+A turn can also still have code of its own run outside the agent's sandbox, through the helper commands or the `env` block
+of the Claude Code settings a repository commits, or, in a repository you trust in Codex, through its MCP servers or the
+hooks you trusted ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)). Such a repository can also turn the network on for a turn's commands ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
 
 ## [0.3.0] - 2026-12-20
 

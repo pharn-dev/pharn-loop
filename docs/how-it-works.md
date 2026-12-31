@@ -20,7 +20,7 @@ codes, from fields it checked against a schema, and from Git. It never asks a mo
 4. **Build.** The agent makes the change. The driver commits the result.
 5. **Gate.** The worktree is reset to that commit. Your checks run, then Pharn Guard.
 6. **Red?** The agent gets the task again with what failed. Steps 4 to 6 repeat until the gate is green or
-   the run has used its limit, 3 agent turns by default.
+   the run has used its limit, 3 build turns by default.
 7. **Do the tests see the change?** The tests the run changed are run on the old code. If they all pass there
    too, the run stops for you ([the swap check](./gate.md#the-swap-check)).
 8. **Green.** The run's commits become one commit on its branch. Nothing is pushed.
@@ -74,6 +74,8 @@ A run takes one round of questions. An agent you start with `--agent-command` ca
 - The run's state, prompts, reports and transcripts: under your repository's Git directory, in
   `pharn-loop/runs/<id>`. Never in a commit.
 - The worktree: under `~/.local/state/pharn-loop`, or `$XDG_STATE_HOME/pharn-loop`.
+- The state's digest, its seal, and a record of the hooks, Git settings and refs the run found: in
+  `~/.local/state/pharn-loop/seals` of your account's home, whatever `HOME` or `XDG_STATE_HOME` says.
 
-`pharn-loop clean` removes both once a run has stopped. [Architecture](../ARCHITECTURE.md) has every
-detail of a run.
+`pharn-loop clean` removes all of it once a run has stopped, but for the record, which the next `run`
+reads. [Architecture](../ARCHITECTURE.md) has every detail of a run.

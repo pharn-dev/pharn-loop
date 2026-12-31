@@ -13,8 +13,8 @@ stop: needs-person (gate-command-changed): build (iteration 1)
 
 | Stop               | In short                                                    | Exit code |
 | ------------------ | ----------------------------------------------------------- | --------- |
-| `green`            | Everything passed. One commit waits on the run's branch.    | 0         |
-| `cap`              | The run used all its agent turns and is still red.          | 1         |
+| `green`            | Everything passed. One commit waits on the run's branch.    | 0, or 1 when it could not be squashed |
+| `cap`              | The run used all its build turns and is still red.          | 1         |
 | `needs-person`     | Something needs your decision.                              | 1         |
 | `blocked-at-entry` | The starting commit or the setup is not ready for a run.    | 1         |
 | `terminal`         | A step broke, so the run could not go on.                   | 1         |
@@ -35,7 +35,7 @@ fix the cause.
 | Cause                        | What happened                                                            | What to do                                                                       |
 | ---------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
 | `task-unclear`               | The agent asked questions.                                               | `pharn-loop answer <id> "<answers>"`                                             |
-| `gate-command-changed`       | A step changed a script, a setting, a hook or a file the gate depends on. | Read the change. If you want it, make it yourself and start a new run from there. |
+| `gate-command-changed`       | A step changed a script, a setting, a hook, a ref or a file the gate depends on. | Read the change. If you want it, make it yourself and start a new run from there. |
 | `gate-changed-files`         | A check wrote to a file Git does not ignore, or moved `HEAD`.            | Ignore the file, or use a check that does not write.                             |
 | `review-requested`           | Pharn Guard says that only a person can accept the change.               | Review the branch.                                                               |
 | `split-requested`            | Pharn Guard says that the change is too large.                           | Split the task.                                                                  |
@@ -52,7 +52,7 @@ No agent has started yet.
 | `base-red`                    | A check, or Pharn Guard, fails on the starting commit.              | Fix it first. A package that is not found: set [`setup`](./quick-start.md#1-set-it-up). |
 | `base-unmeasured`             | A check did not finish in time.                                     | Raise `--gate-timeout` (30 minutes by default) or make it faster.      |
 | `coverage-missing`            | The checks wrote no coverage report where `coverage` says.          | Correct the path, or turn coverage on in the test command.             |
-| `setup-failed`                | The `setup` command failed.                                         | Run it by hand in a new clone.                                         |
+| `setup-failed`                | The `setup` command failed, or it left a process running that may be yours. | Run it by hand in a new clone. When the stop names a process, start it before the run instead. |
 | `gate-changed-at-entry`       | `setup` or a check changed something the gate depends on.           | Commit the change, or stop the command from making it.                 |
 | `gate-changed-files-at-entry` | A check wrote to a file Git does not ignore.                        | Ignore the file, or use a check that does not write.                   |
 | `agent-unsupported`           | Claude Code is too old, or its version cannot be read.              | Update it.                                                             |
@@ -62,10 +62,10 @@ No agent has started yet.
 
 | Cause                    | What happened                                                     | What to do                                                                    |
 | ------------------------ | ----------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `agent-failed`           | The agent exited with an error.                                   | Start the agent by hand. Is it signed in?                                     |
+| `agent-failed`           | The agent exited with an error, or its turn left a process running that may be yours. | Start the agent by hand. Is it signed in? When the stop names a process, end it unless it is yours, then do what the line that starts `go on:` says: `pharn-loop resume <id>`, or start the run again. |
 | `agent-timeout`          | Two turns hit the time limit.                                     | Make the task smaller, or raise `--agent-timeout`.                            |
-| `gate-error`             | A check could not start.                                          | Check that the command exists and that `setup` installs it.                   |
-| `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check). | Read what it printed. After the swap check, the stop's line says why too.     |
+| `gate-error`             | A check could not start, or it left a process running that may be yours. | Check that the command exists and that `setup` installs it. When the stop names a process, have the check stop it. |
+| `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check), or a process was left running there. | Read what it printed. After the swap check, the stop's line says why too.     |
 | `git-error`              | A Git step failed, or left something the driver does not trust.   | Read the stop's line. It names the step and says why.                         |
 | `report-error`           | A report could not be kept or removed.                            | Check the disk and the permissions.                                           |
 | `interrupted-agent-turn` | The driver was killed while the agent worked.                     | Start a new run. The work it left is in the worktree.                         |

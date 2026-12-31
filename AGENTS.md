@@ -20,10 +20,15 @@ the base code and stops a run whose tests all pass there too. The task comes fro
 standard input (`-`), and its checklist items are its acceptance criteria. Each agent turn gets one
 prompt: the task, its acceptance criteria, the gate commands and the limits. After a red gate the
 next one also gets what was red, and only that, until the gate is green or the iteration cap is
-reached. A turn after which the run's commits hold the base's tree, or what they held before the
+reached. Where a JUnit report shows that the project runs tests, a test turn comes first, unless `testFirst`
+is `never`, and must leave a failing test or answer that the task has no behaviour to test. A build turn may
+ask questions once instead, and `pharn-loop answer` goes on. A step that changes how the gate runs, a git
+hook or a git setting, or leaves a ref holding part of the change, stops
+the run for a person, and what a step leaves running is ended or stops it. A turn after which the run's commits hold the base's tree, or what they held before the
 first agent turn, is red without the gate. One configuration file, `.pharn/loop.json`, read from
 the base commit and checked against `schema/pharn-loop.v1.json`, sets the same values as the
-command line; the command line wins. `pharn-loop init` writes that file once, pins the version in a
+command line, which wins, and the two that lower the gate, `strictTestIntegrity` and `gateSandbox`, which
+have no option. `pharn-loop init` writes that file once, pins the version in a
 Node project's `package.json`, and installs a skill per agent that starts `run` in the background
 and reads `status`.
 
@@ -35,7 +40,8 @@ and reads `status`.
   each versioned by its file name and shipped in the package. A breaking change gets a new file.
 - `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `config.ts` reads and
   validates the configuration file against the schema and holds the table of its keys and their
-  options, `text.ts` shows text from outside as text, `task.ts` reads the task from an argument, a
+  options, `text.ts` shows text from outside as text, `version.ts`
+  reads the version from `package.json`, `test-files.ts` says which files are tests, by the pinned pharn-guard's rules, `task.ts` reads the task from an argument, a
   file or standard input and finds its acceptance criteria, `repository.ts` finds the repository
   and its worktrees from its files for every command, starting no git, and says when those files are not as git writes
   them, `git.ts` finds the git
@@ -95,7 +101,7 @@ and reads `status`.
   `test/unit/init-boundary.test.ts` checks that.
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
   `template.ts` say how each agent is started and read its final message and usage, and
-  `claude-code.ts` holds the oldest Claude Code the adapter starts; `reply.ts` reads
+  `claude-code.ts` holds the oldest Claude Code the adapter starts; `adapter.ts` says what an adapter is; `reply.ts` reads
   a final message that is a reply with questions, against its schema; `index.ts` is the agent port.
   Each CLI flag is read from the agent's current documentation, never from memory.
 - `src/gate/`: the gate's parts outside the driver core. `pharn-guard.ts` starts pharn-guard, a dependency
@@ -118,13 +124,16 @@ and reads `status`.
   in a base tree beside the run's worktree, as the gate runs it, and validates the report the driver maps to a stop;
   `git-dir.ts` makes the git directory pharn-guard and all of these read the run
   through, so nothing an agent turn wrote to the repository's shapes what they read; `git-read.ts` is
-  how the two read git; `shown.ts` says, before a run's branch moves to its squash, whether git in the person's
+  how the two read git; `junit.ts` counts the tests of a JUnit report and how each failed; `shell.ts` quotes a word
+  for sh; `shown.ts` says, before a run's branch moves to its squash, whether git in the person's
   repository shows that commit as it is recorded, says which objects of the base a person's own replace refs stand in
   for before the first agent turn, says before a run is made whether the repository holds or shows its base otherwise, names the
   settings, attributes and hooks written there since that turn and the linked worktrees led to another repository, and writes
   nothing there.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
-  causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
+  causes (`stops.ts`), the run state and its store, run ids (`run-id.ts`), the gate's time limits
+  (`gate-timeout.ts`), the end of a command's output (`tail.ts`), what the driver asks of the parts around it
+  (`ports.ts`), the three prompt templates (`prompt.ts`, whose byte
   budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no
   adapter and no network module, and names no agent; `test/unit/driver-boundary.test.ts` checks
   that.
