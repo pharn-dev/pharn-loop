@@ -22,6 +22,8 @@ import { type Adapter, type AgentOutput, asObject, type OutputReader, readAll, s
 //   https://learn.chatgpt.com/docs/agent-configuration/rules (what `allow` does) and
 //   https://learn.chatgpt.com/docs/developer-commands?surface=cli (the flag, one of `exec`), and checked with
 //   `codex exec` of 0.170.0 on macOS: such a rule let a command write outside the workspace, and not with this flag.
+// - The agent port refuses project hooks and MCP servers before startup (project-settings.ts). They can start
+//   commands outside this sandbox in a trusted project (measurements/agent-settings.md).
 // - `--model` (`-m`) names the model of the session when the run asks for one, over the `model` of `config.toml`. Read on
 //   2026-12-15 from https://learn.chatgpt.com/docs/developer-commands?surface=cli, and checked against
 //   `codex exec --help` of 0.170.0 ("-m, --model <MODEL>  Model the agent should use"). Without a model the flag is left

@@ -173,6 +173,7 @@ import {
 import {
   checkoutsAbove,
   findRepository,
+  mainCheckout,
   misledProblem,
   placesOf,
   type Repository,
@@ -2815,7 +2816,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   const kept = keptDir(context.home ?? accountHome() ?? "", commonDir);
   const foundRefs = leftRefs(kept, io.stderr);
   return {
-    agent: createAgentPort(env),
+    agent: createAgentPort(env, mainCheckout(commonDir)),
     tests: { clear: clearJunit, read: readJunit },
     nonTestFiles: (request) => nonTestFiles(git, request),
     changedFiles: (request) => changedFiles(git, request),

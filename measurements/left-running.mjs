@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { createAgentPort } from "../dist/agents/index.js";
 import { processStart } from "../dist/command-ports.js";
 import { runProcess, runStep } from "../dist/process.js";
+import { claudeEvents, codexEvents } from "./model-events.mjs";
 
 /** Goes on once the measurement has read the start of the process whose id is in ./left. */
 const SEEN = "until [ -e seen ]; do sleep 0.1; done";
@@ -142,40 +143,4 @@ async function standIn(command) {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { url: `http://127.0.0.1:${server.address().port}`, asked: () => asked, close: () => server.close() };
-}
-
-function claudeEvents(model, command) {
-  const usage = { input_tokens: 1, output_tokens: 1 };
-  const message = { id: "msg_1", type: "message", role: "assistant", model, content: [], stop_reason: null, usage };
-  const [content_block, delta, stop_reason] =
-    command === null
-      ? [{ type: "text", text: "" }, { type: "text_delta", text: "done" }, "end_turn"]
-      : [
-          { type: "tool_use", id: "toolu_1", name: "Bash", input: {} },
-          { type: "input_json_delta", partial_json: JSON.stringify({ command }) },
-          "tool_use",
-        ];
-  return [
-    { type: "message_start", message },
-    { type: "content_block_start", index: 0, content_block },
-    { type: "content_block_delta", index: 0, delta },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason, stop_sequence: null }, usage: { output_tokens: 1 } },
-    { type: "message_stop" },
-  ];
-}
-
-function codexEvents(command) {
-  const call = { type: "function_call", id: "fc_1", call_id: "call_1", name: "exec_command" };
-  const item =
-    command === null
-      ? { type: "message", role: "assistant", id: "msg_1", content: [{ type: "output_text", text: "done" }] }
-      : { ...call, arguments: JSON.stringify({ cmd: command }) };
-  const input = { input_tokens: 1, input_tokens_details: null };
-  const usage = { ...input, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
-  return [
-    { type: "response.created", response: { id: "r1" } },
-    { type: "response.output_item.done", output_index: 0, item },
-    { type: "response.completed", response: { id: "r1", usage } },
-  ];
 }

@@ -21,6 +21,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   command, which no longer prints the whole help, and after a stop `blocked-at-entry (base-red)`, in a line `next:` that
   `status` shows too. The exit codes are the same.
 
+- The Claude Code and Codex adapters refuse project settings that can run scripts outside the sandbox,
+  even when the project is untrusted. This includes Claude Code's entire `env` block and project plugin
+  settings, and Codex project hooks and MCP servers. The refusal names the file and what to remove
+  ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351), [details](./docs/agents.md#project-settings)).
+
 - The gate is `pharn-guard` 0.19.0, pinned to that exact version, in place of 0.17.0
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)). `run` and `status` print `gate: pharn-guard 0.19.0`. A run
   that has not stopped and was started with 0.17.0 cannot be resumed. pharn-guard 0.18.0 and 0.19.0 see more ways to

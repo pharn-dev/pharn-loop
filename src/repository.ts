@@ -244,6 +244,11 @@ function located(
   }
 }
 
+/** The main checkout Git can identify from the common directory alone. */
+export function mainCheckout(commonDir: string): string | null {
+  return basename(commonDir) === ".git" ? dirname(commonDir) : null;
+}
+
 /**
  * The directories of `repository`: its work tree, its git common directory, and its worktrees as `git worktree list`
  * names them, read from the files git reads them from, with no git started. The main worktree, the first, is the directory
@@ -253,8 +258,8 @@ function located(
  * cannot read, and an agent turn can write a record.
  */
 export function placesOf({ root, commonDir }: Repository): RepositoryPlaces {
-  const bare = basename(commonDir) !== ".git";
-  const main = { path: bare ? commonDir : dirname(commonDir), bare };
+  const checkout = mainCheckout(commonDir);
+  const main = { path: checkout ?? commonDir, bare: checkout === null };
   const records = join(commonDir, "worktrees");
   const linked = orElse<string[]>([], () => readdirSync(records)).flatMap((id) => {
     const record = join(records, id);
