@@ -1,7 +1,7 @@
 // Plays pharn-guard for driver tests, so a run's check needs no coverage report. Started as
 // `node fake-pharn-guard.mjs [<scenario.json>] <pharn-guard arguments>`. Without a scenario it is a green pharn-guard at
 // the pinned version that records nothing. A scenario is
-//   { "version": "0.17.0", "exits": [1, 0], "reports": [{...}], "calls": "/abs/calls.jsonl", "hang": false,
+//   { "version": "0.19.0", "exits": [1, 0], "reports": [{...}], "calls": "/abs/calls.jsonl", "hang": false,
 //     "swap": { "report": {...} | "text", "exit": 0, "hang": false, "tree": false, "run": false } }
 // `--version` prints `version` (default the pin). Every other call appends {args, cwd, env} as one JSON line to `calls`,
 // with the RUNNER_TEMP, PATH and GIT_DIR it was started with. A check prints a JSON report, the next of `reports` (the last one
@@ -19,7 +19,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const PIN = "0.17.0";
+const PIN = "0.19.0";
 const argv = process.argv.slice(2);
 const scenarioPath = argv[0]?.endsWith(".json") ? argv.shift() : undefined;
 const scenario = scenarioPath === undefined ? {} : JSON.parse(readFileSync(scenarioPath, "utf8"));
