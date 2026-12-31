@@ -168,6 +168,12 @@ describe("validateState", () => {
     expect(validateState(kept)).toEqual(kept);
   });
 
+  test("accepts the digests of the JUnit reports kept for the swap check, and a run that kept none (CORE-1944)", () => {
+    const kept = sampleState({ junit: ["a.xml", "b.xml"], keptJunit: ["0123456789abcdef".repeat(4), null] });
+    expect(validateState(kept)).toEqual(kept);
+    expect(sampleState()).not.toHaveProperty("keptJunit");
+  });
+
   test("accepts a run started with no PATH, whose state names no git", () => {
     const pathless = sampleState({ git: null });
     expect(validateState(pathless)).toEqual(pathless);
@@ -643,6 +649,21 @@ describe("validateState", () => {
       "a kept coverage digest that is not hex",
       { baseCoverage: "g".repeat(64) },
       /baseCoverage is not null or a SHA-256/,
+    ],
+    [
+      "kept JUnit digests that are no list",
+      { junit: ["a.xml"], keptJunit: "ab" },
+      /keptJunit is not a list as long as/,
+    ],
+    [
+      "fewer kept JUnit digests than reports",
+      { junit: ["a.xml"], keptJunit: [] },
+      /keptJunit is not a list as long as/,
+    ],
+    [
+      "a kept JUnit digest too short",
+      { junit: ["a.xml"], keptJunit: ["ab"] },
+      /keptJunit\[0\] is not null or a SHA-256 digest/,
     ],
     ["a cap of 0", { cap: 0 }, /cap is not an integer >= 1/],
     ["an agent time limit of 0", { agentTimeoutMs: 0 }, /agentTimeoutMs is not an integer >= 1/],

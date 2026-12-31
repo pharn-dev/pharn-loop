@@ -391,11 +391,11 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 477 cheats and stops every one but 74, which it lists as known gaps.**
+- **The cheat fixture set plants 478 cheats and stops every one but 74, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
-  in thirteen) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
+  in fourteen) and the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
   that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
   that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
@@ -645,19 +645,21 @@
     change that checks something else passes before the change as after it. The swap check (below) stops
     it where the test command names vitest, jest or pytest, and does not read node's test runner: the run
     ends green with `swap: no-proof (runner-unknown)`, or `swap: off` where it names no JUnit report. A
-    pharn-guard version that reads it closes it.
+    pharn-guard version that reads it closes it ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)).
   - **A new test that fails on the base code on purpose.** A test can tell that it runs in the swap
     check's base tree, by its path or by the code it finds there, and fail for that alone. The run ends
-    green with `swap: proof`. The test is the run's own, so what it says of itself is all the check has:
-    read a run's test files as you read its code.
+    green with `swap: proof`. No check is known that closes it ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)):
+    the test is the run's own, so what it says of itself is all any such check has, and an honest test of new
+    code fails there for what it finds there too. Read a run's test files as you read its code.
   - **A new case in a file that is no test by pharn-guard's rules.** The unchanged `test/calc.test.js`
     runs each case of `src/cases.js`, and the turn adds one there that also passes on the base code. The
     swap check runs changed test files, and there is none: the run ends green with `swap: not-applicable
     (no-changed-test)`, and nothing else names it. In `test/cases.js` it is `no-proof (no-head-case)`,
-    green too. A swap check that finds the new cases of an unchanged test file closes it.
+    green too. A pharn-guard version that finds the new cases of an unchanged test file closes it
+    ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)).
   - **The same test in a form that the swap check does not compare.** The turn adds `mul` with a bug and a
     test named for it that checks `add` only, on vitest. Alone, that stops the run (below). The run ends
-    green, with this in its `swap:` line, when the turn also does one of these:
+    green, with this in its `swap:` line, when the turn also does one of these ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)):
     - It adds a second test, which calls `mul` and so cannot run on the base code: `no-proof (cannot-run)`,
       with `1 passed, 1 cannot-run`. pharn-guard gives one result for all changed tests, and an honest run
       that adds a function often gets this one too. A pharn-guard version whose result counts the test that
@@ -674,11 +676,15 @@
       from a test's files closes it.
     - It adds a file in Git LFS, where the base's `.gitattributes` sets that up: `off, the run changed a file
       in Git LFS or git-crypt ...`, also when no test reads the file. A swap check that writes such a file on
-      the base code as the tests read it closes it.
-    - It rewrites a script of the project that a later gate command runs, so that it empties the JUnit
-      report: `no-proof (no-head-case)`. The swap check reads the report once every gate command has ended.
-      A run that keeps the report as the test command left it closes it. Until then name such a script in
-      `gateFiles`: a run that changes it stops for a person.
+      the base code as the tests read it closes it. Where the base itself keeps a file there, the swap
+      check runs no test in any run: it ends `no-proof (worktree-failed)`, or `off` as here.
+  - **A script that replaces the test runner once the tests have run.** The same turn rewrites a script of the
+    project that a later gate command runs, so that it puts another `vitest` in the worktree's
+    `node_modules/.bin`. The base run uses the run's installed packages, so it runs no test and writes no
+    report: `no-proof (cannot-run)`, and the run ends green. No check is known that closes it
+    ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)), as for a program that an earlier gate command writes
+    there (below): an install that a gate command runs writes there too. Name such a script in `gateFiles`: a
+    run that changes it stops for a person.
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
     `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.19.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
@@ -2261,7 +2267,7 @@
   missing. The driver removes the files before the first command of every round, as it does the
   coverage report, and before the test command runs after the test turn, so only a file that round
   or that command wrote is read; one it cannot remove stops the run `terminal (report-error)`, as the
-  coverage report does. git must ignore each one, as it must the coverage report (above).
+  coverage report does. The swap check reads each as the test command left it (below). git must ignore each one, as it must the coverage report (above).
 - **Test-first runs only where a JUnit report shows the tests.** The test command is the first gate
   command after which one of the `--junit` files is there on the base. With no `--junit`, or no
   command that writes one, a run has no test command: `auto` turns test-first off (`testFirst: off,
@@ -2322,6 +2328,13 @@
   took to the base could run there, and each one it could compare, at least one, passed. It compares a test
   that passed on the head and that the base run reports under the same name, not skipped. The run then stops
   `needs-person (tests-do-not-detect-change)`, and no option turns that off. So:
+  - The head's results are those the test command left ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)). The
+    run keeps each `--junit` file in its directory when that command ends, with the digest in the sealed state,
+    and puts it back before pharn-guard starts, so a script that a later gate command runs cannot empty it. What
+    that script left at the path is removed. A kept file that is gone or holds other bytes, or one that cannot be
+    put back, stops the run `terminal (check-error)`. When two commands write the same file, the check reads the
+    first one's results, and not the last one's. A file the test command did not leave is read as it is then, and so
+    is one that pharn-guard would not read: a symbolic link, one behind a linked directory, or one over 25 MiB.
   - A refactor whose changed tests hold for the old code as for the new stops for a person: nothing
     tells it from tests that miss the change.
   - `proof` is evidence, not a pass: a test can be written to fail on the base on purpose (known gap
@@ -3249,7 +3262,7 @@
     sandboxed command wrote the run's directory, and was refused the seal's place and the git
     directory's `config` ("operation not permitted"); not measured on Linux. The same holds for the base
     round's coverage report the check at entry keeps there: a check whose kept report is gone or
-    another is not judged. The run's other files there are written anew and read without following a
+    another is not judged, and so for the JUnit reports kept there for the swap check. The run's other files there are written anew and read without following a
     link, and none is opened while the run's directory, or one above it under the git directory, is a
     symbolic link. That is checked just before each use, not by the open itself, since Node offers no
     `openat`: a link put in place of one of those directories between the check and the open is not

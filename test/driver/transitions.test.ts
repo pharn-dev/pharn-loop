@@ -866,7 +866,11 @@ describe("a stop on what the driver could not read or compare (CORE-1659)", () =
     onTestFinished(repo.cleanup);
     const ports = fixturePorts(repo, {
       // The entry command reports a test, so the run has a test turn.
-      tests: { clear: () => {}, read: () => ({ tests: 1, failed: 0, assertion: 0, missing: 0 }) },
+      tests: {
+        clear: () => {},
+        read: () => ({ tests: 1, failed: 0, assertion: 0, missing: 0 }),
+        keep: ({ junit }) => junit.map(() => null),
+      },
       nonTestFiles: () => {
         throw new Error("bad object");
       },
@@ -1018,6 +1022,7 @@ describe("a step whose trees git cannot copy from their content to compare them 
       // The base's tests pass, and the one the test turn writes is red.
       tests: {
         clear: () => {},
+        keep: ({ junit }) => junit.map(() => null),
         read: () => {
           counts += 1;
           return { tests: 1, failed: counts === 1 ? 0 : 1, assertion: counts === 1 ? 0 : 1, missing: 0 };

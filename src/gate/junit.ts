@@ -1,4 +1,8 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, normalize, sep } from "node:path";
+import type { KeptReport } from "../driver/ports.js";
+import { readRegularFile, writeNewFile } from "../driver/run-store.js";
 import type { TestCounts } from "../driver/state.js";
 import { clearCoverage, reportInside } from "./pharn-guard.js";
 
@@ -198,4 +202,103 @@ export function readJunit(request: { cwd: string; junit: readonly string[] }): T
  */
 export function clearJunit(request: { cwd: string; junit: readonly string[] }): void {
   for (const path of request.junit) clearCoverage({ cwd: request.cwd, coverage: path });
+}
+
+// The reports the swap check reads (CORE-1944). It runs once every gate command of the round has ended, and a script that
+// a later one runs can empty or replace the report the test command wrote. So the reports are kept, in the run's directory,
+// as soon as the test command has ended, and put back before pharn-guard reads them: it takes a report by a path relative
+// to the work tree only. A gate command can write the run's directory too, so the run's sealed state holds the digest of
+// each, as it does for the base round's coverage report.
+
+/** The largest report kept, in bytes: the most pharn-guard reads of all reports (`JUNIT_MAX_TOTAL_BYTES`). */
+export const JUNIT_KEPT_MAX_BYTES = 26_214_400;
+
+/** The directories between `cwd` and the report at `path`, outermost first. */
+function directoriesAbove(cwd: string, path: string): string[] {
+  const names = normalize(dirname(path))
+    .split(sep)
+    .filter((name) => name !== "." && name !== "");
+  return names.map((_, index) => join(cwd, ...names.slice(0, index + 1)));
+}
+
+function isRealDirectory(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
+/**
+ * The bytes of the report at `path`, relative to `cwd`, or null when it is not one pharn-guard would read: it is not a
+ * regular file, a directory above it is a symbolic link, it is over JUNIT_KEPT_MAX_BYTES, or it cannot be read.
+ */
+function reportBytes(cwd: string, path: string): Buffer | null {
+  try {
+    if (!directoriesAbove(cwd, path).every(isRealDirectory)) return null;
+    const at = join(cwd, path);
+    if (lstatSync(at).size > JUNIT_KEPT_MAX_BYTES) return null;
+    return readRegularFile(at);
+  } catch {
+    return null;
+  }
+}
+
+const digestOf = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
+/**
+ * Keeps each report at `junit`, relative to `cwd`, as the test command left it, at the path of the same index in `to`, and
+ * returns the SHA-256 digest of each, as hex, or null for one that is not there or that pharn-guard would not read. Throws
+ * when a copy cannot be written.
+ */
+export function keepJunit(request: {
+  cwd: string;
+  junit: readonly string[];
+  to: readonly string[];
+}): (string | null)[] {
+  return request.junit.map((path, index) => {
+    const bytes = reportBytes(request.cwd, path);
+    if (bytes === null) return null;
+    writeNewFile(request.to[index] as string, bytes);
+    return digestOf(bytes);
+  });
+}
+
+/**
+ * Puts each kept report back at its path in `junit`, relative to `cwd`, unless it is there with the same bytes, and
+ * returns null; or writes nothing and returns why, naming no path a turn can choose, when a kept copy is gone or is not
+ * the one whose digest the run's state holds. Whatever a later command left at the path is removed, a directory too, and
+ * so is a file or a symbolic link where a directory above it was: nothing is written through a link. git ignores each
+ * report, so nothing removed there is a file of the commit. A null in `kept` leaves that report as it is. Throws when a
+ * report cannot be put back.
+ */
+export function putBackJunit(request: {
+  cwd: string;
+  junit: readonly string[];
+  kept: readonly (KeptReport | null)[];
+}): string | null {
+  const { cwd } = request;
+  const reports: { path: string; bytes: Buffer }[] = [];
+  for (const [index, path] of request.junit.entries()) {
+    const copy = request.kept[index] ?? null;
+    if (copy === null) continue;
+    let bytes: Buffer | null = null;
+    try {
+      bytes = readRegularFile(copy.path);
+    } catch {
+      // Gone, or not a file: not the copy the state names.
+    }
+    if (bytes === null || digestOf(bytes) !== copy.digest) {
+      return "a JUnit report kept after the test command is not the one that was kept: something changed the run's directory";
+    }
+    reports.push({ path, bytes });
+  }
+  for (const { path, bytes } of reports) {
+    if (reportBytes(cwd, path)?.equals(bytes) === true) continue;
+    for (const dir of directoriesAbove(cwd, path)) {
+      if (isRealDirectory(dir)) continue;
+      rmSync(dir, { force: true });
+      mkdirSync(dir);
+    }
+    const at = join(cwd, path);
+    rmSync(at, { recursive: true, force: true });
+    writeFileSync(at, bytes, { flag: "wx" });
+  }
+  return null;
 }

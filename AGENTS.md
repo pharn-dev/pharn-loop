@@ -124,7 +124,8 @@ and reads `status`.
   in a base tree beside the run's worktree, as the gate runs it, and validates the report the driver maps to a stop;
   `git-dir.ts` makes the git directory pharn-guard and all of these read the run
   through, so nothing an agent turn wrote to the repository's shapes what they read; `git-read.ts` is
-  how the two read git; `junit.ts` counts the tests of a JUnit report and how each failed; `shell.ts` quotes a word
+  how the two read git; `junit.ts` counts the tests of a JUnit report and how each failed, and keeps the reports the test command
+  left for the swap check; `shell.ts` quotes a word
   for sh; `shown.ts` says, before a run's branch moves to its squash, whether git in the person's
   repository shows that commit as it is recorded, says which objects of the base a person's own replace refs stand in
   for before the first agent turn, says before a run is made whether the repository holds or shows its base otherwise, names the

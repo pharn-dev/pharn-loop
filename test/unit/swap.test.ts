@@ -6,6 +6,8 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { SWAP_OUTCOMES, SWAP_REASONS, SWAP_RESULTS, SWAP_RUNNERS } from "../../src/driver/state.js";
+import { JUNIT_KEPT_MAX_BYTES } from "../../src/gate/junit.js";
+import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import { shellWord, simpleWords } from "../../src/gate/shell.js";
 import { MAX_SWAP_SECONDS, swapArgs, swapSeconds } from "../../src/gate/swap.js";
 
@@ -111,6 +113,7 @@ describe("swapArgs", () => {
       {
         base: "0123456789abcdef0123456789abcdef01234567",
         junit: ["reports/junit.xml", "py.xml"],
+        kept: [null, null],
         reportPath: "/runs/r/swap-9.json",
         baseTimeoutMs: 240_000,
       },
@@ -138,6 +141,28 @@ describe("swapArgs", () => {
       "run",
       "--coverage",
     ]);
+  });
+
+  test("names the head's reports that were kept first: pharn-guard reads only so many bytes of them in all", () => {
+    const args = swapArgs(
+      {
+        base: "0123456789abcdef0123456789abcdef01234567",
+        junit: ["later.xml", "junit.xml"],
+        kept: [null, { path: "/runs/r/junit-1.xml", digest: "ab".repeat(32) }],
+        reportPath: "/runs/r/swap-9.json",
+        baseTimeoutMs: 240_000,
+      },
+      ["vitest", "run"],
+    );
+    const named = (option: string): (string | undefined)[] =>
+      args.flatMap((arg, at) => (arg === option ? [args[at + 1]] : []));
+    expect(named("--junit")).toEqual(["later.xml", "junit.xml"]);
+    expect(named("--swap-head-junit")).toEqual(["junit.xml", "later.xml"]);
+  });
+
+  test("the largest report kept is the most pharn-guard reads", () => {
+    const bundle = readFileSync(pharnGuardArgv()[1] as string, "utf8");
+    expect(/\bJUNIT_MAX_TOTAL_BYTES = (\d+)/.exec(bundle)?.[1]).toBe(String(JUNIT_KEPT_MAX_BYTES));
   });
 
   test.each([

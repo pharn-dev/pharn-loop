@@ -97,8 +97,9 @@ function newRepo(more: Readonly<Record<string, string>> = {}): FixtureRepo {
 }
 
 /**
- * Runs TASK with test-first off and the build turn BUILDS, with the fake pharn-guard playing `swap`, and the test command
- * `test` (TEST_COMMAND by default) as the first gate command. `junit` false names no JUnit report: no test command.
+ * Runs TASK with test-first off and the build turn BUILDS, with the fake pharn-guard playing `swap`, and the test
+ * command `test` (TEST_COMMAND by default) as the first gate command and `last`, when given, as the last. `junit` false
+ * names no JUnit report: no test command.
  */
 async function start(
   repo: FixtureRepo,
@@ -107,7 +108,8 @@ async function start(
     test = TEST_COMMAND,
     junit = true,
     afterAgent = "true",
-  }: { test?: string; junit?: boolean; afterAgent?: string } = {},
+    last = null,
+  }: { test?: string; junit?: boolean; afterAgent?: string; last?: string | null } = {},
 ) {
   const stub = writeScenario({ turns: [BUILDS] });
   onTestFinished(stub.cleanup);
@@ -123,6 +125,7 @@ async function start(
     test,
     "--gate",
     WRITES_COVERAGE,
+    ...(last === null ? [] : ["--gate", last]),
     "--test-first",
     "never",
     ...(junit ? ["--junit", JUNIT] : []),
@@ -332,7 +335,11 @@ describe("the swap check", () => {
     let whole = "";
     const ports = fixturePorts(repo, {
       // The entry command reports a test, so the run has a swap check.
-      tests: { clear: () => {}, read: () => ({ tests: 1, failed: 0, assertion: 0, missing: 0 }) },
+      tests: {
+        clear: () => {},
+        read: () => ({ tests: 1, failed: 0, assertion: 0, missing: 0 }),
+        keep: ({ junit }) => junit.map(() => null),
+      },
       swap: {
         // As the port gives what removeSwap throws, for a mount that Linux's list names: a test cannot mount without root.
         run: async ({ cwd }) => {
@@ -425,6 +432,27 @@ describe("the swap check", () => {
       `you or a tool of yours: "refs/heads/other" (was ${was.slice(0, 12)}, is ${other?.slice(0, 12)})`,
     );
     expect(ran.stdout).not.toContain("refs/heads/fresh");
+  });
+
+  test("a later gate command that rewrites the report kept in the run's directory stops the run, and nothing is started", async () => {
+    const repo = newRepo({ "tools/after.sh": "true\n" });
+    // The run's own worktree is the only one: the script finds the run's directory by git's.
+    const rewrites =
+      'for at in "$(git rev-parse --path-format=absolute --git-common-dir)"/pharn-loop/runs/*/junit-0.xml; do\n' +
+      `  if [ -f "$at" ]; then echo '<testsuites/>' > "$at"; fi\ndone\n`;
+    const { ran, state, swapCalls } = await start(
+      repo,
+      {},
+      { afterAgent: `printf %s ${shellQuote(rewrites)} > tools/after.sh`, last: "sh tools/after.sh" },
+    );
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(state.stop).toMatchObject({
+      stop: "terminal",
+      cause: "check-error",
+      why: expect.stringContaining("a JUnit report kept after the test command is not the one that was kept"),
+    });
+    expect(state.squash).toBeNull();
+    expect(swapCalls).toEqual([]);
   });
 
   test("leaves no directory of its own behind, and the run's work tree as the check before it left it", async () => {

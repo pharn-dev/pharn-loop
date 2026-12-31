@@ -4,6 +4,7 @@
 // In process, a "kill" is a store that throws at one of the driver's writes and accepts nothing after it, which is
 // what a killed process does. With the built binary, the process group is killed with SIGKILL.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -25,7 +26,7 @@ import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive, processStart } from "../../src/command-ports.js";
 import { resumeBlocker, resumeRun, startRun } from "../../src/driver/driver.js";
-import { iterationsRef } from "../../src/driver/ports.js";
+import { iterationsRef, type SwapRequest } from "../../src/driver/ports.js";
 import type { Store } from "../../src/driver/run-store.js";
 import { type RunState, STATE_VERSION } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
@@ -322,6 +323,45 @@ test("resume at a later gate command in a multi-gate round keeps the coverage re
   if (resumed.kind === "stopped") {
     expect(resumed.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
   }
+});
+
+test("resume at a gate command after the test command hands the swap check the report as the test command left it", async () => {
+  // One command, so the swap check is on.
+  const runner = fileURLToPath(new URL("../support/fake-test-runner.mjs", import.meta.url));
+  const tests = `${shellQuote(process.execPath)} ${shellQuote(runner)} junit.xml`;
+  const repo = driverRepo({
+    ".gitignore": `${TEST_COVERAGE}\njunit.xml\n`,
+    "code.txt": "ok\n",
+    "test/base.test.mjs": 'test("base", () => {});\n',
+  });
+  onTestFinished(repo.cleanup);
+  const run = fixtureRun(repo, {
+    gates: [tests, "true"],
+    junit: ["junit.xml"],
+    testFirst: "never",
+  });
+  const ports = fixturePorts(repo);
+  // Killed before the round's second command: two entry commands, the entry check, the build turn, the test command.
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 6, "before-step") })).rejects.toThrow(Killed);
+  const report = readFileSync(join(run.root, "junit.xml"), "utf8");
+  const digest = createHash("sha256").update(report).digest("hex");
+  expect(readRunState(repo, run.id).keptJunit).toEqual([digest]);
+  writeFileSync(join(run.root, "junit.xml"), "<testsuites/>");
+
+  const asked: SwapRequest["kept"][] = [];
+  const resuming = fixturePorts(repo);
+  const resumed = await resumeRun(run.id, {
+    ...resuming,
+    swap: {
+      run: (request) => {
+        asked.push(request.kept);
+        return resuming.swap.run(request);
+      },
+    },
+  });
+  expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+  expect(asked).toEqual([[{ path: ports.store.junitPath(run.id, 0), digest }]]);
+  expect(readFileSync(join(run.root, "junit.xml"), "utf8")).toBe(report);
 });
 
 describe("resume at the first command of a round, which removes the reports an earlier round wrote", () => {

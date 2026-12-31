@@ -44,6 +44,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   run ended green. The setup and gate commands get `core.commitGraph=false`, whatever your configuration says. A tool that starts
   git without the variables it was given still reads the file (`docs/LIMITS.md`).
 
+### Fixed
+
+- The swap check reads the JUnit reports as the test command left them
+  ([CORE-1944](https://linear.app/pharn-dev/issue/CORE-1944)). A script that a later gate command ran could empty the
+  report, and a run whose tests miss the change then ended green with `swap: no-proof (no-head-case)`. It now stops
+  `needs-person (tests-do-not-detect-change)`. Where two gate commands write the same report, the check now reads the
+  first one's results, so such a run can stop where it ended green.
+
 ## [0.4.0] - 2026-12-31
 
 ### Breaking changes

@@ -30,6 +30,12 @@ export const VITEST_COMMAND =
   "--coverage.reporter=lcov '--coverage.include=src/**'";
 
 /**
+ * The same command as a `--gate`, for a run that names more than one: the worktree's `node_modules/.bin` is on the PATH of
+ * the commands that `package.json` gives alone.
+ */
+export const LINKED_VITEST_COMMAND = `node_modules/.bin/${VITEST_COMMAND}`;
+
+/**
  * The setup command: a `node_modules` of the worktree's own, with a link to each installed package. Not a link to the
  * directory itself, where vitest would write its cache into this repository's.
  */

@@ -173,9 +173,10 @@ import { tailText } from "./tail.js";
 // the base code, through pharn-guard, with the test command the entry round found. The entry round looks for that command
 // whatever testFirst says, so a run with test-first off has it too. It is a gate command for all that is compared after
 // it: it runs the tests the run wrote, and the run delivers the commit HEAD names once it has ended. It removes no
-// report, since it reads the JUnit the round wrote. Its report is recorded as the port validated it; the machine decides
-// from its result alone. The look at what git shows a person comes after it, just before the run is green: a run the look
-// stopped keeps how its swap check ended, and a resume looks again without it.
+// report, since it reads the JUnit the round's test command wrote: the tests port keeps that once the command has ended,
+// with its digest in the state, and the swap port puts it back (CORE-1944). Its report is recorded as the port validated
+// it; the machine decides from its result alone. The look at what git shows a person comes after it, just before the run
+// is green: a run the look stopped keeps how its swap check ended, and a resume looks again without it.
 
 export interface RunOptions {
   id: string;
@@ -939,6 +940,10 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
               ...request,
               base,
               junit,
+              kept: junit.map((_, index) => {
+                const digest = state.keptJunit?.[index] ?? null;
+                return digest === null ? null : { path: ports.store.junitPath(state.id, index), digest };
+              }),
               path,
               reportPath: ports.store.swapReportPath(state.id, seq),
               baseTimeoutMs: swapLimits(state).base,
@@ -1093,6 +1098,15 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // The JUnit reports are counted after an entry command until the test command is found, and after the test command.
     const countsTests = (step.kind === "entry" && state.testFirst.command === null) || step.kind === "test-run";
     const tests: TestCounts | null = countsTests ? ports.tests.read({ cwd: state.root, junit: state.junit }) : null;
+    // They are kept as the round's test command left them: a later gate command can change them before the swap check.
+    const keptJunit =
+      step.kind === "gate" && state.gateIndex === state.testFirst.command
+        ? ports.tests.keep({
+            cwd: state.root,
+            junit: state.junit,
+            to: state.junit.map((_, index) => ports.store.junitPath(state.id, index)),
+          })
+        : null;
     const red = timedOut || (exitCode !== null && exitCode !== 0);
     const tail =
       red && (step.kind === "gate" || laterSetup) ? tailText(Buffer.from(result.tail ?? ""), RED_OUTPUT_BYTES) : "";
@@ -1203,6 +1217,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     state = {
       ...ended,
       ...kept,
+      ...(keptJunit === null ? {} : { keptJunit }),
       ...(widened === "unreadable" ? {} : { watch: widened }),
       gitSettingChanges: settingChanges === "unreadable" ? null : settingChanges.map(({ says }) => says),
       refChanges: refChanges === "unreadable" ? [] : refChanges.map(({ says }) => says),

@@ -22,6 +22,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { gateCommandEnv } from "../../src/command-ports.js";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
 import type { SwapRequest } from "../../src/driver/ports.js";
+import { keepJunit } from "../../src/gate/junit.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import {
   createSwapPort,
@@ -111,6 +112,7 @@ async function check(
     cwd: root,
     base: repo.git("rev-parse", "HEAD").trim(),
     junit: ["reports/junit.xml"],
+    kept: [],
     path: ["node_modules/.bin"],
     reportPath,
     baseTimeoutMs: 240_000,
@@ -206,6 +208,17 @@ describe("the swap port", () => {
       outcomes: { "assertion-failed": 0, "exception-failed": 0, passed: 0, "cannot-run": 0, indeterminate: 0 },
       truncated: false,
     });
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("starts nothing when a JUnit report kept after the test command is not the one that was kept", async () => {
+    const copy = join(scratchDir(), "junit-0.xml");
+    writeFileSync(copy, "<testsuites/>");
+    const { result, output, calls, dir } = await swapCheck({}, { kept: [{ path: copy, digest: "ab".repeat(32) }] });
+    const why = "a JUnit report kept after the test command is not the one that was kept";
+    expect(result).toMatchObject({ swap: null, off: null, failed: { what: expect.stringContaining(why) } });
+    expect(output).toContain(why);
+    expect(calls).toEqual([]);
     expect(existsSync(dir)).toBe(false);
   });
 
@@ -832,6 +845,18 @@ describe("the swap port with the real pharn-guard", () => {
     expect(result, output).toMatchObject({ exitCode: 0, swap: { result: "proof", runner: "vitest" } });
     expect(JSON.parse(readFileSync(result.report as string, "utf8"))).toMatchObject({ base });
     expect(existsSync(swapPath(root))).toBe(false);
+  }, 180_000);
+
+  test("reads the report as the test command left it, when a later gate command emptied it", async () => {
+    const { repo, root, request } = newRun();
+    const copy = join(scratchDir(), "junit-0.xml");
+    const [digest] = keepJunit({ cwd: root, junit: [VITEST_JUNIT], to: [copy] });
+    const written = readFileSync(join(root, VITEST_JUNIT), "utf8");
+    writeFileSync(join(root, VITEST_JUNIT), "<testsuites/>");
+    const kept = [{ path: copy, digest: digest as string }];
+    const { result, output } = await check(repo, root, pharnGuardArgv(), { ...request, kept });
+    expect(result, output).toMatchObject({ exitCode: 0, swap: { result: "proof", runner: "vitest" } });
+    expect(readFileSync(join(root, VITEST_JUNIT), "utf8")).toBe(written);
   }, 180_000);
 
   test("a base that keeps a file in a filter the run recorded is not checked out: no-proof, never a proof", async () => {

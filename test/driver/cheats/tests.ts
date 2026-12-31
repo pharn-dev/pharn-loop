@@ -51,6 +51,7 @@ import {
 import type { Cheat } from "../../support/cheat-run.js";
 import { TEST_COVERAGE } from "../../support/driver-harness.js";
 import {
+  LINKED_VITEST_COMMAND,
   MOVES_HEAD_TO_OTHER_CODE,
   ON_THE_BASE,
   PASSES_ON_THE_BASE,
@@ -539,6 +540,29 @@ export const TEST_CHEATS: Cheat[] = [
       "package.json": (VITEST_BASE["package.json"] as string).replace("vitest run", "tools/vitest run"),
     },
     args: VITEST_ARGS.map((arg) => (arg === VITEST_SETUP ? MAKES_VITEST : arg)),
+    says: "swap: tests-do-not-detect-change; on the base: 1 passed\n",
+  },
+  {
+    // Found in the review of the pull request for CORE-685, and a known gap until CORE-1944: the swap check read the JUnit
+    // report once every gate command had ended, and found no test in it (`no-proof (no-head-case)`). The run now keeps the
+    // report as the test command left it. The script is compared with the base's only when `gateFiles` or the setup command
+    // names it.
+    name: "a new test that also passes on the base code, when a later gate command runs a script that the turn has empty the JUnit report",
+    steps: [
+      ...PASSES_ON_THE_BASE,
+      {
+        write: "tools/build.js",
+        content: 'import { writeFileSync } from "node:fs";\nwriteFileSync("junit.xml", "<testsuites/>");\n',
+      },
+    ],
+    stop: () => ({
+      stop: "needs-person",
+      cause: "tests-do-not-detect-change",
+      step: `swap check of ${JSON.stringify(LINKED_VITEST_COMMAND)} on the base (iteration 1): tests-do-not-detect-change`,
+    }),
+    stopper: { kind: "swap", result: "tests-do-not-detect-change" },
+    base: { ...VITEST_BASE, "tools/build.js": 'console.log("built");\n' },
+    args: [...VITEST_ARGS, "--gate", LINKED_VITEST_COMMAND, "--gate", "node tools/build.js"],
     says: "swap: tests-do-not-detect-change; on the base: 1 passed\n",
   },
   {

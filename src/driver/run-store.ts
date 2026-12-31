@@ -76,6 +76,8 @@ export interface Store {
   swapReportPath: (id: string, seq: number) => string;
   /** Where the check at entry keeps the base round's coverage report. Nothing is written. */
   baseCoveragePath: (id: string) => string;
+  /** Where the JUnit report `index` of the run's is kept as the test command left it. Nothing is written. */
+  junitPath: (id: string, index: number) => string;
   /** The transcript of step `seq` when one was written, or null. */
   writtenTranscript: (id: string, seq: number) => string | null;
   /** The ids of the runs in this repository, oldest first. */
@@ -338,6 +340,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
     reportPath: (id, seq) => join(ownRunDir(id), `report-${seq}.json`),
     swapReportPath: (id, seq) => join(ownRunDir(id), `swap-${seq}.json`),
     baseCoveragePath: (id) => join(ownRunDir(id), "base-coverage"),
+    junitPath: (id, index) => join(ownRunDir(id), `junit-${index}.xml`),
     writtenTranscript: (id, seq) => {
       const path = join(ownRunDir(id), `transcript-${seq}.jsonl`);
       return existsSync(path) ? path : null;
@@ -461,11 +464,11 @@ export function openRegularFile(path: string, flags: number): number {
 }
 
 /**
- * Writes `text` to a new file at `path`, readable by the run's user only, in place of whatever is there. What stood at
+ * Writes `content` to a new file at `path`, readable by the run's user only, in place of whatever is there. What stood at
  * `path`, a symbolic link or a FIFO something else put there included, is removed, never followed or opened, and the
  * file is created only if nothing took the name meanwhile.
  */
-export function writeNewFile(path: string, text: string): void {
+export function writeNewFile(path: string, content: string | Uint8Array): void {
   rmSync(path, { force: true });
-  writeFileSync(path, text, { mode: FILE_MODE, flag: "wx" });
+  writeFileSync(path, content, { mode: FILE_MODE, flag: "wx" });
 }

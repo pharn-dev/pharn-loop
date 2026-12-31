@@ -278,6 +278,12 @@ export interface CheckPort {
   clear: (request: { cwd: string; coverage: string }) => void;
 }
 
+/** A JUnit report kept in the run's directory: where the copy is, and its SHA-256 digest, as hex, by the run's state. */
+export interface KeptReport {
+  path: string;
+  digest: string;
+}
+
 /**
  * The swap check after the run's last green check: the tests the run added or changed, run on the base code. The port
  * that the command line builds knows the tool and builds its command from these fields: no other text of the run reaches
@@ -288,6 +294,11 @@ export interface SwapRequest extends ProcessRequest {
   base: string;
   /** The JUnit XML files the test command writes, relative to `cwd`: the head's results, and where the base run writes. */
   junit: readonly string[];
+  /**
+   * For each of `junit`, the copy of it that was kept once the round's test command had ended, which the check reads in
+   * place of what a later gate command left there; null for one that command did not leave, read as it is.
+   */
+  kept: readonly (KeptReport | null)[];
   /** Directories, relative to `cwd`, put first on the test command's PATH, as for the gate commands. */
   path: readonly string[];
   /** Where the check's report goes. */
@@ -348,6 +359,11 @@ export interface TestsPort {
    * failed; null when none of them is there.
    */
   read: (request: { cwd: string; junit: readonly string[] }) => TestCounts | null;
+  /**
+   * Keeps the reports at `junit`, relative to `cwd`, at the paths `to`, once the round's test command has ended, for the
+   * swap check: the digest of each, or null for one that is not there to keep. Throws when a copy cannot be written.
+   */
+  keep: (request: { cwd: string; junit: readonly string[]; to: readonly string[] }) => (string | null)[];
 }
 
 /**

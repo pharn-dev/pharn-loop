@@ -640,6 +640,12 @@ export interface RunState {
    * directory, which an agent turn can write: a check whose kept report is gone or another is not judged (CORE-1367).
    */
   baseCoverage: string | null;
+  /**
+   * For each of `junit`, the SHA-256 digest, as hex, of the report as the test command of the last round left it, which is
+   * kept in the run's directory for the swap check (CORE-1944); null for one it did not leave. Absent until a round after
+   * entry ran that command, and in a run that an earlier version drove that far.
+   */
+  keptJunit?: (string | null)[];
   checker: Checker;
   /** The time limit of each gate command at entry, before any duration is measured. */
   entryTimeoutMs: number;
@@ -839,6 +845,16 @@ export function validateState(value: unknown): RunState {
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
   if (state.baseCoverage !== null && !isDigest(state.baseCoverage)) {
     throw new StateError("baseCoverage is not null or a SHA-256 digest");
+  }
+  if (state.keptJunit !== undefined) {
+    if (!Array.isArray(state.keptJunit) || state.keptJunit.length !== state.junit.length) {
+      throw new StateError("keptJunit is not a list as long as junit");
+    }
+    for (const [index, digest] of state.keptJunit.entries()) {
+      if (digest !== null && !isDigest(digest)) {
+        throw new StateError(`keptJunit[${index}] is not null or a SHA-256 digest`);
+      }
+    }
   }
   if (!Array.isArray(state.gatePath)) throw new StateError("gatePath is not a list");
   for (const [index, dir] of state.gatePath.entries()) text(dir, `gatePath[${index}]`);
