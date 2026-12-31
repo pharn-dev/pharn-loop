@@ -44,5 +44,5 @@ UTF-8 text of at most 65536 bytes. Its checklist items (`- [ ] ...`) are its acc
 | Code | Meaning                                                                       |
 | ---- | ----------------------------------------------------------------------------- |
 | 0    | The run is green, or the command did its work.                                |
-| 1    | The run [stopped for another reason](./stops.md), or it could not start. Also: `init --check` found a difference, or `host status` found no acceptance. |
+| 1    | The run [stopped for another reason](./stops.md), or it could not start. Also: a green run could not be squashed, `init --check` found a difference, or `host status` found no acceptance. |
 | 2    | The command line or the configuration file has a mistake.                     |

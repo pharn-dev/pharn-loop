@@ -11,7 +11,7 @@
 > tests on the base code. The commands come from `--gate`, from the
 > configuration file, or from a Node project's `package.json` at the base, run as the base has them.
 > The configuration file is built: `.pharn/loop.json`, read from the base commit and checked against
-> its schema, with a command-line form for every key but `strictTestIntegrity`. The fix loop is built: a red gate sends the agent only what was red, up
+> its schema, with a command-line form for every key but `strictTestIntegrity` and `gateSandbox`. The fix loop is built: a red gate sends the agent only what was red, up
 > to the iteration cap. The prompts of the build and the fix turn are built, with the task's
 > acceptance criteria: its checklist items. The task comes from an argument, a file or standard
 > input, and is kept in the run's state. `pharn-loop init` is built: the configuration, the pinned
@@ -19,8 +19,11 @@
 > the second check against the test turn's commit. Questions on an unclear task are built for a run a person starts and
 > answers: the build turn may reply with questions, and `pharn-loop answer` goes on with the run.
 > Where a run executes is built: `local`, `ci` or `hosted`, fixed at entry, and a run on a host starts
-> only with `--accept-host-execution` or an acceptance `pharn-loop host accept` recorded. Every other
-> part is not built yet. A part is described as built only after its code and tests are on `main`.
+> only with `--accept-host-execution` or an acceptance `pharn-loop host accept` recorded. Each gate
+> command runs in a sandbox, each round starts from the turn's commit alone, and after each step the driver
+> looks at what it changed of the gate, the hooks, the git settings and the refs, and at what it left running.
+> Not built yet: the plan for a large task, the review, the **Publisher** row, the hosted entry, and what the
+> text below calls planned. A part is described as built only after its code and tests are on `main`.
 
 ## One run
 
@@ -235,7 +238,7 @@ also decides whether it stays on by default.
 | ------------- | ----------------------------------------------------------------------------------- |
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
 | Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port refuses an agent older than the version its limits need, or whose version it cannot read. |
-| Gate          | Runs the project's commands, then pharn-guard. Returns green, red or error.          |
+| Gate          | Runs the project's commands, then pharn-guard, and after the last green check its swap check. Returns green, red or error. |
 | Run state     | One directory per run under the git directory. Never in the work tree. Sealed by its digest in the account's home. |
 | Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |
 
@@ -263,7 +266,7 @@ interface, and a test checks the import boundary.
   run's questions, kept in the same state.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and
   checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value but
-  `strictTestIntegrity` also has a command-line form, and the command line wins. Its keys for the allowed and protected paths
+  `strictTestIntegrity` and `gateSandbox` also has a command-line form, and the command line wins. Its keys for the allowed and protected paths
   are accepted and not used yet.
 - **What `init` installs:** the configuration `.pharn/loop.json`, written once and never replaced,
   with the values only a person knows marked `FILL IN: `, which `run` refuses; in a Node project, an

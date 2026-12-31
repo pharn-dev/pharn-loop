@@ -3,8 +3,8 @@
 You need a repository with a test command that writes a coverage report. This page takes a Node
 project from no setup to a finished run.
 
-These pages describe the code on `main`. The version on npm is older: **Unreleased** in the
-[changelog](../CHANGELOG.md#unreleased) lists what it does not have yet, such as the gate's sandbox.
+These pages describe the code on `main`. **Unreleased** in the [changelog](../CHANGELOG.md#unreleased)
+lists what the version on npm does not have yet.
 
 ## 1. Set it up
 
@@ -82,11 +82,12 @@ You can also start it from inside the agent: type `/pharn-loop <task>` in Claude
 npx pharn-loop status
 ```
 
-A run that passed prints its branch and one commit:
+A run that passed prints its branch and one commit, among other lines:
 
 ```text
-stop: green (gate-passed): gate (iteration 2)
 branch: pharn-loop/add-the-discount-code-half-b1e26f
+squash: <the commit>
+stop: green (gate-passed): gate (iteration 2)
 ```
 
 Nothing is pushed. Review the branch, push it and open the pull request yourself. If the run stopped

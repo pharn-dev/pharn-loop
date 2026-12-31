@@ -1,7 +1,7 @@
 # pharn-loop: Features
 
 > **Status:** the rows marked **built** link to their test. Every other row is **planned**. The first
-> release is 0.1.0, and the latest is 0.3.0. A row is changed to "built"
+> release is 0.1.0, and the latest is 0.4.0. A row is changed to "built"
 > by the pull request that adds its code and its test, with a link to the test, so the row is true
 > from the moment that pull request is on `main`.
 
@@ -16,13 +16,14 @@
 | `pharn-loop clean [<id>]`: stopped runs' worktrees, refs and state; `--dry-run` | built ([test](./test/driver/worktree.test.ts)) |
 | A setup command run in the run's worktree before the entry gate and before each later round | built ([test](./test/driver/worktree.test.ts)) |
 | Run state under the git directory, nothing in the work tree                     | built ([test](./test/driver/transitions.test.ts)) |
+| The run's state is sealed outside the repository: `resume`, `answer`, `clean` and `status` refuse one that something else rewrote, and `run` refuses where it cannot make the seal | built ([test](./test/driver/state-seal.test.ts), [measurement](./measurements/claude-code-state-reach.md)) |
 | The driver commits a turn on the run's branch alone, whatever branch HEAD names, goes on with a turn that goes back to a branch on which an earlier one committed everything, and neither commits nor squashes where that would move another branch of the repository too | built ([test](./test/driver/worktree.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | Gate timeouts measured on the base commit, not fixed                            | built ([test](./test/driver/gate.test.ts)) |
 | Gate commands found in a Node project's `package.json` at the base commit       | built ([test](./test/driver/gate.test.ts)) |
 | One prompt template per kind of turn, for every agent, within a byte budget     | built ([test](./test/unit/prompt.test.ts)) |
 | A fix loop that gives the agent only what is red, with an iteration cap         | built ([test](./test/driver/fix-loop.test.ts)) |
-| A closed list of stops and causes, shown by `pharn-loop status`                 | built ([test](./test/unit/stops.test.ts)) |
-| One configuration file with a schema, and a command-line form for every key but the strict policy's | built ([test](./test/unit/config.test.ts)) |
+| A closed list of stops and causes, shown by `pharn-loop status`; a stop on something the driver could not read or compare says why | built ([test](./test/unit/stops.test.ts), [why](./test/driver/transitions.test.ts)) |
+| One configuration file with a schema, and a command-line form for every key but the two that lower the gate, `strictTestIntegrity` and `gateSandbox` | built ([test](./test/unit/config.test.ts)) |
 | Tasks from an argument, a file or standard input, with their acceptance criteria | built ([test](./test/driver/task-input.test.ts)) |
 | Where a run executes (`local`, `ci`, `hosted`) and whether it is unattended, fixed at entry and shown by `status` | built ([test](./test/driver/place.test.ts)) |
 | A run on a developer's host starts only with `--accept-host-execution` or a recorded acceptance | built ([test](./test/driver/place.test.ts)) |
@@ -53,6 +54,7 @@
 | Feature                                                                   | Status  |
 | ------------------------------------------------------------------------- | ------- |
 | pharn-guard at a pinned version after the project's commands, with the base | built ([test](./test/driver/gate.test.ts)) |
+| pharn-guard reads the run through a git directory made for the check, and its pass counts only when git showed it the text of the source files the run changed, but for those the base itself marks | built ([test](./test/fixtures/git-dir.test.ts), [test](./test/fixtures/hidden-text.test.ts)) |
 | The gate's and the loop's configuration read from the base commit         | built ([test](./test/driver/config.test.ts)) |
 | Test integrity in block mode with the strict policy: a deleted, skipped or loosened test is red | built ([test](./test/driver/test-integrity.test.ts)) |
 | Swap check: a run whose new and changed tests all pass on the base code too stops for a person, where [it can run them](./docs/gate.md#the-swap-check) | built ([test](./test/driver/swap.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
@@ -62,7 +64,8 @@
 | A gate command that changes or writes a file git does not ignore, a report the run names included, or leaves HEAD moved when it exits, stops the run | built ([test](./test/driver/gate-changes-files.test.ts)) |
 | Each gate command runs in a sandbox that keeps it from moving the work tree's directories and those above it, or mounting over them: `sandbox-exec` on macOS, bubblewrap on Linux; only the base's configuration turns it off | built ([test](./test/driver/gate-sandbox.test.ts), [cheats](./test/driver/cheat-set.test.ts), [measurement](./measurements/gate-directory-moves.md)) |
 | A run starts from the base alone, whatever a program of git's configuration wrote or left running when `run` made the worktree (not a process an earlier start refused to start beside, a [limit](./docs/LIMITS.md#the-driver-today)) | built ([test](./test/driver/start-alone.test.ts), [mark](./test/fixtures/left-running.test.ts), [cheats](./test/driver/cheat-set.test.ts), [measurement](./measurements/run-start.md)) |
-| Each round starts from the turn's commit alone: a file a turn left that its commit does not hold does not reach the gate (not yet: [CORE-735](https://linear.app/pharn-dev/issue/CORE-735), [CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360), ignored gate files kept for the round) | built ([test](./test/driver/commit-alone.test.ts), [measurement](./measurements/clean-rounds.md)) |
+| Each round starts from the turn's commit alone: a file a turn left that its commit does not hold does not reach the gate (not yet: a file outside the worktree, [CORE-735](https://linear.app/pharn-dev/issue/CORE-735); the gate files git ignores stay for the round, held against a record) | built ([test](./test/driver/commit-alone.test.ts), [measurement](./measurements/clean-rounds.md)) |
+| The run's worktree holds every file of the base, and each round every file of the turn's commit, whatever sparse checkout yours has | built ([test](./test/driver/commit-alone.test.ts), [cheats](./test/driver/cheat-set.test.ts), [measurement](./measurements/sparse-partial-clone.md)) |
 | A round's checkout holds the turn's commit: it runs no filter but Git LFS and git-crypt, as recorded before the first step, whatever configuration defines another, so Git LFS installed with `--local` and git-crypt work, and a file it writes otherwise than the commit holds it, or that git would then record otherwise, stops the run, in a submodule the run moved too; one the setup command leaves so in any checked-out submodule, and not so just before the first agent turn, makes the round red | built ([test](./test/fixtures/check-out-alone.test.ts), [filters](./test/fixtures/conversions.test.ts), [Git LFS](./test/fixtures/git-lfs.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | `run` refuses, before any agent turn and with what to do, a base whose checkout no round would take: converted by an attribute, a filter or a setting its own `.gitattributes` do not hold, or recorded otherwise by git once checked out, with no filter but Git LFS and git-crypt, or that holds a secret in plaintext under git-crypt | built ([test](./test/driver/worktree.test.ts), [fixtures](./test/fixtures/git-run.test.ts)) |
 | A turn that leaves files in a submodule its commit does not record is red before the gate | built ([test](./test/driver/submodules.test.ts)) |
@@ -76,8 +79,11 @@
 | The round's checkout and the check read a copy of the run's objects that git wrote from their content: an object whose content is not its id, or that the repository does not hold, stops the run | built ([test](./test/driver/cheat-set.test.ts), [test](./test/fixtures/objects.test.ts), [measurement](./measurements/object-copy.md)) |
 | What the driver compares after each step it reads from such a copy of the commits and trees, and it hashes each `package.json` it compares | built ([test](./test/driver/cheat-set.test.ts), [test](./test/fixtures/comparisons-read-a-copy.test.ts), [measurement](./measurements/object-copy.md)) |
 | What the driver checks out, reads back and compares inside a submodule it reads from such a copy of the submodule's own objects | built ([test](./test/driver/cheat-set.test.ts), [test](./test/fixtures/submodule-objects.test.ts), [measurement](./measurements/object-copy.md)) |
+| Once `run` has made the worktree, no git of the driver fetches | built ([test](./test/driver/no-fetch-after-turn.test.ts), [programs](./test/fixtures/no-lazy-fetch.test.ts)) |
+| A green run whose repository would show you other code than the gate judged stops: the driver looks before the run's branch moves to the squash | built ([test](./test/driver/after-green.test.ts), [forms](./test/fixtures/shown.test.ts), [cheats](./test/driver/cheat-set.test.ts), [measurement](./measurements/after-green.md)) |
 | A protected path stops the run for a person                               | planned |
 | The git that judges a run is the one `run` finds outside any run's worktree, kept in the run's state; `resume`, `answer`, `clean` and `status` find the repository without starting a git, then run that one | built ([test](./test/fixtures/git-program.test.ts), [the lookup](./test/fixtures/repository.test.ts), [cheat set](./test/driver/cheat-set.test.ts)) |
+| A program in the `node_modules/.bin` of the checkout, or of a directory above it, stands in for no other of a run, except where a gate command runs `npm run`; one that a turn commits in a `node_modules/.bin` stops the run | built ([test](./test/fixtures/git-program.test.ts), [a run](./test/driver/gate-definition.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | A cheat fixture set that runs in CI                                       | built ([test](./test/driver/cheat-set.test.ts)) |
 | End-to-end tests and screenshots as a gate for UI changes                 | planned |
 

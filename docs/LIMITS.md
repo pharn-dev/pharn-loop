@@ -53,7 +53,7 @@
 
 ## The driver today
 
-`pharn-loop run` works, with interim parts that later tasks replace:
+`pharn-loop run` works, with these limits:
 
 - **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.17.0
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
@@ -512,8 +512,9 @@
   ([CORE-1600](https://linear.app/pharn-dev/issue/CORE-1600)), and a program, a `pnpm-workspace.yaml` or a workspace
   package it adds whose file name has a long s for an `s` or a Kelvin sign for a `k`, which macOS takes for one
   ([CORE-1630](https://linear.app/pharn-dev/issue/CORE-1630)). A
-  `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
-  command red. A gate file the turn edits to pass, a nested test script it edits in
+  `.gitmodules` the turn edits so that the setup command leaves a submodule out stops the run
+  `needs-person (gate-command-changed)` right after that command, since `git submodule update --init` copies the line into
+  git's configuration. A gate file the turn edits to pass, a nested test script it edits in
   `package.json`, and a submodule it leaves at another commit than the run records, each hidden by a tree
   or a file stored under another object's id beside the true one, stop the run `terminal (git-error)`
   right after the turn (below). A gate file it edits to pass, hidden by the base's tree stored under the
@@ -576,7 +577,7 @@
   `diff.suppressBlankEmpty`, shapes the repository's diffs (below). A git directory the turn names in
   its worktree's `commondir`, whose objects show pharn-guard an honest test under the id of one that
   compares a value with itself, or whose configuration has the setup command's git run a command, stops
-  the run `terminal (git-error)` before the round's checkout (below). A `git` the turn puts
+  the run `needs-person (gate-command-changed)` right after the turn. A `git` the turn puts
   in a directory of the `PATH`, the worktree's or the checkout's `node_modules/.bin`, does not hide a
   deleted failing test, while the same command goes on with the run or once `answer` goes on with
   it after the turn asked a question, also when that `git` would write its own path into the run's
@@ -1630,7 +1631,8 @@
     repository the turn left there, which a new clone does not have; a
     turn that set a sparse checkout in it is red before the gate (item on submodules above). Any
     other submodule is left for the setup command: one it checked out at entry and no longer does, as
-    after a turn that set its `update` to `none` in `.gitmodules`, makes the round red.
+    after a turn that set its `update` to `none` in `.gitmodules`, makes the round red, or stops the run
+    where that command runs `git submodule update --init` (above).
   - **Only the run's own worktree is emptied.** The driver first checks, as `clean` does, that the path
     is named by the run's id, that git records it as a worktree of this repository, and that the
     directory there is that worktree: one replaced by a symbolic link, by another repository or by
@@ -2353,7 +2355,7 @@
   or stops the run (item on what a step leaves running, below).
 - **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
   words, without the task, its criteria, the commands and what was red, stay within 1,024 bytes;
-  the largest [measured](../measurements/prompt-size.md) 952. No agent run has shown yet whether
+  the largest [measured](../measurements/prompt-size.md) 989. No agent run has shown yet whether
   more or fewer words do better. The text of the commands has no limit of its own; a task has one
   (below).
 - **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
@@ -2398,7 +2400,8 @@
   prompt, and so reaches the agent and its provider. Gate commands run with your environment, so a
   test that prints a token or a whole environment when it fails sends it there. Nothing looks for
   secrets in it.
-- **A run makes at most `--max-iter` agent turns**, 3 by default, 1 to 100. A gate still red after
+- **A run makes at most `--max-iter` build and fix turns**, 3 by default, 1 to 100. The test turn, and a build
+  turn that asked, do not count. A gate still red after
   the last one stops the run `cap (iteration-cap)`, with its branch as that turn left it.
 - **A fix that only a person can make stops the run.** When a fix object that counts is of the kind
   `request-review` or `split-pr`, whatever its other fields hold, the run stops `needs-person (review-requested)` or
@@ -2418,8 +2421,8 @@
   ask; a turn that asks again anyway stops the run for good. `--agent-command`'s output is not read,
   so such an agent cannot ask, and its build prompt does not say how. Whether agents
   ask when they should, and only then, is not measured (PL3.2): the line stays only if that
-  measurement shows it pays. A run that no person watches is not handled yet: it may stop on
-  questions that nobody answers (PL2.5).
+  measurement shows it pays. A run that no person watches is not handled yet: its state says
+  that it is unattended, and it may still stop on questions that nobody answers (PL4.8).
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
   changes in your checkout that are not committed are not part of it, and your checkout is not
   touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or
@@ -2486,7 +2489,9 @@
   files out again in one, makes each round after a turn red, naming them: the gate runs on every file
   of the commit, so a setup command cannot narrow the worktree. Nothing refuses such a setup command
   at entry yet ([CORE-1378](https://linear.app/pharn-dev/issue/CORE-1378)).
-- **Every agent turn is committed, whatever its exit code, and nothing is pushed.** The driver
+- **Every agent turn is committed, whatever its exit code, and nothing is pushed.** Not committed are a build turn
+  that asks, a test turn that answers that the task has no behaviour to test, and one that changed a hook or a git
+  setting, which stops the run (above). The driver
   commits with `git add --all`, so a file that the setup command writes and that the repository does
   not ignore is committed with the next turn, as is an edit to a file marked assume-unchanged or
   skip-worktree. Such a file a gate command changes, and a HEAD it moves, stops the run (above). The
