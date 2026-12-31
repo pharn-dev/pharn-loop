@@ -114,4 +114,5 @@ your files, write elsewhere and use the network.
 A check cannot start a sandbox of its own inside it. Give headless Chrome `--no-sandbox`.
 
 `run` refuses to start when the sandbox cannot start. `"gateSandbox": false` in `.pharn/loop.json` turns it
-off. That is a person's decision, not an agent's.
+off. That is a person's decision, not an agent's. `run` and `status` name the sandbox, or say that it is off,
+in a line that starts `gate sandbox:`.
