@@ -89,7 +89,8 @@ a `.git` part (CORE-1672, under Fixed). On Linux, install bubblewrap (the gate's
   Linux a file renamed from one
   directory git tracks a file in into another, or into one from the system's temporary directory, fails
   with `EXDEV`. `"gateSandbox": false` in
-  `.pharn/loop.json` at the base turns it off; no option of the command line does
+  `.pharn/loop.json` at the base turns it off; no option of the command line does. `run` and `status` name the sandbox,
+  or say that it is off, in a line that starts `gate sandbox:`
   ([limits](./docs/LIMITS.md#the-driver-today),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-moves.md)).
 - A run now needs a home directory that the system names for its user, and that the user can write, in CI
