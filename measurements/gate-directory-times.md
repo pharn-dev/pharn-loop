@@ -91,10 +91,10 @@ compares whole seconds. On Linux these eight differ ([below](#linux)).
 | a new `build`, and `install -d` of a tracked directory | 1 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
 | a new `build`, and `install -d` of a tracked directory | 2 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
 
-The same counts for four projects of this organization, taken with an earlier form of the script that
+The same counts for three projects of this organization, taken with an earlier form of the script that
 printed the files written and not the directories named, each copied to a directory of its own with a
-new git history, with the suites, linters, type checks and builds they use. Three suites exit 1 in
-such a copy: one test of 962 fails in phargus and one of 363 in skills, and pharn-guard's copy lacks
+new git history, with the suites, linters, type checks and builds they use. Two suites exit 1 in
+such a copy: one test of 363 fails in skills, and pharn-guard's copy lacks
 a package its tests load, so how many of them ran is not known. Left out are a build and an
 incremental `tsc` that failed in their copies:
 
@@ -113,14 +113,6 @@ incremental `tsc` that failed in their copies:
 | pharn-guard: biome check | 2 | 0 | 4327 | 0 | 0 | 0 | 0 | 0 |
 | pharn-guard: vitest --coverage | 1 | 1 | 4327 | 1 | 0 | 1 | 0 | 0 |
 | pharn-guard: vitest --coverage | 2 | 1 | 4327 | 1 | 0 | 1 | 0 | 0 |
-| phargus: build, then vitest | 1 | 1 | 87 | 1 | 0 | 0 | 0 | 0 |
-| phargus: eslint --cache | 1 | 0 | 87 | 1 | 0 | 0 | 0 | 1 |
-| phargus: eslint --cache | 2 | 0 | 87 | 0 | 0 | 0 | 0 | 1 |
-| phargus: prettier --cache | 1 | 0 | 87 | 0 | 0 | 0 | 0 | 0 |
-| phargus: prettier --cache | 2 | 0 | 87 | 0 | 0 | 0 | 0 | 0 |
-| phargus: prettier --check | 1 | 0 | 87 | 0 | 0 | 0 | 0 | 0 |
-| phargus: vitest --coverage | 1 | 1 | 87 | 1 | 0 | 1 | 0 | 0 |
-| phargus: vitest --coverage | 2 | 1 | 87 | 1 | 0 | 1 | 0 | 0 |
 | skills: eslint | 1 | 0 | 141 | 0 | 0 | 0 | 0 | 0 |
 | skills: markdownlint | 1 | 0 | 141 | 0 | 0 | 0 | 0 | 0 |
 | skills: npm test (node --test) | 1 | 1 | 141 | 0 | 0 | 0 | 0 | 0 |
