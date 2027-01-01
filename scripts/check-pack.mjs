@@ -53,7 +53,8 @@ try {
   }
   const pack = run("npm", ["pack", "--json", "--pack-destination", packDir], process.cwd());
   if (pack.status !== 0) throw new Error(`npm pack failed:\n${pack.stderr}`);
-  const [{ filename, files }] = JSON.parse(pack.stdout);
+  // A list, or an object with each package under its name.
+  const [{ filename, files }] = Object.values(JSON.parse(pack.stdout));
   const tarball = join(packDir, filename);
   console.log(`packed ${filename}: ${files.map((file) => file.path).join(", ")}`);
   // A run that reads a configuration file validates it against the schema the package ships next to dist/.

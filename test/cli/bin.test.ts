@@ -54,7 +54,9 @@ test("pharn-loop --help prints the usage and exits 0", () => {
   const result = pharnLoop("--help");
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("Usage:");
-  expect(result.stdout).toContain("pharn-loop init [--agent <agent> ...] [--force | --check]");
+  const init = result.stdout.split("\n").filter((line) => line.trimStart().startsWith("pharn-loop init "));
+  expect(init).toEqual(["  pharn-loop init [--agent <agent> ...] [--force | --check | --new]"]);
+  expect(result.stdout).toContain("init --new starts a project in a repository with no code");
   expect(result.stderr).toBe("");
 });
 

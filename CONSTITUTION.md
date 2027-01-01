@@ -13,10 +13,10 @@ it fixes.
    plan, no record of the run. Its state lives under the git directory. What `pharn-loop init`
    installs is setup, not a record: the configuration, a pinned version, a thin command for the
    agent and, if asked, workflow templates.
-2. **Heavy steps only when they are needed.** A review session or an extra check runs when a signal
-   from the diff asks for it, never by default. One exception: the test turn (test-first) is on by
-   default where the project can run tests. It was added by an owner decision, before any
-   measurement. It stays on by default only if the benchmark shows that it changes the result.
+2. **Heavy steps only when they are needed.** An extra check runs only when a signal from the diff
+   calls for it. The test turn (test-first) is an exception. The owner made it the default where
+   the project can run tests, before any measurement. It stays on by default only if measurements
+   show that it changes the result.
 3. **Any coding agent.** The process lives in the driver. An agent is a command the driver starts.
 
 ## How it is built

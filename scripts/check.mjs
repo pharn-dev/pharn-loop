@@ -11,6 +11,7 @@ const STEPS = [
   ["Typecheck", "pnpm", ["run", "typecheck"]],
   ["Build and test, with coverage", "pnpm", ["run", "test:coverage"]],
   ["Clean build, pack, and run the tarball from an empty directory", "pnpm", ["run", "check:pack"]],
+  ["The quick start's commands for a new project, to a green run", "pnpm", ["run", "check:new-project"]],
   ["Action pins", process.execPath, ["scripts/check-action-pins.mjs"]],
 ];
 

@@ -24,6 +24,7 @@ import {
   type LeftRunning,
   type ObjectCopy,
   type Ports,
+  type SetupFiles,
   type Shown,
   type SquashRequest,
   type SwapResult,
@@ -159,7 +160,7 @@ import { tailText } from "./tail.js";
 // agent port says whether it starts the run's agent: when it does not, the run stops blocked-at-entry
 // (agent-unsupported) with no step run. `resumeRun` and `answerRun` ask again before they go on, since they may run with
 // another PATH, and so another agent: when it does not, they refuse and change nothing, so the run can go on once the
-// agent is updated. Within one driver the port is not asked again before each turn.
+// agent is updated. Before each turn the port checks the project's settings again, without starting a process.
 // Test-first (CORE-795): while the entry round has not found the test command, the tests port counts the JUnit files the
 // run names after each entry command; the machine takes the first command after which one is there. The test turn is
 // an agent turn like the others, before the build turn. One that replied that the task has no behaviour to test and
@@ -581,8 +582,13 @@ export async function settingsRefusal(
 }
 
 /** Why the agent port does not start the run's agent, as the run's stop or a refusal names it, or null when it does. */
-async function agentRefusal(state: RunState, ports: Ports): Promise<string | null> {
-  const why = await ports.agent.unsupported({ adapter: state.adapter, cwd: state.root, output: ports.output });
+async function agentRefusal(state: RunState, ports: Ports, beforeTurn = false): Promise<string | null> {
+  const why = await ports.agent.unsupported({
+    adapter: state.adapter,
+    cwd: state.root,
+    output: ports.output,
+    beforeTurn,
+  });
   return why === null ? null : `agent ${JSON.stringify(state.agent)}: ${why}`;
 }
 
@@ -752,6 +758,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       // Only now: until then nothing else says where those runs found the refs.
       others?.handedOn();
     }
+    // Setup, a gate command or an earlier turn may have left new project settings. Refuse before
+    // recording a turn: even a turn whose process fails to start normally gets a commit.
+    if (isAgentTurn(step.kind)) {
+      const problem = await agentRefusal(state, ports, true);
+      if (problem !== null) {
+        state = stopRun(state, "agent-failed", stepName(step), problem);
+        ports.store.write(state);
+        break;
+      }
+    }
     const seq = state.steps.length + 1;
     const startedAt = ports.now();
     // The prompt is written before the turn is recorded in flight: a prompt that cannot be written stops the driver
@@ -788,6 +804,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const commitTree = startsRound(state, step) ? committedTree(state.steps.at(-1)?.tree ?? state.baseTree) : null;
     // The tree the step starts from, when the driver made it: the commit's, and what the submodules left there hold.
     let roundTree: string | null = null;
+    const beforeSetup: SetupFiles = new Map();
     if (commitTree !== null) {
       const starting = { ...step, seq, pid: null, pidStart: null, startedAt, workTree: commitTree };
       ports.store.write({ ...state, inFlight: starting });
@@ -802,7 +819,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         break;
       }
       try {
-        roundTree = await leaveCommitAlone(ports, failed, state, step, othersFiles, copy.objects);
+        roundTree = await leaveCommitAlone(ports, failed, state, step, othersFiles, copy.objects, beforeSetup);
       } finally {
         copy.remove();
       }
@@ -1048,7 +1065,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         : null;
     // A later setup command that leaves a file of the commit off the disk, marked skip-worktree, changed it too: the tree
     // still holds it, and a test could write it, load it and remove it unseen (CORE-1342).
-    const leftOut = laterSetup && compared ? readLeftOutFiles(ports, failed, state, step) : null;
+    // Even a fresh index can clean two different files to the same blob (ident). Compare with the verified checkout too.
+    const leftOut = laterSetup && compared ? readLeftOutFiles(ports, failed, state, step, beforeSetup) : null;
     // A list read without the files left out is not the list: unreadable, as the record's contract says.
     const changedFiles =
       changed === null || changed === "unreadable" || leftOut === null
@@ -1318,6 +1336,7 @@ async function leaveCommitAlone(
   step: Step,
   setAside: boolean,
   objects: string,
+  beforeSetup: SetupFiles,
 ): Promise<string | null> {
   try {
     const keep = keptByRound(state);
@@ -1327,6 +1346,7 @@ async function leaveCommitAlone(
       keep,
       before,
       setAside,
+      ...(step.kind === "setup" && { beforeSetup }),
       objects,
       conversions: state.conversions,
     });
@@ -1567,12 +1587,18 @@ function readChangedFiles(
 }
 
 /**
- * The files the index marks skip-worktree that the work tree does not hold after `step`, a later setup command, or
+ * The files left out or different on disk after `step`, a later setup command, or
  * "unreadable" when the port could not say: why is written to the output.
  */
-function readLeftOutFiles(ports: Ports, failed: string[], state: RunState, step: Step): string[] | "unreadable" {
+function readLeftOutFiles(
+  ports: Ports,
+  failed: string[],
+  state: RunState,
+  step: Step,
+  beforeSetup: SetupFiles,
+): string[] | "unreadable" {
   try {
-    return [...ports.leftOutFiles({ root: state.root })];
+    return [...ports.leftOutFiles({ root: state.root, beforeSetup })];
   } catch (error) {
     failed.push(cannot(ports, step, (at) => `cannot read the files the work tree leaves out after ${at}`, error));
     return "unreadable";

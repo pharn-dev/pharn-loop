@@ -191,13 +191,18 @@ describe("how each agent is started", () => {
   });
 
   test("codex: exec with no question, the workspace-write sandbox on the worktree, JSONL events", async () => {
-    const repo = newRepo();
+    const repo = driverRepo({
+      "code.txt": "ok\n",
+      ".codex/config.toml": "sandbox_workspace_write.network_access = true\n",
+    });
+    onTestFinished(repo.cleanup);
     const fake = agents(repo, scenario(BUILD));
     const ran = await runCli(
       ["run", TASK, "--agent", "codex", "--gate", GATE, "--gate", WRITES_COVERAGE],
       repo,
       fake.env,
     );
+    expect(ran.code).toBe(EXIT_OK);
     const state = readRunState(repo, printedRunId(ran.stdout));
     const [call] = fake.calls();
     expect(call?.argv).toEqual([
@@ -209,6 +214,8 @@ describe("how each agent is started", () => {
       "workspace-write",
       "-c",
       "sandbox_workspace_write.writable_roots=[]",
+      "-c",
+      "sandbox_workspace_write.network_access=false",
       "--ignore-rules",
       "--cd",
       state.root,
@@ -295,6 +302,8 @@ describe("how each agent is started", () => {
       "workspace-write",
       "-c",
       "sandbox_workspace_write.writable_roots=[]",
+      "-c",
+      "sandbox_workspace_write.network_access=false",
       "--ignore-rules",
       "--model",
       "gpt-6.2",
@@ -508,5 +517,96 @@ describe("the Claude Code version", () => {
     );
     expect(ran.code).toBe(EXIT_OK);
     expect(readRunState(repo, printedRunId(ran.stdout)).stop?.stop).toBe("green");
+  });
+});
+
+describe("project settings before an agent session (CORE-1351)", () => {
+  test.each([
+    ["claude-code", ".claude/settings.json", '{"apiKeyHelper":"secret-value"}', "apiKeyHelper"],
+    ["claude-code", ".claude/settings.local.json", '{"env":{"A":"secret-value"}}', "env"],
+    ["codex", ".codex/config.toml", '[mcp_servers.local]\ncommand="secret-value"', "mcp_servers"],
+    ["codex", ".codex/hooks.json", '{"hooks":{"SessionStart":[]}}', "hooks.json"],
+  ])("%s refuses %s before setup and reports the reason in status", async (adapter, path, text, key) => {
+    const repo = driverRepo({ [path]: text });
+    onTestFinished(repo.cleanup);
+    const fake = agents(repo, scenario(BUILD), { versionExit: 1 });
+    const result = await runCli(
+      ["run", TASK, "--agent", adapter, "--setup", "touch setup-ran", "--gate", WRITES_COVERAGE],
+      repo,
+      fake.env,
+    );
+    const id = printedRunId(result.stdout);
+    expect(result.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, id);
+    expect(state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "agent-unsupported" });
+    expect(state.steps).toEqual([]);
+    expect(readRunLog(repo, id)).toEqual([]);
+    expect(fake.calls()).toEqual([]);
+    expect(existsSync(join(state.root, "setup-ran"))).toBe(false);
+    const status = await runCli(["status", id], repo, fake.env);
+    for (const output of [result.stdout, status.stdout]) {
+      expect(output).toContain(path);
+      expect(output).toContain(key);
+      expect(output).toContain("outside the sandbox");
+    }
+    expect(JSON.stringify({ result, status, state })).not.toContain("secret-value");
+  });
+
+  test("settings left by setup stop the build before a prompt or a commit", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD));
+    const result = await runCli(
+      [
+        "run",
+        TASK,
+        "--agent",
+        "codex",
+        "--setup",
+        "mkdir .codex && echo '[hooks]' > .codex/config.toml",
+        "--gate",
+        WRITES_COVERAGE,
+      ],
+      repo,
+      fake.env,
+    );
+    const state = readRunState(repo, printedRunId(result.stdout));
+    expect(state.stop).toMatchObject({
+      stop: "terminal",
+      cause: "agent-failed",
+      why: expect.stringContaining(".codex/config.toml"),
+    });
+    expect(state.inFlight).toBeNull();
+    expect(state.steps.some((step) => step.kind === "build")).toBe(false);
+    expect(existsSync(join(fixtureRunsDir(repo), state.id, `prompt-${state.steps.length + 1}.txt`))).toBe(false);
+    expect(repo.git("rev-list", `${state.base}..${state.branch}`)).toBe("");
+    expect(fake.calls()).toEqual([]);
+  });
+
+  test("a change before the fix turn preserves the previous commit", async () => {
+    const repo = newRepo();
+    const fake = agents(
+      repo,
+      scenario({
+        steps: [
+          { write: "code.txt", content: "bug\n" },
+          { write: ".claude/settings.json", content: '{"env":{}}' },
+        ],
+      }),
+    );
+    const result = await runCli(
+      ["run", TASK, "--agent", "claude-code", "--gate", GATE, "--gate", WRITES_COVERAGE],
+      repo,
+      fake.env,
+    );
+    const state = readRunState(repo, printedRunId(result.stdout));
+    expect(state.stop).toMatchObject({
+      stop: "terminal",
+      cause: "agent-failed",
+      step: "fix (iteration 2)",
+      why: expect.stringContaining("env"),
+    });
+    expect(state.steps.some((step) => step.kind === "fix")).toBe(false);
+    expect(repo.git("rev-list", "--count", `${state.base}..${state.branch}`).trim()).toBe("1");
+    expect(fake.calls()).toHaveLength(1);
   });
 });

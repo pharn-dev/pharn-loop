@@ -14,14 +14,16 @@ import { dirname, join, relative, sep } from "node:path";
 import { CONFIG_PATH, readConfig } from "../config.js";
 import { discoverGates } from "../gate/discover.js";
 import { shown } from "../text.js";
-import { configText, keysToFill } from "./config-file.js";
+import { configText, keysToFill, skeletonConfigText } from "./config-file.js";
 import { PACKAGE, pinPackage } from "./pin.js";
 import { isNewer } from "./semver.js";
+import { IGNORE_FILE, type SkeletonVersions, skeletonOf, withIgnored } from "./skeleton.js";
 import { AGENT_SKILLS, fileState, launcherFor, withLf, writtenBy } from "./skill.js";
 
 // `pharn-loop init`: what it writes, decided from the files as they are (planInit, pure), then written (applyInit),
-// or compared (checkInit). It reads and writes only inside the repository, refuses a path that goes through a symbolic
-// link, and starts no process: no git, no package manager, no agent, no network.
+// or compared (checkInit). `init --new` also writes a new Node project (skeleton.ts), where there is no code. It reads and
+// writes only inside the repository, refuses a path that goes through a symbolic link, and starts no process: no git, no
+// package manager, no agent, no network.
 
 /** The package manifest of a Node project, at the repository root. */
 export const MANIFEST = "package.json";
@@ -67,6 +69,11 @@ export interface InitRequest {
   read: (path: string) => string | null;
   /** True when there is a file at a path relative to the repository root. Its text is not read. */
   exists: (path: string) => boolean;
+  /**
+   * Set for a new project (`init --new`): the versions of its test tools. The caller has found no code in the repository
+   * (`codeIn`), so none of the files it writes is there but a `.gitignore`.
+   */
+  skeleton?: SkeletonVersions;
 }
 
 export interface InitPlan {
@@ -78,7 +85,9 @@ export interface InitPlan {
 }
 
 /** What init would do with each file, or why it cannot go on. Writes nothing. */
-export function planInit({ agents, force, version, read, exists }: InitRequest): InitPlan | { error: string } {
+export function planInit(request: InitRequest): InitPlan | { error: string } {
+  const { agents, force, version, read } = request;
+  if (request.skeleton !== undefined) return planNew(request, request.skeleton);
   const manifest = read(MANIFEST);
   const node = manifest !== null;
   const actions: Action[] = [];
@@ -100,6 +109,22 @@ export function planInit({ agents, force, version, read, exists }: InitRequest):
     else actions.push({ path: MANIFEST, action: "kept", conflict: pin.conflict, note: pin.reason });
   }
 
+  const skills = planSkills(request, node);
+  if ("error" in skills) return skills;
+  actions.push(...skills);
+  return {
+    actions,
+    scripts: existing === null ? scripts : [],
+    fillIn: keysToFill(existing ?? config),
+  };
+}
+
+/** What init does with the files of each agent's skill, in a Node project or not. */
+function planSkills(
+  { agents, force, version, read, exists }: InitRequest,
+  node: boolean,
+): Action[] | { error: string } {
+  const actions: Action[] = [];
   const launcher = launcherFor(node, version);
   for (const agent of agents) {
     const skill = AGENT_SKILLS[agent];
@@ -128,18 +153,59 @@ export function planInit({ agents, force, version, read, exists }: InitRequest):
       else kept("changed by hand; init --force replaces it");
     }
   }
-  return {
-    actions,
-    scripts: existing === null ? scripts : [],
-    fillIn: keysToFill(existing ?? config),
-  };
+  return actions;
+}
+
+/**
+ * True when `init --new` may write its configuration in place of `existing`, the text of the one that is there, or null for
+ * none: when it is as init wrote it, for any agent, with nothing filled in. As for a skill, a checkout that turned the line
+ * breaks into CRLF is no change by hand.
+ */
+export function replacesConfig(existing: string | null): boolean {
+  if (existing === null) return true;
+  const untouched = Object.keys(AGENT_SKILLS).map((agent) => configText({ agent, gates: "fill-in" }));
+  return untouched.includes(withLf(existing));
+}
+
+/**
+ * What `init --new` writes: a Node project whose test command passes, pinned to this version, with its configuration and
+ * the skills. A configuration that is there is replaced only when it is as init wrote it, nothing filled in: a person who
+ * ran init first can then go on with --new.
+ */
+function planNew(request: InitRequest, versions: SkeletonVersions): InitPlan | { error: string } {
+  const { agents, version, read } = request;
+  const { manifest, files } = skeletonOf(versions);
+  const pin = pinPackage(manifest, version, false);
+  if ("error" in pin || pin.action !== "pinned") return { error: `${MANIFEST} of the new project could not be pinned` };
+  const actions: Action[] = [{ path: MANIFEST, action: "write", text: pin.text }];
+
+  const ignored = read(IGNORE_FILE);
+  const ignores = withIgnored(ignored);
+  if (ignores === ignored) actions.push({ path: IGNORE_FILE, action: "unchanged" });
+  else actions.push({ path: IGNORE_FILE, action: ignored === null ? "write" : "update", text: ignores });
+  for (const [path, text] of Object.entries(files)) actions.push({ path, action: "write", text });
+
+  const existing = read(CONFIG_PATH);
+  if (!replacesConfig(existing)) {
+    return {
+      error: `${CONFIG_PATH} is yours to edit and init never replaces it: move it away, or run init without --new`,
+    };
+  }
+  const text = skeletonConfigText(agents[0] ?? "");
+  actions.push({ path: CONFIG_PATH, action: existing === null ? "write" : "replace", text });
+
+  const skills = planSkills(request, true);
+  if ("error" in skills) return skills;
+  actions.push(...skills);
+  const found = discoverGates(manifest);
+  return { actions, scripts: "gates" in found ? found.gates.map((gate) => gate.script) : [], fillIn: [] };
 }
 
 /**
  * How the installed files differ from what this version writes, one line each; none when they do not. The
  * configuration may hold anything valid, but no value still marked to fill in.
  */
-export function checkInit(request: Omit<InitRequest, "force">): string[] {
+export function checkInit(request: Omit<InitRequest, "force" | "skeleton">): string[] {
   const plan = planInit({ ...request, force: false });
   if ("error" in plan) return [plan.error];
   const lines: string[] = [];

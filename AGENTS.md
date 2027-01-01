@@ -6,8 +6,8 @@ Instructions for AI coding agents (and humans) working in this repo. They govern
 
 pharn-loop is an agent-agnostic delivery loop: a task in, a green branch out, checked by a gate the
 agent cannot game. The code so far is the CLI and the driver: `pharn-loop run`, `status` and
-`resume` run a task as a state machine and keep its state under the git directory. A run fixes where
-it executes at entry, `local`, `ci` or `hosted`, and starts on a developer's host only with
+`resume` run a task as a state machine and keep its state under the git directory. At entry, `run` selects
+`ci` on a GitHub-hosted runner and `local` everywhere else. A local run starts only with
 `--accept-host-execution` or an acceptance a person recorded for the repository. Each run works in
 its own worktree and branch, commits every agent turn and squashes a green run; `pharn-loop clean`
 removes stopped runs. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
@@ -30,7 +30,7 @@ the base commit and checked against `schema/pharn-loop.v1.json`, sets the same v
 command line, which wins, and the two that lower the gate, `strictTestIntegrity` and `gateSandbox`, which
 have no option. `pharn-loop init` writes that file once, pins the version in a
 Node project's `package.json`, and installs a skill per agent that starts `run` in the background
-and reads `status`.
+and reads `status`. `init --new` writes a fixed Node project too, where the repository has no code.
 
 ## Layout
 
@@ -40,8 +40,9 @@ and reads `status`.
   each versioned by its file name and shipped in the package. A breaking change gets a new file.
 - `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `config.ts` reads and
   validates the configuration file against the schema and holds the table of its keys and their
-  options, `text.ts` shows text from outside as text, `version.ts`
-  reads the version from `package.json`, `test-files.ts` says which files are tests, by the pinned pharn-guard's rules, `task.ts` reads the task from an argument, a
+  options, `text.ts` shows text from outside as text, `next-step.ts` says in one line what to do where a run has
+  nothing to start from, `version.ts`
+  reads the version from `package.json`, and those of the test tools a new project gets, `test-files.ts` says which files are tests, by the pinned pharn-guard's rules, `task.ts` reads the task from an argument, a
   file or standard input and finds its acceptance criteria, `repository.ts` finds the repository
   and its worktrees from its files for every command, starting no git, and says when those files are not as git writes
   them, `git.ts` finds the git
@@ -80,7 +81,7 @@ and reads `status`.
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
   each in a process group of its own that is killed once it exits, and kills what a killed driver's
   step left in its group,
-  `place.ts` fixes where a run executes (`local`, `ci` or `hosted`) and whether it is unattended,
+  `place.ts` fixes where a run executes (`local` or `ci`) and whether it is unattended,
   from the environment `run` was started with, and refuses a host nobody accepted;
   `host-acceptance.ts` keeps a person's acceptance of this host for one repository, in their
   account's home directory, for `host accept`, `host revoke`, `host status` and `run`;
@@ -96,7 +97,8 @@ and reads `status`.
 - `src/init/`: `pharn-loop init`. `skill.ts` holds the one skill body and the table of each agent's
   files, with the paths read from each agent's current documentation; `pin.ts` pins the version in
   `package.json`; `semver.ts` tells a newer version from an older one; `config-file.ts` writes the
-  configuration file; `index.ts` plans, applies and checks
+  configuration file; `skeleton.ts` holds the fixed files of the new project `init --new` writes and says which
+  names in a repository's root are no code; `index.ts` plans, applies and checks
   what init writes. It starts no process and reaches no network;
   `test/unit/init-boundary.test.ts` checks that.
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
@@ -145,6 +147,9 @@ and reads `status`.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.
 - `scripts/check-pack.mjs`: packs the package and runs the tarball from an empty directory; `--out`
   keeps the tarball for the release.
+- `scripts/check-new-project.mjs`: runs the commands of "Start a new project" in `docs/quick-start.md`, read from
+  the page, from an empty directory to a green run, with a script as the agent; `--real` starts a real one, in
+  `new-project-run.yml` alone.
 - `scripts/release-notes.mjs`: prints a version's release notes from `CHANGELOG.md`, or why it
   cannot.
 - `scripts/check-release.mjs`: checks a published version against the npm registry: `npx` from an
@@ -196,6 +201,7 @@ pnpm typecheck
 pnpm test            # builds, then runs every test layer
 pnpm test:coverage   # the same, with coverage/lcov.info for pharn-guard
 pnpm check:pack      # the packed tarball runs from an empty directory
+pnpm check:new-project  # the quick start's commands for a new project, to a green run; after a build
 node scripts/check-action-pins.mjs
 ```
 

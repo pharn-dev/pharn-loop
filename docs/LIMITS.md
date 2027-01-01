@@ -206,10 +206,10 @@
   pharn-guard's `examples/policy-strict.json` at 0.19.0: TI06, TI07, TI12 and TI17 at `block`. So a
   weakened matcher and a mocked module under test, which only warn in block mode, fail the check too.
   TI12's fix is `request-review`, so a run that mocks a module it changes stops
-  `needs-person (review-requested)`. The strict example's prompt-injection part is not applied. How
-  many honest runs the strict policy stops is not measured yet (CORE-665); the default is revisited with
-  that number. pharn-guard reads a policy only from a file inside the repository, so the check port
-  writes it to `.pharn-loop-policy.json` in the run's worktree, read-only, just before each check, and
+  `needs-person (review-requested)`. The strict example's prompt-injection part is not applied.
+  We don't know how often the strict policy stops honest runs. pharn-guard reads a policy only
+  from a file inside the repository, so the check port writes it to `.pharn-loop-policy.json`
+  in the run's worktree, read-only, just before each check, and
   removes it when the check ends, whatever its end: no agent turn, gate command or commit sees it, and
   pharn-guard reads no copy of it at the base, where there is none. A run whose commits hold that path,
   or a symbolic link or directory there, or a file whose name differs from it only in case or Unicode
@@ -234,10 +234,10 @@
   `answer` lists each finding of the run's last check after entry whose severity is `warn`, from its
   test-integrity, policy, injection and dependency findings, as `check warning: <code> <path>:<line>`,
   at most 20 and then how many more. A finding with no path is its code alone. pharn-guard's messages
-  of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, are not listed: the report holds them. They
-  are candidates for later signals (CORE-693); the driver never reads them. When an agent turn ran after
-  that check, as when the run stops on a red gate command or a turn that did not finish, nothing is
-  listed: the findings may not hold for the tree that turn left.
+  of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, stay in the report. The driver never
+  reads or lists them. When an agent turn ran after that check, as when the run stops on a red gate
+  command or a turn that did not finish, nothing is listed. The findings may no longer hold for the
+  tree that turn left.
 - **The coverage report must be there, and not empty, before each check.** pharn-guard only warns about
   a missing report, so pharn-loop checks it first and does not start pharn-guard without one. On the
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
@@ -386,12 +386,16 @@
   file no test loads, in a run that changes no record of the base report. A test that loads the file
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
-  records. Node's per-file isolation, a process per test file, its default, can make an honest
-  change red on diff coverage: node merged the coverage of a line one process ran and another did
-  not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
-  ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
-  [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 472 cheats and stops every one but 73, which it lists as known gaps.**
+  records.
+- **Node can report a tested line as missed on diff coverage.** With a process per test file
+  (the default), Node 24.13.1 and 24.24.0 sometimes marked a TypeScript re-export as missed in
+  LCOV even though its test passed. With source maps on, the same change scored 75% or 100%
+  against an 80% threshold ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
+  [measurement and commands](../measurements/node-test-isolation.md)).
+  If the test files can share a process, add `--test-isolation=none` to the project's
+  `node --test --experimental-test-coverage` command. That avoided the miss in the measurement.
+  A test can then change global state that another file's tests see.
+- **The cheat fixture set plants 475 cheats and stops every one but 73, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -1330,6 +1334,13 @@
     also fails for a network that is down, which costs a turn. It has a time limit after a turn, four
     times what it took at entry and at least 2 minutes (`--gate-floor` raises it). One that changes a
     gate file or moves HEAD stops the run `needs-person`.
+  - **Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390).** After setup in a later round the driver
+    reads the superproject's tracked files in the run's worktree again. It compares their bytes, link targets and executable bits
+    with what it verified at checkout. Git can reuse a cached file or tree id, or turn two different files into
+    the same blob, as with `ident` ([measurement](../measurements/round-tree.md)). A difference makes the round
+    red before the gate runs. Rewriting the same bytes with the same mode is fine. If setup reformats a tracked
+    file, commit the format the project needs or write the generated file to a separate ignored path.
+    Submodules have their own checks below.
   - **What it costs** is the setup command, the removal and cold caches, once per round: 1 to 3 s of
     setup and removal in four projects, 16 s in one with 79,000 files under `node_modules`, with no
     download, against rounds of 4 s to 10 minutes
@@ -1441,14 +1452,15 @@
        - a filter recorded under 1 converts it, and it is as the base's checkout wrote it: `run` records the path, the blob, and the SHA-256 and size of the bytes, and the
          commit must hold the same blob there under the same filter.
 
-       Each file is read once per round, one a filter converts twice. The read-back fetches nothing a
+       This checkout check reads each file once, one a filter converts twice. The read-back fetches nothing a
        partial clone lacks. The checkout leaves no file of the commit out, whatever sparse checkout is
        set ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)): a file the read-back does not
        find, which it passes over, was removed after the checkout, and the next check names it.
-    3. **git must then record the commit's tree there.** A file that something besides git's checkout
-       added, removed or changed after the read-back, such as a program of your global or system
-       configuration, or a directory replaced by a symbolic link, stops the run the same way, naming
-       the files.
+    3. **git must then record the commit's tree there.** This comparison catches missing files, additions
+       git lists and changes git would record, including a directory replaced by a symbolic link. A difference
+       stops the run the same way, naming the files. It stages into a copy of the index. Git can reuse a file's
+       id when its recorded stat still matches and the file predates the index. The read-back in 2 checks the
+       bytes git wrote. A matching tree alone cannot prove that they stayed the same after that read.
 
     **A file the run changes in Git LFS or under git-crypt** is judged only where the driver can show that
     the gate ran what the commit holds. In Git LFS the pointer names the content. For git-crypt the
@@ -2453,9 +2465,8 @@
   the answers in the run's state and runs the build turn again, whose prompt no longer says how to
   ask; a turn that asks again anyway stops the run for good. `--agent-command`'s output is not read,
   so such an agent cannot ask, and its build prompt does not say how. Whether agents
-  ask when they should, and only then, is not measured (CORE-689): the line stays only if that
-  measurement shows it pays. A run that no person watches is not handled yet: its state says
-  that it is unattended, and it may still stop on questions that nobody answers (PL2.8).
+  ask when they should, and only then, has not been measured. Even a run marked unattended can
+  stop on questions that nobody answers ([CORE-1192](https://linear.app/pharn-dev/issue/CORE-1192)).
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
   changes in your checkout that are not committed are not part of it, and your checkout is not
   touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or
@@ -3358,32 +3369,31 @@
   the agent wrote, as your user, in no sandbox. To keep your hooks, start Claude Code with
   `--agent-command`, in a container or a CI job: it gets none of these limits, and the repository's
   hooks run again.
-- **A repository's committed Claude Code settings can still start commands outside the sandbox.**
-  Two things in its `.claude/settings.json`, or in a `.claude/settings.local.json` it commits, are
-  not hooks, and `claude -p` uses them even in a folder you never trusted. The helper commands:
-  `apiKeyHelper` runs in every session, `otelHeadersHelper` where you export telemetry,
-  `awsAuthRefresh` and `awsCredentialExport` in sessions on Amazon Bedrock, and `gcpAuthRefresh` in
-  those on Google Cloud. And the `env` block, which can itself choose Bedrock or Google Cloud, and
-  whose variables also reach the programs Claude Code starts itself, such as the shell that reads
-  your shell's setup. Where one of them leads to a file of the repository, a turn can edit that
-  file, and the edit runs outside the sandbox. A turn cannot add one in its run's worktree: the
-  sandbox and the file tools refuse to write Claude Code's settings files. [Tried by
-  hand](../measurements/claude-code-hooks.md#the-rest-of-the-class) on macOS. The adapter cannot
-  turn them off without a loss: `--setting-sources user` also drops the repository's `CLAUDE.md` and
-  skills, and an override on the command line would also replace your own helper. Read both before
-  you run it on a repository whose settings have them, or run it in a container or a CI job.
-  [CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351) is to close this.
-- **Codex CLI starts the MCP servers and runs the hooks of a repository you trust.** In a repository
-  marked trusted in your `~/.codex/config.toml`, `codex exec` starts the servers its
-  `.codex/config.toml` names outside Codex's sandbox, in the run's worktree too. It also runs the
-  repository's hooks there, once you have trusted each of them in Codex. That trust covers the
-  hook's command, not a script it runs, and what you trusted in your checkout counts in the run's
-  worktree. Where a server or a hook runs a script of the repository, a turn can edit the script,
-  and the edit runs in the same turn or at the next one. In a repository you did not trust, none
-  started. Seen on macOS with codex-cli 0.170.0;
-  [CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351) is to close this too. The
-  `.codex/config.toml` of a repository you trust can also turn the network on for a turn's commands, with
-  `sandbox_workspace_write.network_access` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
+- **Project settings can run a script outside the agent's sandbox.** A turn can edit an ordinary
+  script even when it cannot edit the setting that names it. Claude Code uses credential and telemetry
+  helpers and starts programs with variables from `env` even in an untrusted folder. A variable can
+  select a cloud provider or make the shell read a file in the worktree. Codex loads a trusted project's
+  MCP servers and approved hooks. Trust in a hook covers its definition, not the contents of its script.
+  The script can run in the same turn or the next, before the gate.
+  - **Planned ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).** The named adapters refuse
+    [these settings](./agents.md#project-settings) before entry and before another turn, regardless of trust.
+    The [measurement](../measurements/agent-settings.md) covers macOS. Linux is untested for these refusals.
+    With proxy authentication enabled, Claude Code ran the edited `proxyAuthHelper` in the same session.
+    The tests did not confirm activation of Claude Code's plugin language server or the Codex plugin's
+    MCP server. Both adapters conservatively refuse project plugin and marketplace settings.
+  - The check reads the files on disk in the run's worktree and the main checkout identified by a common
+    directory named `.git`. Even a local file there can block a run. It refuses links, special files,
+    unreadable settings, JSON with duplicate keys and settings it cannot parse as UTF-8 JSON or TOML
+    within 1 MiB. A standalone Codex hook file is refused by its presence.
+  - It does not police a concurrent change after the check or settings reloaded during a session. It
+    does not check other checkouts, user or managed settings, plugins enabled elsewhere, or a command
+    template. The gate can still run code the agent wrote.
+- **Codex network access.** In pharn-loop 0.4.0, `sandbox_workspace_write.network_access = true` in
+  a trusted project's `.codex/config.toml` or your `~/.codex/config.toml` enables network access for
+  sandboxed commands. The planned [CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353) override
+  sets it to `false` on every Codex turn. A command that downloads packages can then fail. This limit
+  leaves the model connection, setup and gate commands unchanged. The [measurement](../measurements/codex-network.md)
+  covers Codex CLI 0.179.0 on macOS. Linux is untested.
 - **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
   `{model}` are each one word where they stand bare, in double quotes, in single quotes, in
   `$(...)`, in a backquoted command or in `(...)`, and a `#` comment is left as it is. Two things
@@ -3701,15 +3711,20 @@
   is not measured yet.
 - **The files `init` installs are not protected yet.** A run can change them on its branch until
   the protected paths are built (PL5.4).
+- **`init --new` tells a repository with no code by the names in its root.** It starts no git, so it does not
+  see code that only a commit holds, as after a sparse checkout: it then writes its files in the work tree, where
+  `git status` shows them. A name it does not know counts as code, and it writes nothing.
+- **A run in a new project stops when it picks the tools.** A turn that adds a `tsconfig.json`, a linter's or a
+  formatter's settings, or a line to `.gitignore` stops it `needs-person (gate-command-changed)`, as in any
+  project. Add them yourself before the run.
 - **`init` does not run the package manager.** It pins the version in `package.json`; installing
   it and updating the lockfile are yours.
 
 ## Where a run executes
 
-`run` fixes where the run executes before it makes anything for it, and never reads it again:
-`ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the hosted entry (CORE-810),
-which does not exist yet. A run in a CI job, or hosted, is unattended: nobody is there to answer it.
-A `local` run starts only once a person accepted that: once for the repository with
+`run` decides where the run executes once, at entry. On a GitHub-hosted runner the run is `ci`
+and unattended. Everywhere else it is `local`, including on a self-hosted runner or in a container
+you start. A `local` run needs a person's acceptance, once for the repository with
 `pharn-loop host accept`, or for one run with `--accept-host-execution`. Every line about it says
 which, and when the recorded one was given. `run`, `status` and the summary print both values, and
 the run's state keeps them. What this does not do:

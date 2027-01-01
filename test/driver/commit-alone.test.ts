@@ -217,6 +217,23 @@ test("at the cap a setup command that fails after a turn stops the run there, wi
   expect(state.squash).toBeNull();
 });
 
+test("setup may rewrite the same checkout bytes, including CRLF and Git LFS content (CORE-1390)", async () => {
+  const { state } = await run({
+    files: { ".gitattributes": "*.bat text eol=crlf\n*.bin filter=lfs -text\n", "x.bat": "a\nb\n" },
+    configure(repo) {
+      setGlobally(repo, fakeLfsSettings(repo));
+      writeFileSync(join(repo.dir, "data.bin"), "content\n");
+      repo.git("add", "data.bin");
+      repo.git("commit", "-qm", "LFS");
+    },
+    setup: 'for f in x.bat data.bin; do cp "$f" copy && mv copy "$f" || exit 1; done',
+    gates: ["grep -qx content data.bin"],
+    turns: [{ steps: [CHANGE] }],
+  });
+  expect(state.stop?.stop).toBe("green");
+  expect(state.steps.find((step) => step.kind === "setup" && step.iteration === 1)?.changedFiles).toEqual([]);
+});
+
 test("a setup command that leaves a file the commit does not hold is red and names it, and the next commit holds it", async () => {
   // As `npm install`, which writes the lockfile the turn left as it was.
   const setup = "cp deps.txt deps.lock";
@@ -1116,6 +1133,10 @@ describe("what git would record once a round has checked the commit out (CORE-13
     expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'gate "true" (iteration 1)', why });
     expect(await stopShown(repo, state.id)).toBe(`stop: terminal (git-error): gate "true" (iteration 1): ${why}`);
     expect(output).toContain(line);
+  });
+
+  test("read-back catches a same-size checkout conversion before tree staging (CORE-1390)", async () => {
+    expectStopped(await smudged("tr z y"), 'git wrote "zz.txt" otherwise than the commit holds it');
   });
 
   test("makes a committed file executable while the repository's configuration sets core.fileMode false: the read-back names it", async () => {

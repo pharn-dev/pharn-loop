@@ -356,8 +356,8 @@ export interface StepOutcome {
   /**
    * For an entry or gate command, the test command after the test turn and the setup command of a later round, the files
    * it changed in the work tree that git does not ignore, as the `changedFiles` port named them, and for that setup
-   * command also those of the commit it left off the disk, as the `leftOutFiles` port named them; empty for any other
-   * step and when it changed none. Only counted, never read.
+   * command also those it left missing or different from the checkout, as the `leftOutFiles` port named them. Empty for
+   * any other step and when it changed none. Only counted, never read.
    */
   changedFiles: readonly string[];
   /**

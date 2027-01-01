@@ -1,5 +1,6 @@
 import { CONFIG_KEYS } from "../config.js";
 import { parseManifest } from "../gate/discover.js";
+import { SKELETON_COVERAGE, SKELETON_JUNIT, SKELETON_SETUP } from "./skeleton.js";
 
 // The configuration file init writes once: `.pharn/loop.json`, which is the person's to edit from then on. A value
 // only the person knows, such as the coverage report their tests write, is written with the mark FILL_IN in front, and
@@ -25,6 +26,18 @@ export function configText({ agent, gates }: { agent: string; gates: "package.js
   const config: Record<string, unknown> = { $schema: SCHEMA_URL, agent };
   if (gates === "fill-in") config.gate = [GATE];
   config.coverage = COVERAGE;
+  return `${JSON.stringify(config, null, 2)}\n`;
+}
+
+/** The text of the configuration of a new project `init --new` writes, for `agent`: nothing in it is left to fill in. */
+export function skeletonConfigText(agent: string): string {
+  const config = {
+    $schema: SCHEMA_URL,
+    agent,
+    setup: SKELETON_SETUP,
+    coverage: SKELETON_COVERAGE,
+    junit: [SKELETON_JUNIT],
+  };
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 

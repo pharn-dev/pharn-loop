@@ -57,9 +57,9 @@ import {
 //   suggestion. Read on 2026-12-20 from https://code.claude.com/docs/en/hooks,
 //   https://code.claude.com/docs/en/permissions and https://code.claude.com/docs/en/settings-reference, and measured
 //   on macOS and Linux (measurements/claude-code-hooks.md).
-// - It does not stop the other commands a repository's settings can name: credential helpers such as `apiKeyHelper`, and
-//   what the variables of its `env` block make a program run. No narrow setting does: the command line wins over the
-//   user's settings too, so an empty `apiKeyHelper` there would turn off the user's own (docs/LIMITS.md, CORE-1351).
+// - disableAllHooks does not stop helper commands, env or language servers. The agent port refuses the project
+//   settings that can start them (project-settings.ts). Dropping project settings at the CLI also lost CLAUDE.md
+//   and skills (measurements/claude-code-hooks.md).
 // - `--model` names the model of the session when the run asks for one: an alias or a full model name. It overrides the
 //   `model` setting and ANTHROPIC_MODEL; a model that an `availableModels` list in managed settings leaves out is
 //   replaced at startup, with a warning, and the session runs on the default model. Read on

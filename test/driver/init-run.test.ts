@@ -2,20 +2,24 @@
 // an agent would run it, starts `run -` in the background with the task as standard input, and returns while the run
 // goes on. The block starts the built binary through npx, as an installed project does, so this test covers nothing:
 // the in-process tests of test/fixtures/init.test.ts do. `claude` is the fake agent; pharn-guard is the real pinned one.
+// The last test runs `init --new` and the project's first run in the test process (CORE-1925).
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 import { EXIT_OK } from "../../src/cli.js";
 import { CONFIG_PATH } from "../../src/config.js";
 import type { RunState } from "../../src/driver/state.js";
+import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import { TASK_MARKER, TASK_PLACEHOLDER } from "../../src/init/skill.js";
 import { version } from "../../src/version.js";
 import { driverRepo, readRunState, runCli, TEST_COVERAGE, WRITES_COVERAGE } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { type FixtureRepo, hostEnv } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, hostEnv } from "../support/fixture-repo.js";
 import { shellQuote, writeScenario } from "../support/stub-agent-scenario.js";
+import { VITEST_SETUP, vitestFile } from "../support/swap-fixtures.js";
 import { waitFor } from "../support/wait.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
@@ -208,3 +212,42 @@ test("the skill's shell block, with both marker lines changed as it says, passes
   expect(existsSync(join(repo.dir, "injected"))).toBe(false);
   expect(existsSync(join(repo.dir, "injected-2"))).toBe(false);
 });
+
+// The registry is not asked here: `npm` is a stub that links the packages this repository's tests run with, which are the
+// versions init writes. scripts/check-new-project.mjs runs the commands of docs/quick-start.md with the real npm.
+test("a repository with no commit gets to a first green run with init --new, test-first and the swap check on", async () => {
+  const repo = createFixtureRepo({});
+  repo.git("update-ref", "-d", "HEAD");
+  const bin = mkdtempSync(join(tmpdir(), "pharn-loop-npm-"));
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\n[ "$*" = ci ] || exit 64\n${VITEST_SETUP}\n`, { mode: 0o755 });
+  const slug = "export const slug = (text) => text.toLowerCase();\n";
+  const slugTest = vitestFile("slug", 'test("slug", () => {\n  expect(slug("A")).toBe("a");\n});\n', "../src/slug.js");
+  const scenario = writeScenario({
+    turns: [
+      { steps: [{ write: "test/slug.test.js", content: slugTest }] },
+      { steps: [{ write: "src/slug.js", content: slug }] },
+    ],
+  });
+  const fake = fakeAgents({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }, scenario.path);
+  onTestFinished(() => {
+    fake.cleanup();
+    scenario.cleanup();
+    rmSync(bin, { recursive: true });
+    repo.cleanup();
+  });
+
+  expect((await runCli(["init", "--new", "--agent", "claude-code"], repo)).code).toBe(EXIT_OK);
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "--message", "Start the project");
+  // `runCli` names another report when a run names none; the rest comes from the configuration init wrote.
+  const argv = ["run", "Add slug(text) in src/slug.js", "--coverage", "coverage/lcov.info"];
+  const ran = await runCli(argv, repo, fake.env, pharnGuardArgv());
+
+  expect(ran.code, `${ran.stdout}${ran.stderr}`).toBe(EXIT_OK);
+  const state = readRunState(repo, /^run (\S+)$/m.exec(ran.stdout)?.[1] ?? "");
+  expect(state.stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+  expect(state.testFirst.result?.kind).toBe("red");
+  expect(state.steps.some((step) => step.kind === "swap")).toBe(true);
+  const changed = repo.git("diff", "--name-only", state.base, `refs/heads/${state.branch}`);
+  expect(changed).toBe("src/slug.js\ntest/slug.test.js\n");
+}, 120_000);

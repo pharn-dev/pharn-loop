@@ -1,9 +1,9 @@
 # pharn-loop: Features
 
-> **Status:** the rows marked **built** link to their test. Every other row is **planned**. The first
-> release is 0.1.0, and the latest is 0.4.0. A row is changed to "built"
-> by the pull request that adds its code and its test, with a link to the test, so the row is true
-> from the moment that pull request is on `main`.
+> Rows marked **built** link to tests or a recorded run. Rows marked **planned** link to open
+> Linear issues. The pull request that adds a feature's code and test marks it built and links
+> to the test, so the row is accurate when the change reaches `main`.
+> The first release is 0.1.0, and the latest is 0.4.0.
 
 ## The loop
 
@@ -11,6 +11,7 @@
 | ------------------------------------------------------------------------------- | ------- |
 | `pharn-loop --version` and `--help`                                             | built ([test](./test/cli/bin.test.ts)) |
 | `pharn-loop init`: configuration, a pinned version, a thin command per agent    | built ([test](./test/fixtures/init.test.ts)) |
+| `pharn-loop init --new`: a Node project to start from, where there is no code yet, and the quick start's commands from an empty directory to a green run, with a script as the agent | built ([test](./test/driver/init-run.test.ts), [check](./scripts/check-new-project.mjs)) |
 | `pharn-loop run "<task>"`: one task to a green branch                           | built ([record](./measurements/real-run-2026-12-20.md)) |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | built ([test](./test/driver/worktree.test.ts)) |
 | `pharn-loop clean [<id>]`: stopped runs' worktrees, refs and state; `--dry-run` | built ([test](./test/driver/worktree.test.ts)) |
@@ -25,7 +26,7 @@
 | A closed list of stops and causes, shown by `pharn-loop status`; a stop on something the driver could not read or compare says why | built ([test](./test/unit/stops.test.ts), [why](./test/driver/transitions.test.ts)) |
 | One configuration file with a schema, and a command-line form for every key but the two that lower the gate, `strictTestIntegrity` and `gateSandbox` | built ([test](./test/unit/config.test.ts)) |
 | Tasks from an argument, a file or standard input, with their acceptance criteria | built ([test](./test/driver/task-input.test.ts)) |
-| Where a run executes (`local`, `ci`, `hosted`) and whether it is unattended, fixed at entry and shown by `status` | built ([test](./test/driver/place.test.ts)) |
+| Where a run executes (`local` or `ci`) and whether it is unattended, fixed at entry and shown by `status` | built ([test](./test/driver/place.test.ts)) |
 | A run on a developer's host starts only with `--accept-host-execution` or a recorded acceptance | built ([test](./test/driver/place.test.ts)) |
 | A person accepts host execution once per repository: `pharn-loop host accept`, `revoke` and `status` | built ([test](./test/driver/host-acceptance.test.ts)) |
 | git 2.36.0 or later: `run` refuses an older or unreadable one on the `PATH`, and `resume`, `answer` and `clean` one the run started with (`clean` when the `PATH` has no newer one), before they change anything | built ([test](./test/driver/worktree.test.ts), [`host` needs none](./test/driver/host-acceptance.test.ts), [measurement](./measurements/git-minimum.md)) |
@@ -46,8 +47,6 @@
 | A file that only a clean filter would change, and no turn did, is delivered as the base holds it; one a turn puts under a filter is delivered converted | built ([test](./test/fixtures/git-run.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | Claude Code 2.1.314 or later: an older or unreadable one stops a run at entry, and `resume` and `answer` refuse it | built ([test](./test/driver/adapters.test.ts), [measurement](./measurements/claude-code-write-limit.md)) |
 | Claude Code runs no hook of the repository, the user or a plugin in an agent turn | built ([test](./test/driver/adapters.test.ts), [measurement](./measurements/claude-code-hooks.md)) |
-| Gemini CLI, Copilot CLI, Grok and Cursor adapters            | planned |
-| An agent table generated from real runs, with a weekly smoke | planned |
 
 ## A gate the run cannot game
 
@@ -81,33 +80,17 @@
 | What the driver checks out, reads back and compares inside a submodule it reads from such a copy of the submodule's own objects | built ([test](./test/driver/cheat-set.test.ts), [test](./test/fixtures/submodule-objects.test.ts), [measurement](./measurements/object-copy.md)) |
 | Once `run` has made the worktree, no git of the driver fetches | built ([test](./test/driver/no-fetch-after-turn.test.ts), [programs](./test/fixtures/no-lazy-fetch.test.ts)) |
 | A green run whose repository would show you other code than the gate judged stops: the driver looks before the run's branch moves to the squash | built ([test](./test/driver/after-green.test.ts), [forms](./test/fixtures/shown.test.ts), [cheats](./test/driver/cheat-set.test.ts), [measurement](./measurements/after-green.md)) |
-| A protected path stops the run for a person                               | planned |
+| A change to a protected path stops the run for a person ([CORE-774](https://linear.app/pharn-dev/issue/CORE-774)) | planned |
 | The git that judges a run is the one `run` finds outside any run's worktree, kept in the run's state; `resume`, `answer`, `clean` and `status` find the repository without starting a git, then run that one | built ([test](./test/fixtures/git-program.test.ts), [the lookup](./test/fixtures/repository.test.ts), [cheat set](./test/driver/cheat-set.test.ts)) |
 | A program in the `node_modules/.bin` of the checkout, or of a directory above it, stands in for no other of a run, except where a gate command runs `npm run`; one that a turn commits in a `node_modules/.bin` stops the run | built ([test](./test/fixtures/git-program.test.ts), [a run](./test/driver/gate-definition.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | A cheat fixture set that runs in CI                                       | built ([test](./test/driver/cheat-set.test.ts)) |
-| End-to-end tests and screenshots as a gate for UI changes                 | planned |
 
 ## Beyond one run
 
 | Feature                                                                     | Status  |
 | --------------------------------------------------------------------------- | ------- |
-| A reviewer session that starts only on a signal from the diff               | planned |
-| A review switch: on signals, always or never                                | planned |
 | Questions instead of code when the task is unclear, then `pharn-loop answer` | built ([test](./test/driver/questions.test.ts)) |
-| An unattended run states its assumptions instead of asking, in the pull request description | planned |
-| `pharn-loop plan`: a large task split into tasks for the queue              | planned |
-| A draft pull request with the task contract in its description              | planned |
-| `pharn-loop fix`: a fix task to a draft pull request, failing test first    | planned |
-| A queue with limits for concurrency and spend                               | planned |
-| Tasks from GitHub and Linear issues                                         | planned |
-| `--sandbox`: the whole run in a container, with a limited network           | planned |
-| Workflow templates that run a task or a fix in CI                           | planned |
-| Run summaries uploaded to pharn.dev, off by default                         | planned |
-| GitLab: merge requests, a CI template, issues                               | planned |
-
-## Evidence
-
-| Feature                                                        | Status  |
-| -------------------------------------------------------------- | ------- |
-| A benchmark: the loop against a bare agent on the same tasks   | planned |
-| The in-loop cheat rate, measured under a rule written first    | planned |
+| An unattended run lists its assumptions in the draft pull request instead of asking questions ([CORE-1192](https://linear.app/pharn-dev/issue/CORE-1192)) | planned |
+| A green run can open a draft pull request describing the task, the change and the gate result ([CORE-694](https://linear.app/pharn-dev/issue/CORE-694)) | planned |
+| `--sandbox` runs the whole loop in a container ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) with limited network access ([CORE-760](https://linear.app/pharn-dev/issue/CORE-760)) | planned |
+| A GitHub Actions workflow template runs a task on request ([CORE-761](https://linear.app/pharn-dev/issue/CORE-761)) | planned |

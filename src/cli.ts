@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
@@ -138,9 +138,11 @@ import {
   MANIFEST,
   planInit,
   readUnder,
+  replacesConfig,
   unsafePath,
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
+import { codeIn, SKELETON_PATHS } from "./init/skeleton.js";
 import { AGENT_SKILLS } from "./init/skill.js";
 import { type LeftRefs, leftRefs } from "./left-refs.js";
 import {
@@ -158,6 +160,7 @@ import {
 } from "./left-running.js";
 import { keptDir, type LeftSettings, leftSettings } from "./left-settings.js";
 import { acquireLock, type LockResult, lockHolder, lockPath, removeLockDir } from "./lock.js";
+import { baseRedStep, projectStep } from "./next-step.js";
 import { copyRepositoryObjects } from "./objects.js";
 import {
   ACTIONS_VARIABLE,
@@ -170,6 +173,7 @@ import {
 import {
   checkoutsAbove,
   findRepository,
+  mainCheckout,
   misledProblem,
   placesOf,
   type Repository,
@@ -179,7 +183,7 @@ import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
-import { version } from "./version.js";
+import { testToolVersions, version } from "./version.js";
 import { asidesOf, markIdle, removeStamp, removeSwap, touchedSince } from "./work-tree-files.js";
 import {
   foldsLetterCase,
@@ -266,9 +270,10 @@ Usage:
       when one is set, then where the run executes and whether it is unattended.
       Every option but --task-file and --accept-host-execution can be set in
       .pharn/loop.json instead.
-  pharn-loop init [--agent <agent> ...] [--force | --check]
+  pharn-loop init [--agent <agent> ...] [--force | --check | --new]
       Set the loop up in this repository: the configuration file, the pinned version and a skill
-      for each agent that starts a run.
+      for each agent that starts a run. --new also writes a Node project to start from, where
+      there is no code yet.
   pharn-loop host (accept | revoke | status)
       Accept that runs of this repository execute on this host, take that back, or show it.
   pharn-loop git-settings accept
@@ -435,8 +440,15 @@ the schema does not have is an error. An option on the command line wins over th
 given on the command line replaces the file's. The file holds no secret: tokens and API keys come
 from the environment.
 
+init --new starts a project in a repository with no code: no file but a readme, a license, git's
+and agents' own. It writes package.json with a test script that passes and writes both reports,
+.gitignore, src/index.js, test/index.test.js and a configuration with nothing to fill in, and names
+each. A configuration init wrote before is replaced while nothing in it is changed. Run npm install
+and commit the files, then run. Where there is code it writes nothing and exits 1. The files are the
+same each time: no model writes them.
+
 init writes ${CONFIG_PATH} once, with each value only you know marked FILL IN, which run refuses
-until it is filled in; it never replaces that file. In a Node project it pins this version in
+until it is filled in; without --new it never replaces that file. In a Node project it pins this version in
 package.json's devDependencies; run your package manager's install after. For each --agent it
 installs a skill: claude-code gets .claude/skills/pharn-loop/SKILL.md, typed as /pharn-loop <task>,
 and codex .agents/skills/pharn-loop/SKILL.md, typed as $pharn-loop <task>. The skill starts run in
@@ -463,7 +475,7 @@ https://github.com/pharn-dev/pharn-loop
  */
 const COMMAND_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   run: new Set(["task-file", "accept-host-execution", ...CONFIG_KEYS.map(({ flag }) => flag)]),
-  init: new Set(["agent", "force", "check"]),
+  init: new Set(["agent", "force", "check", "new"]),
   host: new Set(),
   "git-settings": new Set(),
   status: new Set(),
@@ -513,7 +525,8 @@ export async function main(
       return await run(rest, taskFiles, values, given["accept-host-execution"] === true, io, context);
     }
     if (command === "init") {
-      return init(rest, agents, { force: given.force === true, check: given.check === true }, io, context);
+      const flags = { force: given.force === true, check: given.check === true, fresh: given.new === true };
+      return init(rest, agents, flags, io, context);
     }
     if (command === "host") return host(rest, io, context);
     if (command === "git-settings") return await settingsCommand(rest, io, context);
@@ -531,7 +544,7 @@ export { escapeControlCharacters } from "./text.js";
 
 /**
  * The parser's options: --help, --version, --task-file, one option of `run` for each key of the configuration file,
- * init's --force and --check, answer's --answer-file, a list for the same reason as --task-file, and clean's --dry-run. --task-file has no key: a task in the configuration would be a file of the repository
+ * init's --force, --check and --new, answer's --answer-file, a list for the same reason as --task-file, and clean's --dry-run. --task-file has no key: a task in the configuration would be a file of the repository
  * holding it. It is a list, so that giving it twice is an error rather than the last one winning. --agent is a list
  * too: init takes it once per agent, and run refuses a second one.
  */
@@ -544,6 +557,7 @@ export const OPTIONS = {
   agent: { type: "string", multiple: true },
   force: { type: "boolean" },
   check: { type: "boolean" },
+  new: { type: "boolean" },
   "answer-file": { type: "string", multiple: true },
   "dry-run": { type: "boolean" },
 } as const satisfies NonNullable<Parameters<typeof parseArgs>[0]>["options"];
@@ -695,9 +709,18 @@ function noCommit(git: Git, root: string): string {
   try {
     id = git.head(root);
   } catch {
-    return "the repository has no commit to start from";
+    return `the repository has no commit to start from: ${projectStep(namesIn(root))}`;
   }
   return `git cannot read the commit ${id}, which HEAD names; ${UNREADABLE}`;
+}
+
+/** The names of the entries of the directory `root`, none when it cannot be read: only a message is made from them. */
+function namesIn(root: string): string[] {
+  try {
+    return readdirSync(root);
+  } catch {
+    return [];
+  }
 }
 
 /** What `error`, of a read of the base, says, and what to do when an object is not what its id names or cannot be read. */
@@ -834,12 +857,13 @@ async function runFrom(
   // Read in both cases: the scripts a --gate command calls by name are compared with the base's too.
   const manifest = git.showFile(root, base, "package.json", objects);
   if (gates.length === 0) {
-    const found = manifest === null ? { error: "there is none" } : discoverGates(manifest);
+    const found =
+      manifest === null ? { error: `there is none: ${projectStep(namesIn(root))}` } : discoverGates(manifest);
     if ("error" in found) {
-      return usageError(
-        io,
+      // Without the help: what is missing is in the repository, and the line says what to do about it.
+      return configError(io, [
         `run needs --gate, or gate in ${CONFIG_PATH}: no gate command found in package.json at ${base}: ${found.error}`,
-      );
+      ]);
     }
     gates = found.gates.map((gate) => gate.command);
     discovered = found.gates.map((gate) => gate.script);
@@ -1849,17 +1873,21 @@ function and(items: readonly string[]): string {
 
 /**
  * `init`: writes the configuration file, pins this version in a Node project's package.json, and installs each agent's
- * skill, in the work tree of the repository this directory is in. With --check, writes nothing and says what differs.
+ * skill, in the work tree of the repository this directory is in. With --check, writes nothing and says what differs. With
+ * --new (`fresh`), writes a new Node project too, and nothing at all where there is code.
  */
 function init(
   rest: readonly string[],
   given: readonly string[],
-  flags: { force: boolean; check: boolean },
+  flags: { force: boolean; check: boolean; fresh: boolean },
   io: Io,
   context: Context,
 ): number {
   if (rest.length > 0) return usageError(io, "init takes no argument");
   if (flags.force && flags.check) return usageError(io, "init takes --force or --check, not both");
+  if (flags.fresh && (flags.force || flags.check)) {
+    return usageError(io, `init takes --new or ${flags.force ? "--force" : "--check"}, not both`);
+  }
   const names = Object.keys(AGENT_SKILLS);
   const unknown = given.find((agent) => !Object.hasOwn(AGENT_SKILLS, agent));
   if (unknown !== undefined) return usageError(io, `--agent takes one of ${names.join(", ")}, not ${shown(unknown)}`);
@@ -1867,10 +1895,20 @@ function init(
   const root = writableRoot(context.cwd, context.env);
   // Without --agent, the agents whose skill is installed already, found through no symbolic link.
   const agents = [...new Set(given)];
-  if (agents.length === 0) agents.push(...installedAgents(root));
+  // With --new too, after the ones given: their skills start pharn-loop otherwise once there is a package.json.
+  if (agents.length === 0 || flags.fresh) agents.push(...installedAgents(root).filter((one) => !agents.includes(one)));
   if (agents.length === 0) return usageError(io, `init needs ${names.map((name) => `--agent ${name}`).join(" or ")}`);
+  // Read before init writes a file. An error is not passed over, as in `namesIn`: what is there decides what is written.
+  const code = codeIn(readdirSync(root));
+  if (flags.fresh && code.length > 0) {
+    const found = fewOf(code.map(shown));
+    return refuse(
+      io,
+      `init --new writes a project only where there is no code, and found ${found}: run init without --new`,
+    );
+  }
   // Every file init reads or writes is checked before any is: no path of it may go through a symbolic link.
-  const unsafe = unsafePath(root, installedPaths(agents, true));
+  const unsafe = unsafePath(root, [...installedPaths(agents, true), ...(flags.fresh ? SKELETON_PATHS : [])]);
   if (unsafe !== null) return refuse(io, unsafe);
   const request = {
     agents,
@@ -1885,7 +1923,7 @@ function init(
     io.stdout(`init --check: the files are as pharn-loop ${version} writes them\n`);
     return EXIT_OK;
   }
-  const plan = planInit({ ...request, force: flags.force });
+  const plan = planInit({ ...request, force: flags.force, ...(flags.fresh && { skeleton: testToolVersions() }) });
   if ("error" in plan) return refuse(io, plan.error);
   let conflict = false;
   // Each file is named as soon as it is written, so a write that fails leaves no file changed without a word.
@@ -1902,8 +1940,16 @@ function init(
     io.stdout(`gate: the scripts ${plan.scripts.join(", ")} of ${MANIFEST}, at the commit a run starts from\n`);
   }
   if (plan.fillIn.length > 0) io.stdout(`fill in: ${plan.fillIn.join(" and ")} in ${CONFIG_PATH}\n`);
-  if (plan.actions.some((action) => action.action !== "unchanged" && action.action !== "kept")) {
+  if (flags.fresh) {
+    io.stdout('next: run npm install, commit the files with package-lock.json, then npx pharn-loop run "<task>"\n');
+  } else if (plan.actions.some((action) => action.action !== "unchanged" && action.action !== "kept")) {
     io.stdout(`commit these files: a run reads ${CONFIG_PATH} from the commit it starts from\n`);
+  }
+  // Offered only while --new would take it: it replaces no configuration that a person changed.
+  if (!flags.fresh && code.length === 0 && replacesConfig(readUnder(root, CONFIG_PATH))) {
+    io.stdout(
+      `no code here yet: pharn-loop init --new --agent ${agents[0]} writes a Node project with a passing test to start from\n`,
+    );
   }
   for (const agent of agents) {
     io.stdout(`${agent}: type ${AGENT_SKILLS[agent]?.invoke} <task>\n`);
@@ -2770,7 +2816,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   const kept = keptDir(context.home ?? accountHome() ?? "", commonDir);
   const foundRefs = leftRefs(kept, io.stderr);
   return {
-    agent: createAgentPort(env),
+    agent: createAgentPort(env, mainCheckout(commonDir)),
     tests: { clear: clearJunit, read: readJunit },
     nonTestFiles: (request) => nonTestFiles(git, request),
     changedFiles: (request) => changedFiles(git, request),
@@ -2846,7 +2892,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
     notCheckedOut: ({ root, treeish, before, leftOut, objects }) =>
       git.notCheckedOut(root, treeish, before, leftOut, objects),
-    leftOutFiles: ({ root }) => git.leftOut(root),
+    leftOutFiles: ({ root, beforeSetup }) => git.leftOut(root, beforeSetup),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
@@ -2898,6 +2944,7 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * on a program in node_modules/.bin, how to go on (`localProgramLine`), and for one
  * stopped on the repository's hooks or git settings, what each was and is (`settingLines`), or on a ref that hides part of
  * the run's change, what it holds (`refLines`).
+ * For a run whose base is red, what to do about it (`baseRedLine`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
  * configuration came from, and whether its commits changed it (`configLines`). Where git gives no answer (`noAnswer`), only
  * where the work is and why git says nothing. The git that says whether a driver left the branch at the squash
@@ -2932,6 +2979,7 @@ export function whereLines(state: RunState, git: Git, root: string, holder: numb
   }
   return (
     lines +
+    baseRedLine(state, git, root) +
     reportLines(state) +
     directoryLine(state) +
     localProgramLine(state) +
@@ -2943,6 +2991,18 @@ export function whereLines(state: RunState, git: Git, root: string, holder: numb
     testFirstLines(state, git, root) +
     swapLines(state)
   );
+}
+
+/** What a person does about a run whose base is red, in one line, or nothing for another run. */
+function baseRedLine(state: RunState, git: Git, root: string): string {
+  if (state.stop?.cause !== "base-red") return "";
+  let files: ReadonlySet<string> | null = null;
+  try {
+    files = git.filesOf(root, state.base).paths;
+  } catch {
+    // Only the hint for a new project needs them: the line that suits any base says the rest.
+  }
+  return `next: ${baseRedStep(files, namesIn(root), state.setup !== null)}\n`;
 }
 
 /** What a command that cannot go on without git's answer says of `silent`, which noAnswer gave. */
@@ -3632,7 +3692,7 @@ function usageError(io: Io, message: string): number {
   return EXIT_USAGE;
 }
 
-/** A configuration file that is not valid: one line for each reason, without the help, which is about the command line. */
+/** A configuration file that is not valid, or no gate command: one line for each reason, without the help, which is about the command line. */
 function configError(io: Io, lines: readonly string[]): number {
   for (const line of lines) io.stderr(`pharn-loop: ${line}\n`);
   return EXIT_USAGE;

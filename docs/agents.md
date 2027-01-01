@@ -81,10 +81,8 @@ without one.
 - **Your organization's settings.** Its hooks still run, those of plugins it force-enables included.
   Managed settings with `disableAllHooks: false` turn every hook back on. A `managed-mcp.json` decides
   which MCP servers start.
-- **Two things in a repository's own settings.** A committed `.claude/settings.json` or
-  `.claude/settings.local.json` can hold helper commands such as `apiKeyHelper`, and an `env` block.
-  `claude -p` uses both, even in a folder you never trusted. Read them first
-  ([limits](./LIMITS.md#the-driver-today)).
+- **Project settings.** Helpers, the environment and plugins can start commands outside the sandbox.
+  See the [planned refusals](#project-settings).
 - **Your branches.** The sandbox lets a command write the shared Git directory, so the agent can commit and
   can move any branch, yours included.
 
@@ -100,8 +98,10 @@ It runs with its `workspace-write` sandbox and never asks.
 
 - **Writes.** Commands write in the worktree and in temporary directories, such as `/tmp`. The directories
   in your `sandbox_workspace_write.writable_roots` are not writable in a run. Codex cannot commit.
-- **Network.** Off, unless `sandbox_workspace_write.network_access` is set in your `~/.codex/config.toml`
-  or in that of a project you trust.
+- **Network.** In pharn-loop 0.4.0, you or a project you trust can enable the network for sandboxed
+  commands by setting `sandbox_workspace_write.network_access = true` in the corresponding `config.toml`.
+  The [planned override](../measurements/codex-network.md) keeps it off even if you enabled it in
+  `~/.codex/config.toml`. Codex can still contact the model.
 - **Rules.** None load, yours included: a rule that allows a command would run it outside the sandbox.
 
 On Linux it needs bubblewrap or unprivileged user namespaces.
@@ -113,6 +113,29 @@ On Linux it needs bubblewrap or unprivileged user namespaces.
 - **A repository you marked trusted in Codex.** The MCP servers in its `.codex/config.toml` and the hooks
   you trusted run outside the sandbox ([limits](./LIMITS.md#the-driver-today)).
 
+### Project settings
+
+**Planned ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).** A turn can edit an ordinary
+script that the next session runs with your permissions. Before setup or a version probe, the selected
+adapter checks the run's worktree and the main checkout when Git identifies one. It checks again on
+`resume`, on `answer` and before each turn, even if you have accepted host execution.
+
+- **Claude Code** refuses `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`,
+  `otelHeadersHelper`, `proxyAuthHelper`, `env`, `enabledPlugins`, `extraKnownMarketplaces` and
+  `additionalMarketplaces` in either `.claude/settings.json` or `.claude/settings.local.json`.
+- **Codex** refuses `.codex/hooks.json` and the top-level `hooks`, `mcp_servers`, `plugins` and
+  `marketplaces` keys in `.codex/config.toml`.
+
+A key alone suffices. This includes an empty environment, a disabled plugin or server and a hook
+you have never trusted. The adapter does not predict which command will run. It leaves your personal
+and managed settings alone. Project instructions and skills still load in an allowed project
+([macOS measurement](../measurements/agent-settings.md)).
+
+If the setting is in the recorded tree, remove it in a new commit and start a new run. Leave the
+run's worktree intact. If setup created the file, fix setup. A refused `resume` or `answer` changes
+nothing. You can retry after fixing a setting outside the recorded tree, for example a local
+file in the main checkout. See [limits](./LIMITS.md#the-driver-today) before running code you don't trust.
+
 ### A command template
 
 The driver limits nothing. The command runs with your environment and reaches whatever your user can.
@@ -122,9 +145,9 @@ The driver limits nothing. The command runs with your environment and reaches wh
 | `--agent`                 | Command                                                                             | Why it asks nothing                           |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
 | `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk … [--model <m>] --settings …` | `dontAsk` denies anything that would ask      |
-| `codex`                   | `codex -a never exec --json --sandbox workspace-write -c sandbox_workspace_write.writable_roots=[] --ignore-rules [--model <m>] --cd <worktree> -` | `-a never` returns a failed command to the model |
+| `codex` (second `-c` planned) | `codex -a never exec --json --sandbox workspace-write -c sandbox_workspace_write.writable_roots=[] -c sandbox_workspace_write.network_access=false --ignore-rules [--model <m>] --cd <worktree> -` | `-a never` returns a failed command to the model |
 | `--agent-command "<cmd>"` | `sh -c "<cmd>"`                                                                     | It is up to the command                       |
 
 The prompt reaches the agent on standard input or in a file. It is never on the command line. The flags
 were read from each agent's documentation and checked against Claude Code 2.1.341 and codex-cli 0.170.0 in
-December 2026.
+December 2026. The planned second `-c` was checked with codex-cli 0.179.0 on January 1, 2027.

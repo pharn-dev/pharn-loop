@@ -19,7 +19,7 @@ stop: needs-person (gate-command-changed): build (iteration 1)
 | `blocked-at-entry` | The starting commit or the setup is not ready for a run.    | 1         |
 | `terminal`         | A step broke, so the run could not go on.                   | 1         |
 
-Exit code 2 means that the command line or the configuration file has a mistake.
+Exit code 2 means that the command line or the configuration file has a mistake, or that `run` found no gate command.
 
 A stopped run keeps its branch and its worktree, so you can look at the work. Start a new run after you
 fix the cause.
@@ -49,20 +49,20 @@ No agent has started yet.
 
 | Cause                         | What happened                                                       | What to do                                                             |
 | ----------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `base-red`                    | A check, or Pharn Guard, fails on the starting commit.              | Fix it first. A package that is not found: set [`setup`](./quick-start.md#1-set-it-up). |
+| `base-red`                    | A check, or Pharn Guard, fails on the starting commit.              | Fix it first. A package that is not found: set [`setup`](./quick-start.md#1-set-it-up). No project yet: [start one](./quick-start.md#start-a-new-project). The line that starts `next:` says which. |
 | `base-unmeasured`             | A check did not finish in time.                                     | Raise `--gate-timeout` (30 minutes by default) or make it faster.      |
 | `coverage-missing`            | The checks wrote no coverage report where `coverage` says.          | Correct the path, or turn coverage on in the test command.             |
 | `setup-failed`                | The `setup` command failed, or it left a process running that may be yours. | Run it by hand in a new clone. When the stop names a process, start it before the run instead. |
 | `gate-changed-at-entry`       | `setup` or a check changed something the gate depends on.           | Commit the change, or stop the command from making it.                 |
 | `gate-changed-files-at-entry` | A check wrote to a file Git does not ignore.                        | Ignore the file, or use a check that does not write.                   |
-| `agent-unsupported`           | Claude Code is too old, or its version cannot be read.              | Update it.                                                             |
+| `agent-unsupported`           | Claude Code is too old or its version cannot be read. Planned: the adapter refused [project settings](./agents.md#project-settings). | Update Claude Code or fix the named file and start a new run. |
 | `no-test-command`             | `--test-first always` is set and no test command was found.         | Set `junit`, or use `--test-first auto`.                               |
 
 ## `terminal`
 
 | Cause                    | What happened                                                     | What to do                                                                    |
 | ------------------------ | ----------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `agent-failed`           | The agent exited with an error, or its turn left a process running that may be yours. | Start the agent by hand. Is it signed in? When the stop names a process, end it unless it is yours, then do what the line that starts `go on:` says: `pharn-loop resume <id>`, or start the run again. |
+| `agent-failed`           | The agent exited with an error, or its turn left a process running that may be yours. Planned: project settings became unsafe between steps. | For a settings refusal, fix the named file or the step that wrote it and start a new run. Otherwise start the agent by hand. Is it signed in? When the stop names a process, end it unless it is yours, then do what the line that starts `go on:` says: `pharn-loop resume <id>`, or start the run again. |
 | `agent-timeout`          | Two turns hit the time limit.                                     | Make the task smaller, or raise `--agent-timeout`.                            |
 | `gate-error`             | A check could not start, or it left a process running that may be yours. | Check that the command exists and that `setup` installs it. When the stop names a process, have the check stop it. |
 | `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check), or a process was left running there. | Read what it printed. After the swap check, the stop's line says why too.     |

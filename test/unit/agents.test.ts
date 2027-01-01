@@ -453,8 +453,15 @@ describe("the named adapters", () => {
     // No writable directory but the workspace and the temporary ones, whatever the user's or a trusted project's
     // config.toml names, and no rule of theirs, which could run a command outside the sandbox: the acceptance of this
     // host is in no place a turn can write (CORE-1349).
-    const roots = ["-c", "sandbox_workspace_write.writable_roots=[]", "--ignore-rules"];
-    const base = ["codex", "-a", "never", "exec", "--json", "--sandbox", "workspace-write", ...roots];
+    // Neither config may enable the network for a turn's commands (CORE-1353).
+    const limits = [
+      "-c",
+      "sandbox_workspace_write.writable_roots=[]",
+      "-c",
+      "sandbox_workspace_write.network_access=false",
+      "--ignore-rules",
+    ];
+    const base = ["codex", "-a", "never", "exec", "--json", "--sandbox", "workspace-write", ...limits];
     expect(codex.argv({ ...request, model: null })).toEqual([...base, "--cd", "/w", "-"]);
     expect(codex.argv({ ...request, model: "gpt-6.2" })).toEqual([...base, "--model", "gpt-6.2", "--cd", "/w", "-"]);
   });

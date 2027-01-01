@@ -90,23 +90,28 @@ export interface DiscoveredGate {
   command: string;
 }
 
-/** The gate commands that the text of a package.json gives, or why it gives none. */
+/** What a person does about a package.json with no script a run takes. */
+const ADD_SCRIPT = "add a test script that writes a coverage report and commit it, or name your test command with gate";
+
+/** The gate commands that the text of a package.json gives, or why it gives none and what to do about it. */
 export function discoverGates(manifest: string): { gates: DiscoveredGate[] } | { error: string } {
   let parsed: unknown;
   try {
     parsed = parseManifest(manifest);
   } catch {
-    return { error: "it is not JSON" };
+    return { error: "it is not JSON: correct it and commit it" };
   }
   const scripts = typeof parsed === "object" && parsed !== null ? (parsed as { scripts?: unknown }).scripts : undefined;
-  if (typeof scripts !== "object" || scripts === null || Array.isArray(scripts)) return { error: "it has no scripts" };
+  if (typeof scripts !== "object" || scripts === null || Array.isArray(scripts))
+    return { error: `it has no scripts: ${ADD_SCRIPT}` };
   const table = scripts as Record<string, unknown>;
   const gates: DiscoveredGate[] = [];
   for (const group of DISCOVERED_SCRIPTS) {
     const script = group.find((name) => scriptText(table, name) !== null);
     if (script !== undefined) gates.push({ script, command: commandOf(table, script) });
   }
-  if (gates.length === 0) return { error: `it has none of the scripts ${DISCOVERED_SCRIPTS.flat().join(", ")}` };
+  if (gates.length === 0)
+    return { error: `it has none of the scripts ${DISCOVERED_SCRIPTS.flat().join(", ")}: ${ADD_SCRIPT}` };
   // A text it takes is read one way only: npm and pnpm read the last of a key's values, `node --run` the first.
   const taken = new Set(gates.flatMap(({ script }) => [`pre${script}`, script, `post${script}`]));
   const repeat = repeatedKeys(manifest).find(
