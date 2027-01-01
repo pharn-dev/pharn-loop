@@ -39,6 +39,8 @@ npx pharn-loop host accept   # the agent will run on this machine, as your user
 npx pharn-loop run "Add a rate limit to the login route"
 ```
 
+No project yet? [Start a new one](./docs/quick-start.md#start-a-new-project) from an empty directory.
+
 ## Good to know
 
 - A passing run leaves one commit on a local branch. You review it, push it and open the pull request.
@@ -50,6 +52,10 @@ npx pharn-loop run "Add a rate limit to the login route"
   can run, a run whose new tests all pass on the old code too stops for you.
 - On your own machine the agent can read your files.
   [Read what each agent can reach](./docs/agents.md#what-each-agent-can-reach) first.
+- Planned for Claude Code and Codex: refuse [project settings](./docs/agents.md#project-settings) that
+  can run edited scripts outside the sandbox, including Claude helpers, environment and plugin settings,
+  and Codex hooks, MCP servers, plugins and marketplaces.
+  [Measured on macOS](./measurements/agent-settings.md). Linux is untested.
 
 Needs macOS or Linux (with bubblewrap), Node 24 and Git 2.36.
 [All requirements](./docs/quick-start.md#what-you-need). This is an early version: expect changes.

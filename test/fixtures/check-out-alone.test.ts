@@ -22,6 +22,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
+import type { SetupFiles } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { blobIdOnDisk, createGit } from "../../src/git.js";
@@ -129,6 +130,38 @@ test("leaves the commit and nothing else: ignored, untracked, nested repositorie
   expect(readdirSync(join(root, "src"))).toEqual(["a.txt"]);
   expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
   expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+});
+
+test("setup changes a file's length or replaces its bytes at the same length (CORE-1390)", () => {
+  const { root, common, git } = withWorktree(FILES);
+  const beforeSetup: SetupFiles = new Map();
+  git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false, beforeSetup });
+  expect(beforeSetup.get("src/a.txt")?.size).toBe(2);
+  for (const text of ["longer\n", "b\n", "a\n"]) {
+    write(root, "src/a.txt", text);
+    expect(git.leftOut(root, beforeSetup)).toEqual(text === "a\n" ? [] : ["src/a.txt"]);
+  }
+});
+
+test("the setup comparison sees executable bits and link targets, and does not follow a replaced directory (CORE-1390)", () => {
+  const { repo, root, common, git } = withWorktree(FILES);
+  symlinkSync("src/a.txt", join(root, "link"));
+  repo.git("-C", root, "add", "link");
+  repo.git("-C", root, "commit", "-qm", "link");
+  const beforeSetup: SetupFiles = new Map();
+  git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false, beforeSetup });
+  expect(git.leftOut(root, beforeSetup)).toEqual([]);
+
+  rmSync(join(root, "link"));
+  symlinkSync("src/b.txt", join(root, "link"));
+  expect(git.leftOut(root, beforeSetup)).toEqual(["link"]);
+
+  chmodSync(join(root, "tool.sh"), 0o755);
+  rmSync(join(root, "link"));
+  symlinkSync("./src/a.txt", join(root, "link"));
+  renameSync(join(root, "src"), join(root, "moved"));
+  symlinkSync("moved", join(root, "src"));
+  expect(git.leftOut(root, beforeSetup)).toEqual(["link", "src/a.txt", "tool.sh"]);
 });
 
 test("checks the commit out from the objects directory it is given", async () => {

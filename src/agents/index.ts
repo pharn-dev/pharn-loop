@@ -15,6 +15,7 @@ import {
 } from "./adapter.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
+import { projectSettingsProblem } from "./project-settings.js";
 import { loadReplySchema, questionsOf, untestableOf } from "./reply.js";
 import { namesPlaceholder, template } from "./template.js";
 
@@ -49,14 +50,21 @@ export function readsReplies(adapter: string): boolean {
   return known !== null && known.reader !== null;
 }
 
-export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
+export function createAgentPort(env: NodeJS.ProcessEnv, main: string | null = null): AgentPort {
   // Read when the port is made, before any turn runs: a package without the file fails there, not after an agent's turn.
   const replySchema = loadReplySchema();
   return {
-    unsupported: async ({ adapter: name, cwd, output }) => {
+    unsupported: async ({ adapter: name, cwd, output, beforeTurn }) => {
       const adapter = adapterFor(name);
       if (adapter === null) return unknownAdapter(name);
-      return versionRefusal(adapter, env, cwd, output);
+      // In a linked worktree a CLI can also take project settings from the main checkout.
+      const here = projectSettingsProblem(name, cwd);
+      if (here !== null) return here;
+      if (main !== null && main !== cwd) {
+        const there = projectSettingsProblem(name, main);
+        if (there !== null) return `in the main checkout, ${there}`;
+      }
+      return beforeTurn ? null : versionRefusal(adapter, env, cwd, output);
     },
     run: async (request) => {
       const adapter = adapterFor(request.adapter);

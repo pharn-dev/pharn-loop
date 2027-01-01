@@ -46,6 +46,7 @@
     "test": "pnpm build && vitest run",
     "test:coverage": "pnpm build && vitest run --coverage",
     "check:pack": "node scripts/check-pack.mjs",
+    "check:new-project": "node scripts/check-new-project.mjs",
     "check": "node scripts/check.mjs"
   },
   "devDependencies": {
@@ -56,6 +57,7 @@
     "vitest": "5.1.2"
   },
   "dependencies": {
-    "pharn-guard": "0.19.0"
+    "pharn-guard": "0.19.0",
+    "smol-toml": "1.9.1"
   }
 }

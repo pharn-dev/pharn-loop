@@ -736,6 +736,22 @@ describe("resume refuses", () => {
       return { repo, run, current, older };
     }
 
+    test("resume checks project settings even for a run created before the check (CORE-1351)", async () => {
+      const { repo, run, current } = claudeRun();
+      mkdirSync(join(run.root, ".claude"));
+      writeFileSync(join(run.root, ".claude/settings.json"), '{"env":{}}');
+      const ports = fixturePorts(repo, { agent: createAgentPort(current.env) });
+      const dying = { ...ports.agent, unsupported: () => Promise.reject(new Killed("killed")) };
+      await expect(startRun(run, { ...ports, agent: dying })).rejects.toThrow(Killed);
+      const before = readFileSync(statePath(repo, run.id), "utf8");
+      expect(await resumeRun(run.id, ports)).toMatchObject({
+        kind: "refused",
+        reason: expect.stringContaining(".claude/settings.json"),
+      });
+      expect(readFileSync(statePath(repo, run.id), "utf8")).toBe(before);
+      expect(current.calls()).toEqual([]);
+    });
+
     test("a run killed before its build turn: once Claude Code is updated, resume goes on to green", async () => {
       const { repo, run, current, older } = claudeRun();
       const ports = fixturePorts(repo, { agent: createAgentPort(current.env) });

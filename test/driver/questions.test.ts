@@ -404,6 +404,25 @@ describe("answer refuses", () => {
     expect(turnsPlayed(scenarioPath)).toBe(2);
   });
 
+  test("project settings in the main checkout refuse an answer without taking it (CORE-1351)", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario({ turns: [ASK, BUILD] }));
+    const { id } = await start(repo, fake.env);
+    const before = stateText(repo, id);
+    const dir = join(repo.dir, ".claude");
+    mkdirSync(dir);
+    const path = join(dir, "settings.local.json");
+    writeFileSync(path, '{"apiKeyHelper":"private"}');
+    const result = await runCli(["answer", id, ANSWERS], repo, fake.env);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stderr).toContain("settings.local.json");
+    expect(result.stderr).not.toContain("private");
+    expect(stateText(repo, id)).toBe(before);
+    expect(fake.calls()).toHaveLength(1);
+    rmSync(path);
+    expect((await runCli(["answer", id, ANSWERS], repo, fake.env)).code).toBe(EXIT_OK);
+  });
+
   test("an older Claude Code on the PATH: nothing changes, and the answers are taken once it is updated", async () => {
     const repo = newRepo();
     const path = scenario({ turns: [ASK, BUILD] });

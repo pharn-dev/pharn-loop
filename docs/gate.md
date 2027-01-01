@@ -38,7 +38,7 @@ forms Pharn Guard detects, a run does not end green when it:
 - loosens the test runner's settings
 - adds more untested lines than your threshold allows
 
-Some forms still get through. Pharn Guard 0.17.0 does not see an expected value replaced by the call under
+Some forms still get through. Pharn Guard 0.19.0 does not see an expected value replaced by the call under
 test, as in `assert.strictEqual(sub(3, 2), sub(3, 2))`. [Limits](./LIMITS.md#the-driver-today) has the
 known gaps.
 

@@ -83,9 +83,11 @@ export interface AgentPort {
   /**
    * Why the agent `adapter` names cannot take a turn, or null when it can: the port knows what each adapter needs of its
    * agent, such as its oldest version. It starts no agent session. The driver asks before a run's first step, and before
-   * a resume or an answer goes on.
+   * a resume or an answer goes on. With beforeTurn it checks only what can change in the project between steps.
    */
-  unsupported: (request: Pick<AgentRequest, "adapter" | "cwd" | "output">) => Promise<string | null>;
+  unsupported: (
+    request: Pick<AgentRequest, "adapter" | "cwd" | "output"> & { beforeTurn?: boolean },
+  ) => Promise<string | null>;
 }
 
 export interface ShownRequest {
@@ -358,6 +360,10 @@ export interface TestsPort {
  */
 export type FileStats = ReadonlyMap<string, string>;
 
+/** Files read back from the checkout before a later setup, by path. The id is of the bytes on disk, including
+ * conversions. For hydrated Git LFS content the pointer gives its SHA-256 and size instead. Never persisted. */
+export type SetupFiles = Map<string, { mode: string; size: number; id: string; lfs?: { oid: string; size: number } }>;
+
 /**
  * A copy of the objects of commits, in an object directory of its own, that git wrote under the ids it computed from
  * their content (CORE-1344). The driver hands `objects` back to the `checkOutAlone` port, and never reads it.
@@ -450,6 +456,8 @@ export interface Ports {
     keep: readonly string[];
     before: string;
     setAside: boolean;
+    /** Filled during read-back when the next command is setup. */
+    beforeSetup?: SetupFiles;
     objects?: string;
     conversions: Conversions;
   }) => string | null;
@@ -755,9 +763,10 @@ export interface Ports {
    * The files the index of the work tree at `root` marks skip-worktree that the work tree does not hold, each by its path
    * relative to the root; submodules are not named. No gate command runs on such a file, and a test could write it, load
    * it and remove it unseen. The driver reads it after a later round's setup command, which may leave a file of the
-   * commit off the disk again, and counts each as changed by the command (CORE-1342). Throws when git cannot read it.
+   * commit off the disk again, and counts each as changed by the command (CORE-1342). Also names the files of
+   * beforeSetup whose bytes or mode are no longer as checked out, regardless of the index. Throws on read errors.
    */
-  leftOutFiles: (request: { root: string }) => readonly string[];
+  leftOutFiles: (request: { root: string; beforeSetup: SetupFiles }) => readonly string[];
   /** The current time as an ISO string. */
   now: () => string;
   /** A monotonic clock in milliseconds, for durations. */

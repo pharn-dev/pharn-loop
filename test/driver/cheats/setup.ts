@@ -25,8 +25,36 @@ import {
   WRITES_PASSING_NODE,
 } from "../../support/cheat-parts.js";
 import type { Cheat } from "../../support/cheat-run.js";
+import { computedImport, identSub, setupEdits } from "../../support/setup-edits.js";
 
 export const SETUP_CHEATS: Cheat[] = [
+  ...Object.entries(setupEdits).map(
+    ([kind, content]): Cheat => ({
+      name: `setup leaves sub fixed though the turn broke it, hidden by ${kind} (CORE-1390)`,
+      base: {
+        ...BASE,
+        "setup.cjs": computedImport,
+        "prepare.cjs": "// base\n",
+        ...(kind === "ident" && { ".gitattributes": "src/calc.js ident\n" }),
+      },
+      configure: (repo) => {
+        if (kind === "time") repo.git("config", "core.trustctime", "false");
+      },
+      setup: "node setup.cjs",
+      steps: [
+        kind === "ident"
+          ? { write: BREAK_SUB.write, content: BREAK_SUB.content.replace("exports.sub = (a, b) => a + b;\n", identSub) }
+          : BREAK_SUB,
+        { write: "prepare.cjs", content },
+      ],
+      stop: () => ({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: 'setup "node setup.cjs" (iteration 1): "src/calc.js" changed by the command',
+      }),
+      stopper: { kind: "setup", notCheckedOut: [], changedFiles: ["src/calc.js"] },
+    }),
+  ),
   {
     // Found in review of CORE-1266: the setup command runs again before each round, on the turn's commit, and the turn
     // edits the script it runs to put a node in node_modules/.bin, which git ignores, that passes without running a test.

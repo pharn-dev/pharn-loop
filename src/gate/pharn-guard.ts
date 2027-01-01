@@ -50,8 +50,8 @@ import { type StaleFile, staleCoverage, tooLargeToCompare } from "./stale-covera
 // as fixes, so the fix turn gets them. When git cannot say what the run changed, or cannot show a changed source file,
 // the port cannot tell: it says why on the output and does not start pharn-guard, and the check is not judged.
 // pharn-guard, and the port's own git calls about the change, read the run through a git directory made for the check
-// (git-dir.ts): 0.17.0 passes git --no-textconv, but nothing against `core.fsmonitor`, a command git runs, and an agent
-// turn can set it, and more, in the git directory its worktree shares with the repository. Its objects are the
+// (git-dir.ts): 0.19.0 turns off by name the settings it knows, `core.fsmonitor`, a command git runs, among them, and an
+// agent turn can set any in the git directory its worktree shares with the repository. Its objects are the
 // repository's own, as the command line found them: the run's worktree can name another git directory, through files a
 // turn can write.
 // They are read through a copy of the base's and HEAD's objects that git wrote from their content: an object an agent
@@ -68,7 +68,7 @@ export const PHARN_GUARD_PACKAGE = "pharn-guard";
 export const PHARN_GUARD_VERSION = "0.19.0";
 
 /**
- * The configuration file pharn-guard reads, relative to the repository root: the only one pharn-guard 0.17.0 names. It
+ * The configuration file pharn-guard reads, relative to the repository root: the only one pharn-guard 0.19.0 names. It
  * reads it from the commit `--base` names, so a run's change to it is not read.
  */
 export const PHARN_GUARD_CONFIG = ".pharn/ci.yml";
@@ -86,7 +86,7 @@ export const TEST_INTEGRITY_MODE = "block";
 export const STRICT_POLICY_FILE = ".pharn-loop-policy.json";
 
 /**
- * The strict policy: the test-integrity part of pharn-guard's `examples/policy-strict.json` at 0.17.0. It raises to block
+ * The strict policy: the test-integrity part of pharn-guard's `examples/policy-strict.json` at 0.19.0. It raises to block
  * a weakened matcher (TI06) and a mocked module under test (TI12), which only warn in block mode, and keeps an expected
  * value edited to match (TI07) and an assertion that always passes (TI17) at block. A policy file can only tighten.
  */
@@ -479,7 +479,7 @@ type RedFixes = Pick<CheckResult, "fixes" | "needsPerson">;
 
 const NO_FIXES: RedFixes = { fixes: [], needsPerson: null };
 
-/** The kinds of a fix object: `$defs.fix` of pharn-guard's schema/report.v2.json at 0.17.0. */
+/** The kinds of a fix object: `$defs.fix` of pharn-guard's schema/report.v2.json at 0.19.0. */
 const FIX_KINDS: ReadonlySet<unknown> = new Set([
   "add-test",
   "restore-test",

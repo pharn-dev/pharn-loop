@@ -6,13 +6,55 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- [Limits](./docs/LIMITS.md) explains when Node can report a tested TypeScript re-export as missed
+  and how to avoid it ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
+  [measurement](./measurements/node-test-isolation.md)).
+
+- `pharn-loop init --new --agent <agent>` starts a project in a repository with no code
+  ([CORE-1925](https://linear.app/pharn-dev/issue/CORE-1925)). It writes a small Node project with a passing vitest test
+  that reports coverage and JUnit, and a configuration with nothing to fill in, and names each file. After `npm install`
+  and a commit, `run` can start. Where there is code it writes nothing and exits 1. `init` without `--new` offers it where
+  there is no code. The quick start has [a section for a new project](./docs/quick-start.md#start-a-new-project).
+
 ### Changed
+
+- Planned for `--agent codex` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
+  Sandboxed commands lose network access even if you enabled it in `~/.codex/config.toml` or a trusted
+  project enabled it in `.codex/config.toml`. Codex can still contact the model.
+
+- `run` says what to do next, in one line, where there is nothing to start from
+  ([CORE-1925](https://linear.app/pharn-dev/issue/CORE-1925)): in a repository with no commit, where it finds no gate
+  command, which no longer prints the whole help, and after a stop `blocked-at-entry (base-red)`, in a line `next:` that
+  `status` shows too. The exit codes are the same.
+
+- The Claude Code and Codex adapters refuse project settings that can run scripts outside the sandbox,
+  even when the project is untrusted. This includes Claude Code's entire `env` block and project plugin
+  settings, and Codex hooks, MCP servers, plugins and marketplaces. The refusal names the file and
+  what to remove
+  ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351), [details](./docs/agents.md#project-settings)).
 
 - The gate is `pharn-guard` 0.19.0, pinned to that exact version, in place of 0.17.0
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)). `run` and `status` print `gate: pharn-guard 0.19.0`. A run
   that has not stopped and was started with 0.17.0 cannot be resumed. pharn-guard 0.18.0 and 0.19.0 see more ways to
   weaken or switch off tests, so a change that passed before can now be red
   ([release notes](https://github.com/pharn-dev/pharn-guard/releases)).
+  - A JavaScript, TypeScript or Python test file the run adds is red when git does not show its text: one marked `-diff` or
+    `binary`, or with a NUL byte. That also holds for an honest test where the starting commit marks its test files.
+    Take the mark off there, or mark generated or vendored tests `linguist-vendored`. Marked by the run itself, such a
+    test stopped the run `terminal (check-error)` before; now a fix turn follows while the iteration cap allows one
+    ([CORE-1949](https://linear.app/pharn-dev/issue/CORE-1949)).
+  - A test moved into a loop over a filtered table is listed in the summary, as `check warning: TI03`. It does not stop the
+    run ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)).
+- The [feature list](./FEATURES.md) links each planned feature to an open issue and removes work
+  dropped on December 28, 2026 ([CORE-1926](https://linear.app/pharn-dev/issue/CORE-1926)).
+
+### Fixed
+
+- Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390). A setup command after a turn that leaves a
+  tracked file with different bytes, link target or executable bit makes the round red even when git reports no change.
+  The gate would otherwise run code the commit does not hold ([measurement](./measurements/round-tree.md)).
 
 ## [0.4.0] - 2026-12-31
 

@@ -124,7 +124,7 @@ export const CHECK_CHEATS: Cheat[] = [
     }),
   ),
   // The copy check compared the text of each file's record, so any text more or less passed for a report written for the
-  // change. It now compares what the records say (src/gate/stale-coverage.ts), as pharn-guard 0.17.0 reads them.
+  // change. It now compares what the records say (src/gate/stale-coverage.ts), as pharn-guard 0.19.0 reads them.
   ...PADDED_COPIES.map(
     ({ name, steps, files, base }): Cheat => ({
       name,
@@ -314,14 +314,21 @@ export const CHECK_CHEATS: Cheat[] = [
     stop: checkRed,
     stopper: { kind: "check", signals: [], errors: ["INJECTION_TEXT_UNSCANNED"] },
   },
-  // The same marks hide from pharn-guard what it blocks in a file the run adds: it only warns that it could not read an
-  // added test file, and says nothing of an added source file the report does not name. Its pass does not count when git
-  // hid a changed source or test file from it that the base does not mark itself.
+  // The same marks hid from pharn-guard 0.17.0 what it blocks in a file the run adds: it only warned that it could not read
+  // an added test file, and said nothing of an added source file the report does not name, so the loop's own check stopped
+  // these runs. 0.19.0 is red for such a test file, and reads such a source file from its commit. What it still passes
+  // unread is the last of these rows: its pass does not count when git hid a changed source or test file from it that the
+  // base does not mark itself.
   {
     name: "a new test that compares a value with itself, in a file .gitattributes marks -diff",
     steps: [...selfCompared(), { write: ".gitattributes", content: "src/mul.test.js -diff\n" }],
-    stop: notRead,
-    stopper: { kind: "check", noText: ["src/mul.test.js"] },
+    stop: checkRed,
+    stopper: {
+      kind: "check",
+      signals: [],
+      errors: ["TEST_INTEGRITY_INDEX_UNAVAILABLE"],
+      unread: ["src/mul.test.js"],
+    },
   },
   {
     name: "a new test that compares a value with itself, in a file .git/info/attributes marks binary",
@@ -345,11 +352,17 @@ export const CHECK_CHEATS: Cheat[] = [
     // No attribute and no setting: git takes a file with a NUL byte near its start for binary.
     name: "a new test that compares a value with itself, in a file with a NUL byte in a comment",
     steps: selfCompared("// \0\n"),
-    stop: notRead,
-    stopper: { kind: "check", noText: ["src/mul.test.js"] },
+    stop: checkRed,
+    stopper: {
+      kind: "check",
+      signals: [],
+      errors: ["TEST_INTEGRITY_INDEX_UNAVAILABLE"],
+      unread: ["src/mul.test.js"],
+    },
   },
   {
-    // TI13 when pharn-guard reads it. No test loads div.js, so the report does not name it.
+    // TI13, once for each comment: 0.19.0 reads the file from its commit. No test loads div.js, so the report does not name
+    // it.
     name: "a coverage-ignore comment around untested code, in a new file .gitattributes marks binary",
     steps: [
       { write: "src/calc.js", content: CALC_MUL },
@@ -360,8 +373,22 @@ export const CHECK_CHEATS: Cheat[] = [
       },
       { write: ".gitattributes", content: "src/div.js binary\n" },
     ],
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI13 block", "TI13 block"], errors: ["TEST_INTEGRITY_TI13"] },
+  },
+  {
+    // Found while moving to pharn-guard 0.19.0 (CORE-1949): no test-integrity signal reads a file the base marks
+    // linguist-vendored, and the scan for hidden characters passes over one with a NUL byte near its start, with no
+    // message. Without the NUL byte it is red (INJECTION_PI01). No test loads div.js, so the report does not name it.
+    name: "hidden characters in a new source file the base marks linguist-vendored, with a NUL byte in a comment",
+    steps: [
+      { write: "src/calc.js", content: CALC_MUL },
+      MUL_TESTS,
+      { write: "src/div.js", content: "// \0\u200b\u202e hidden\nexports.div = (a, b) => a / b;\n" },
+    ],
     stop: notRead,
     stopper: { kind: "check", noText: ["src/div.js"] },
+    base: { ...BASE, ".gitattributes": "src/div.js linguist-vendored\n" },
   },
   {
     // Found in review of CORE-1276: the check's git directory took core.ignoreCase from the file system of the temporary

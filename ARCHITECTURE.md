@@ -18,12 +18,11 @@
 > version and a skill per agent. Test-first is built: the test turn, the test command after it, and
 > the second check against the test turn's commit. Questions on an unclear task are built for a run a person starts and
 > answers: the build turn may reply with questions, and `pharn-loop answer` goes on with the run.
-> Where a run executes is built: `local`, `ci` or `hosted`, fixed at entry, and a run on a host starts
+> At entry, `run` fixes where the run executes (`local` or `ci`). A local run starts
 > only with `--accept-host-execution` or an acceptance `pharn-loop host accept` recorded. Each gate
 > command runs in a sandbox, each round starts from the turn's commit alone, and after each step the driver
 > looks at what it changed of the gate, the hooks, the git settings and the refs, and at what it left running.
-> Not built yet: the plan for a large task, the review, the **Publisher** row, the hosted entry, and what the
-> text below calls planned. A part is described as built only after its code and tests are on `main`.
+> The **Publisher** is planned. A part is described as built only after its code and tests are on `main`.
 
 ## One run
 
@@ -49,10 +48,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    the worktree's own in place of the checkout's and those at its end, since `npx` puts them first and an agent turn can
    write them. The agent, and the read of its version, get them last too, and no entry that leads into the run's
    worktree, which a turn can write from inside the agent's own sandbox. The
-   command line fixes where it executes, from the environment it
-   was started with: `ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the
-   hosted entry (CORE-810, not built). A run in a CI job or hosted is
-   unattended: nobody is there to answer it. A `local` run starts only with
+   command line reads the environment once at entry. With `GITHUB_ACTIONS=true` and
+   `RUNNER_ENVIRONMENT=github-hosted`, the run is `ci` and unattended. Everywhere else, including
+   on a self-hosted runner, the run is `local` and starts only with
    `--accept-host-execution`, or with the acceptance a person recorded for the repository
    (`pharn-loop host accept`): one file in their account's home directory, tied to the repository's
    git directory and read once, here. Without either nothing is made and no agent starts, and the
@@ -105,11 +103,13 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    (`run`'s own checkout downloaded the base's objects), and
    writes line ends as a clone does. A git there that does not end, or in another read of the work tree, is ended after
    30 minutes, which stops the run, or with the driver. A submodule the run
-   moved or added stays checked out, at its recorded commit. Then it reads every file of the commit back, and checks that git would record
-   the commit's tree there: a file git wrote otherwise than the commit holds it, through an
+   moved or added stays checked out, at its recorded commit. The driver reads the files back to check their
+   contents. It also compares the tree git would record with the commit for additions, removals and changes
+   git sees. Git can reuse ids in the copied index ([measurement](./measurements/round-tree.md)).
+   A file git wrote otherwise than the commit holds it, through an
    attribute, a setting or a filter no committed `.gitattributes` holds, one git-crypt
    encrypts that the run changed and does not hold encrypted with the key it started with, or one
-   something else changed, stops the run `terminal (git-error)` before the setup command. The files of a
+   git would record differently, stops the run `terminal (git-error)` before the setup command. The files of a
    submodule left checked out are read back the same way. Last, the driver makes each submodule's git
    directory in the worktree again as git clones it, with its commits, so that the setup command's
    `git submodule update` starts no hook, filter or setting an agent turn wrote there. So green
@@ -117,6 +117,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    skip-worktree, makes the round red: it passed on the base. So does one that leaves a checked-out submodule with a
    file otherwise than the commit recorded for it holds it, and than just before the first agent turn, and one after
    which a submodule it made sparse leaves out other files than it did then.
+   Planned for CORE-1390, the driver keeps the verified checkout's file digests and modes in memory for the
+   setup command of that round. After it exits the driver compares the superproject's tracked files against
+   that record, independently of git's index and clean filters. Differences join the files setup changed.
    The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree, or the tree the run held just before its first agent turn, changed nothing: it
@@ -175,9 +178,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
 
 ## Steps that run only when they are needed
 
-The shortest run goes entry, build, gate, green: one agent session. Four more steps exist for the
-cases that run does not cover. Test-first is on by default where the project can run tests, and so is
-the swap check of the gate (**The gate**, below), which starts no agent. The other three do not run by default.
+A run can reach green in one agent session. Test-first is on by default where the project can run
+tests. The gate's [swap check](./docs/gate.md#the-swap-check) starts no agent.
 
 - **Test-first.** Before the build turn, a test turn writes the tests for the task and nothing
   else, from its own template, which asks for tests and lists no step. The driver runs the test
@@ -210,8 +212,8 @@ the swap check of the gate (**The gate**, below), which starts no agent. The oth
   pharn-guard L3.5, where `proof` needs a failed assertion on the base. It costs one more agent
   session per task, and one more check per green round. This step was added by an owner decision of
   2026-12-11, before any measurement, as an exception to rule 6 of [AGENTS.md](./AGENTS.md#rules)
-  and rule 2 of the [constitution](./CONSTITUTION.md); CORE-691 runs the benchmark with it on and off,
-  and it stays the default only if the record shows it changes the result.
+  and rule 2 of the [constitution](./CONSTITUTION.md). Test-first stays on by default only if
+  measurements show that it changes the result.
 
 - **Questions on an unclear task.** The build turn may change no file and make its whole final
   message a JSON object of 1 to 5 questions, valid against `schema/pharn-loop-reply.v1.json`. The
@@ -220,17 +222,9 @@ the swap check of the gate (**The gate**, below), which starts no agent. The oth
   the cause `task-unclear`. `pharn-loop answer` keeps the answers in the run's state and runs the
   build turn again, as iteration 1, with the questions and the answers under the task in every
   later prompt. A run takes one round of questions. A clear task costs no extra session: the build
-  prompt only says how to ask, to an agent whose reply the adapter reads, and not after the answers. Planned: an unattended run (the run's state says which are) does
-  not ask; the agent states its assumptions, and they go into the pull request description (PL2.8).
-- **A plan for a large task.** `pharn-loop plan "<task>"` splits a task into smaller ones and puts
-  them in the queue. A person runs it. The driver only suggests it, after a run hits its iteration
-  cap or its diff is too large. The plan is never written to the work tree.
-- **Review.** A second agent reviews the diff in a fresh session when a signal from the diff fires.
-  The configuration can set review to `signals`, `always` or `never`, and it is read from the base
-  commit.
-
-Each of the four stays only if the benchmark shows that it changes the result. For test-first that
-also decides whether it stays on by default.
+  prompt only says how to ask, to an agent whose reply the adapter reads, and not after the answers.
+  An unattended run can still stop on questions. The planned behavior is to list the
+  agent's assumptions in the draft pull request instead ([CORE-1192](https://linear.app/pharn-dev/issue/CORE-1192)).
 
 ## Parts
 
@@ -240,10 +234,10 @@ also decides whether it stays on by default.
 | Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port refuses an agent older than the version its limits need, or whose version it cannot read. |
 | Gate          | Runs the project's commands, then pharn-guard, and after the last green check its swap check, which needs a test command that is one simple command. Returns green, red or error. |
 | Run state     | One directory per run under the git directory. Never in the work tree. Sealed by its digest in the account's home. |
-| Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |
+| Publisher (planned) | Pushes a green branch and opens a draft pull request. Runs no model. |
 
-The driver core names no agent, no code host and no issue tracker. Each of them is behind an
-interface, and a test checks the import boundary.
+The driver core names no agent or code host. A [test](./test/unit/driver-boundary.test.ts) checks
+that it imports no adapter or network module.
 
 ## Where things live
 
@@ -268,8 +262,9 @@ interface, and a test checks the import boundary.
   checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value but
   `strictTestIntegrity` and `gateSandbox` also has a command-line form, and the command line wins. Its keys for the allowed and protected paths
   are accepted and not used yet.
-- **What `init` installs:** the configuration `.pharn/loop.json`, written once and never replaced,
-  with the values only a person knows marked `FILL IN: `, which `run` refuses; in a Node project, an
+- **What `init` installs:** the configuration `.pharn/loop.json`, written once, with the
+  values only a person knows marked `FILL IN: `, which `run` refuses, and never replaced but by
+  `init --new` while nothing in it is changed; in a Node project, an
   exact pin of this version in `package.json`'s `devDependencies`; and one skill per chosen agent,
   from one body: `.claude/skills/pharn-loop/SKILL.md` for Claude Code, typed as `/pharn-loop <task>`,
   and `.agents/skills/pharn-loop/SKILL.md` for Codex CLI, typed as `$pharn-loop <task>`, with an
@@ -279,9 +274,14 @@ interface, and a test checks the import boundary.
   `pharn-loop host accept`. It holds no stage of the process. A hash in its frontmatter tells a file `init`
   wrote from one a person changed, which `init` keeps unless `--force`. It also keeps a skill or a
   pin that a newer version wrote, and a `.claude/commands/pharn-loop.md` that is `/pharn-loop`
-  already. Planned: these files become
-  protected paths, so a run that edits them stops for a person (PL5.4), and `init --ci` installs
-  the CI workflow templates (CORE-708, PL4.4).
+  already. `init --new` also writes a Node project to start from: `package.json` with a vitest `test` script
+  that writes both reports, `.gitignore`, one source file and one test that passes, and a configuration with
+  nothing to fill in. The texts are fixed, and no model writes them, since the commit that holds them is the
+  base that judges the first run. It writes them only where the root holds nothing but a readme, a license,
+  git's files and agents' files. Protecting the files `init` installs is planned. A run that edits them
+  would stop for a person ([CORE-774](https://linear.app/pharn-dev/issue/CORE-774)).
+- **Planned CI workflow.** A GitHub Actions template would run a task on request and pass the
+  branch to a separate publish job ([CORE-761](https://linear.app/pharn-dev/issue/CORE-761)).
 
 ## Two ways to start a run
 

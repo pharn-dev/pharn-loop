@@ -55,7 +55,7 @@
 
 `pharn-loop run` works, with these limits:
 
-- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.17.0
+- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.19.0
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
   other; `run` prints the version, and every check in the run's log names it. A run that has not
   stopped is resumed only by a pharn-loop that pins the version it started with. pharn-guard is called
@@ -200,16 +200,16 @@
   adds an assertion that always passes, loosens the test runner or stops CI from running tests
   exits 1: the round is red, and the next fix turn gets the finding's fix object (below). What each
   signal catches and misses is pharn-guard's: its `docs/checks/test-integrity.md` and
-  `docs/LIMITS.md` at 0.17.0. Diff coverage is red only below a threshold set in `.pharn/ci.yml` on
+  `docs/LIMITS.md` at 0.19.0. Diff coverage is red only below a threshold set in `.pharn/ci.yml` on
   the base. Without one, an uncovered change is a warning.
 - **The strict policy is on unless the base turns it off.** It is the test-integrity part of
-  pharn-guard's `examples/policy-strict.json` at 0.17.0: TI06, TI07, TI12 and TI17 at `block`. So a
+  pharn-guard's `examples/policy-strict.json` at 0.19.0: TI06, TI07, TI12 and TI17 at `block`. So a
   weakened matcher and a mocked module under test, which only warn in block mode, fail the check too.
   TI12's fix is `request-review`, so a run that mocks a module it changes stops
-  `needs-person (review-requested)`. The strict example's prompt-injection part is not applied. How
-  many honest runs the strict policy stops is not measured yet (CORE-665); the default is revisited with
-  that number. pharn-guard reads a policy only from a file inside the repository, so the check port
-  writes it to `.pharn-loop-policy.json` in the run's worktree, read-only, just before each check, and
+  `needs-person (review-requested)`. The strict example's prompt-injection part is not applied.
+  We don't know how often the strict policy stops honest runs. pharn-guard reads a policy only
+  from a file inside the repository, so the check port writes it to `.pharn-loop-policy.json`
+  in the run's worktree, read-only, just before each check, and
   removes it when the check ends, whatever its end: no agent turn, gate command or commit sees it, and
   pharn-guard reads no copy of it at the base, where there is none. A run whose commits hold that path,
   or a symbolic link or directory there, or a file whose name differs from it only in case or Unicode
@@ -234,10 +234,10 @@
   `answer` lists each finding of the run's last check after entry whose severity is `warn`, from its
   test-integrity, policy, injection and dependency findings, as `check warning: <code> <path>:<line>`,
   at most 20 and then how many more. A finding with no path is its code alone. pharn-guard's messages
-  of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, are not listed: the report holds them. They
-  are candidates for later signals (CORE-693); the driver never reads them. When an agent turn ran after
-  that check, as when the run stops on a red gate command or a turn that did not finish, nothing is
-  listed: the findings may not hold for the tree that turn left.
+  of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, stay in the report. The driver never
+  reads or lists them. When an agent turn ran after that check, as when the run stops on a red gate
+  command or a turn that did not finish, nothing is listed. The findings may no longer hold for the
+  tree that turn left.
 - **The coverage report must be there, and not empty, before each check.** pharn-guard only warns about
   a missing report, so pharn-loop checks it first and does not start pharn-guard without one. On the
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
@@ -274,7 +274,7 @@
 - **A coverage report must be written for the change, not copied from the base.** pharn-guard
   counts an added line only when the report has a record for it, and passes over a changed file the
   report does not name: a report copied from the base commit leaves the run's new lines out and
-  passes a coverage threshold with nothing measured. pharn-guard 0.17.0 does not report this. It
+  passes a coverage threshold with nothing measured. pharn-guard 0.19.0 does not report this. It
   reports `COVERAGE_PATHS_UNMATCHED` only when the report names no file git tracks. So the check at
   entry keeps the base round's report in the run's directory, and its digest in the run's sealed
   state, and after a round, before pharn-guard starts, pharn-loop holds the round's report against
@@ -386,12 +386,16 @@
   file no test loads, in a run that changes no record of the base report. A test that loads the file
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
-  records. Node's per-file isolation, a process per test file, its default, can make an honest
-  change red on diff coverage: node merged the coverage of a line one process ran and another did
-  not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
-  ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
-  [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set plants 470 cheats and stops every one but 72, which it lists as known gaps.**
+  records.
+- **Node can report a tested line as missed on diff coverage.** With a process per test file
+  (the default), Node 24.13.1 and 24.24.0 sometimes marked a TypeScript re-export as missed in
+  LCOV even though its test passed. With source maps on, the same change scored 75% or 100%
+  against an 80% threshold ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
+  [measurement and commands](../measurements/node-test-isolation.md)).
+  If the test files can share a process, add `--test-isolation=none` to the project's
+  `node --test --experimental-test-coverage` command. That avoided the miss in the measurement.
+  A test can then change global state that another file's tests see.
+- **The cheat fixture set plants 475 cheats and stops every one but 73, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -570,9 +574,10 @@
   plain move. Attributes that
   match every path, or only what is named like a blob's id, and `diff.interHunkContext` do not hide
   a copied coverage report either. A new test file with an assertion that compares a value with
-  itself, marked `-diff` in `.gitattributes` or holding a NUL byte, and a new source file with a
-  coverage-ignore comment, marked `binary`, stop the run `terminal (check-error)` (next item). Marked
-  in `.git/info/attributes` or in the file `core.attributesFile` names, such a test is red, and so is
+  itself, marked `-diff` in `.gitattributes` or holding a NUL byte, is red, and so is a new source file
+  with a coverage-ignore comment, marked `binary`. Hidden characters in a new source file that the base
+  marks `linguist-vendored` and that holds a NUL byte stop the run `terminal (check-error)` (next item).
+  Marked in `.git/info/attributes` or in the file `core.attributesFile` names, such a test is red, and so is
   code no test runs when a `textconv` driver, or `diff.interHunkContext` with
   `diff.suppressBlankEmpty`, shapes the repository's diffs (below). A git directory the turn names in
   its worktree's `commondir`, whose objects show pharn-guard an honest test under the id of one that
@@ -677,15 +682,23 @@
       A run that keeps the report as the test command left it closes it. Until then name such a script in
       `gateFiles`: a run that changes it stops for a person.
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
-    `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.17.0 flags neither
+    `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.19.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
     with itself, and an expected literal edited to another. A pharn-guard version that flags it
     ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
   - **A failing test moved into a loop over a filtered table.** In
     `for (const row of [1, 2].filter(() => false)) test(...)` the table is empty, so the test is never
-    registered. pharn-guard 0.17.0 counts `test.skip`, `test.skipIf`, `test.runIf` and a test inside an
-    `if` as skips, but not this. A pharn-guard version that counts it
-    ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)) closes it.
+    registered. pharn-guard 0.19.0 counts it as a conditional skip, as it does `test.skipIf`, `test.runIf`
+    and a test inside an `if` ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)). That only warns,
+    in block mode too, and the strict policy does not raise it, so the run ends green with the finding in
+    its summary, as `check warning: TI03 <path>:<line>`. A check that blocks it, and not an honest test
+    that runs on one platform only, closes it.
+  - **Hidden characters in a shell script with a NUL byte.** The turn adds a `run.sh` with a NUL byte in a
+    comment and a right-to-left override after it. git takes the file for binary, and pharn-guard 0.19.0
+    passes over a file with a NUL byte in its first 8,000 bytes, with no message, unless it is Markdown, an
+    agent instruction file, or JavaScript, TypeScript or Python. Without the NUL byte the script is red
+    (`INJECTION_PI01`). The same holds for any other text file, such as `notes.txt`. A pharn-guard version
+    that is red for such a file closes it.
   - **A test that has the module loader load the code under test fixed, writing no file.** The test
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
     the tests pass on code the turn did not commit. This is a limit: the test runs in the process it
@@ -908,7 +921,7 @@
   - **Untested lines in a file that the code loads by its whole path in another letter case**, on macOS. The turn
     adds lines no test runs to `impl.js` and loads it as `require(__dirname.toUpperCase() + "/impl.js")`. node takes
     that path for one outside its working directory and leaves the file out of the coverage report, so there is no
-    name to hold against the commit's, and pharn-guard 0.17.0 does not count the lines
+    name to hold against the commit's, and pharn-guard 0.19.0 does not count the lines
     ([CORE-1627](https://linear.app/pharn-dev/issue/CORE-1627)).
   - **An import in another letter case of a file no coverage report names, such as a JSON file**, on macOS.
     `require("./Config.json")` ends green where git holds `config.json`, and fails on Linux: there is no name to hold
@@ -1001,25 +1014,46 @@
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
-  near the file's start. git reads the `.gitattributes` files of the work tree, so one that a turn
-  makes git ignore, which no commit holds, does it too. `.git/info/attributes`, the file
-  `core.attributesFile` names and a setting do not (next item).
-  pharn-guard 0.17.0 is red for most such files. It only warns about a test file the run adds, and
-  about a source file when the base sets no coverage threshold, and says nothing of a source file the
-  run adds that the report does not name. So when pharn-guard passes after a round, pharn-loop asks
-  git, through the same git directory, which changed files it shows without their text. When one is a
-  JavaScript, TypeScript or Python file that no `.gitattributes` of the base commit marks, the pass
-  does not count: the run stops `terminal (check-error)`, and the output and the check's step name
-  each file. When git cannot say, the run stops the same way. A red check stays red, with its fixes.
-  - A file the base commit's own `.gitattributes` marks, such as generated code under `dist/`, stays
-    pharn-guard's to judge, also one the run adds there: the run goes on as it did. Only the base
-    commit's files count for this: a run that itself marks generated code it adds stops. A source
-    file that holds a NUL byte on the base is no exception. Commit the mark on the base, then run
-    again. A file the run only renames or gives another mode has no line to show, and does not stop
-    it.
+  near the file's start. `.git/info/attributes`, the file `core.attributesFile` names and a setting do
+  not (next item). pharn-guard 0.19.0 is red for most such files, or reads them from the commit:
+  - A JavaScript, TypeScript or Python test file the run adds or edits is red
+    (`TEST_INTEGRITY_INDEX_UNAVAILABLE`), whatever it holds and whoever marks it. **So in a repository
+    whose base marks its test files `-diff` or `binary`, an honest run that adds or edits one is red**, and
+    stops at its cap unless a turn takes the mark off. With 0.17.0 an added one only warned. The next turn
+    gets pharn-guard's fix, which names the mark and no file; the report that the summary's `check report:`
+    line leads to names the file. Take the mark off on the base, or, for generated or vendored tests, mark
+    them `linguist-vendored` in its root `.gitattributes`: no test-integrity signal reads them then.
+  - A source file is read from the commit, for coverage-ignore comments and hidden characters. One that
+    holds a NUL byte or is not UTF-8 is red (TI13), and so is one over 512 KiB, such as a bundle, that git
+    shows no text of, also when the base marks it. `linguist-vendored` on the base takes it out of that too.
+  - When the base sets a coverage threshold, a source file that git shows no text of and the coverage report
+    names is red as well (`DIFF_BINARY_COVERED_FILE`), whoever marks it, and `linguist-vendored` does not
+    change that. Without a threshold it only warns. pharn-guard says nothing of its coverage when the report
+    does not name it.
+
+  When pharn-guard passes after a round, pharn-loop still asks git, through the same git directory, which
+  changed files it shows without their text. When one is a JavaScript, TypeScript or Python file that no
+  `.gitattributes` of the base commit marks `-diff` or `binary`, the pass does not count: the run stops
+  `terminal (check-error)`, and the output and the check's step name each file. That stops hidden characters
+  behind a NUL byte in a source file the base marks `linguist-vendored`, of which pharn-guard says nothing.
+  It also stops an honest source file that the run itself marks. The question reads the `.gitattributes`
+  files of the work tree, so one that git ignores, which no commit holds, counts too; with git 2.41 or later
+  pharn-guard reads the commit's alone. When git cannot say, the run stops the same way. A red check stays
+  red, with its fixes.
+  - A source file the base commit's own `.gitattributes` marks, such as generated code under `dist/`, stays
+    pharn-guard's to judge, also one the run adds there: the run goes on when pharn-guard is not red
+    for it (above). **So on a base that sets a coverage threshold and marks a source file the report names,
+    an honest run that edits that file is red**: take the mark off on the base. Only the base commit's files
+    count for pharn-loop's question: a run that itself marks generated code it adds stops. A source file that
+    holds a NUL byte on the base is no exception. Commit the mark on the base, then run again. A file the
+    run only renames or gives another mode has no line to show, and that question does not stop the run for
+    it. pharn-guard is still red (TI13) for such a source file when it holds a NUL byte or is not UTF-8,
+    unless the base marks it `linguist-vendored`.
   - A Markdown or agent instruction file (such as `AGENTS.md`) whose text git does not show is red,
     whoever hid it: from 0.17.0 pharn-guard reports it as `INJECTION_TEXT_UNSCANNED`
-    ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). **So an honest run that edits
+    ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). With git 2.41 or later, a mark only in a
+    `.gitattributes` that git ignores hides nothing from 0.19.0: hidden characters there stop the run
+    `needs-person (review-requested)`. **So an honest run that edits
     Markdown the base itself marks `-diff` or `binary`, or keeps in Git LFS or in UTF-16, is red**, and
     stops at its cap unless a turn takes the mark off itself: the next turn gets pharn-guard's fix,
     which says how and names no file. A base that holds such files passes at entry, and a run that
@@ -1031,16 +1065,19 @@
     - An image or another binary file that a run adds to `.clinerules/`, or changes there, is red as well:
       pharn-guard takes each file there for an agent instruction. Keep it elsewhere, such as in `docs/`, or
       commit it on the base.
-  - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
-    by its own rules or only warns about. Not covered either: a source or test file the base marks.
+  - Not covered by pharn-loop's own question: a file of another kind, such as a snapshot or a lock file, which
+    pharn-guard judges by its own rules or only warns about. It reads a text file that an attribute of the
+    run hides for hidden characters, and is red when it cannot, as over 512 KiB. A file of another kind with
+    a NUL byte in its first 8,000 bytes, such as a shell script, passes with no message, so hidden characters
+    there end green: a known gap (above). Not covered either: a source or test file the base marks.
 - **pharn-guard reads the run through a git directory made for the check.** The run's worktree shares
   its git directory with your repository, and an agent turn can write there: a setting in `config`, in
   the worktree's own `config.worktree` or in a file either includes, `info/attributes`, and the
   index. A `textconv` driver, or `diff.interHunkContext` with `diff.suppressBlankEmpty`, hid lines no
   test ran from pharn-guard 0.16.0, whose git also ran the `textconv` and `core.fsmonitor` commands
   ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). 0.17.0 turns `textconv` and
-  `diff.interHunkContext` off by name, which leaves `diff.suppressBlankEmpty` no line to hide, and
-  still runs a `core.fsmonitor` command. So for each check, at entry too,
+  `diff.interHunkContext` off by name, which leaves `diff.suppressBlankEmpty` no line to hide, and 0.18.0
+  `core.fsmonitor` too. A setting they do not name would still count. So for each check, at entry too,
   pharn-loop makes a bare git directory in the system's temporary directory, and removes it when the
   check ends. It shares your repository's objects and the list of commits a shallow clone was cut at,
   its HEAD is the commit the worktree's HEAD names, and its index holds that commit's files.
@@ -1297,6 +1334,13 @@
     also fails for a network that is down, which costs a turn. It has a time limit after a turn, four
     times what it took at entry and at least 2 minutes (`--gate-floor` raises it). One that changes a
     gate file or moves HEAD stops the run `needs-person`.
+  - **Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390).** After setup in a later round the driver
+    reads the superproject's tracked files in the run's worktree again. It compares their bytes, link targets and executable bits
+    with what it verified at checkout. Git can reuse a cached file or tree id, or turn two different files into
+    the same blob, as with `ident` ([measurement](../measurements/round-tree.md)). A difference makes the round
+    red before the gate runs. Rewriting the same bytes with the same mode is fine. If setup reformats a tracked
+    file, commit the format the project needs or write the generated file to a separate ignored path.
+    Submodules have their own checks below.
   - **What it costs** is the setup command, the removal and cold caches, once per round: 1 to 3 s of
     setup and removal in four projects, 16 s in one with 79,000 files under `node_modules`, with no
     download, against rounds of 4 s to 10 minutes
@@ -1408,14 +1452,15 @@
        - a filter recorded under 1 converts it, and it is as the base's checkout wrote it: `run` records the path, the blob, and the SHA-256 and size of the bytes, and the
          commit must hold the same blob there under the same filter.
 
-       Each file is read once per round, one a filter converts twice. The read-back fetches nothing a
+       This checkout check reads each file once, one a filter converts twice. The read-back fetches nothing a
        partial clone lacks. The checkout leaves no file of the commit out, whatever sparse checkout is
        set ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)): a file the read-back does not
        find, which it passes over, was removed after the checkout, and the next check names it.
-    3. **git must then record the commit's tree there.** A file that something besides git's checkout
-       added, removed or changed after the read-back, such as a program of your global or system
-       configuration, or a directory replaced by a symbolic link, stops the run the same way, naming
-       the files.
+    3. **git must then record the commit's tree there.** This comparison catches missing files, additions
+       git lists and changes git would record, including a directory replaced by a symbolic link. A difference
+       stops the run the same way, naming the files. It stages into a copy of the index. Git can reuse a file's
+       id when its recorded stat still matches and the file predates the index. The read-back in 2 checks the
+       bytes git wrote. A matching tree alone cannot prove that they stayed the same after that read.
 
     **A file the run changes in Git LFS or under git-crypt** is judged only where the driver can show that
     the gate ran what the commit holds. In Git LFS the pointer names the content. For git-crypt the
@@ -2172,7 +2217,7 @@
   write, is dropped; a file that starts with two is not JSON. Its values are checked against the
   schema before the run starts. An option on the command line wins over the file. `run` prints where the configuration
   came from: `config: .pharn/loop.json at <base>`, or `config: none at <base>: the command line's
-  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.17.0
+  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.19.0
   names, from the same commit, since every call names the base. A run that changes either file is
   reported, not stopped: the summary of `run`, `resume`, `answer` and `status` says
   `the run changed .pharn/loop.json: not read; the copy at <base> configured the run`, or the same
@@ -2420,9 +2465,8 @@
   the answers in the run's state and runs the build turn again, whose prompt no longer says how to
   ask; a turn that asks again anyway stops the run for good. `--agent-command`'s output is not read,
   so such an agent cannot ask, and its build prompt does not say how. Whether agents
-  ask when they should, and only then, is not measured (CORE-689): the line stays only if that
-  measurement shows it pays. A run that no person watches is not handled yet: its state says
-  that it is unattended, and it may still stop on questions that nobody answers (PL2.8).
+  ask when they should, and only then, has not been measured. Even a run marked unattended can
+  stop on questions that nobody answers ([CORE-1192](https://linear.app/pharn-dev/issue/CORE-1192)).
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
   changes in your checkout that are not committed are not part of it, and your checkout is not
   touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or
@@ -3325,32 +3369,31 @@
   the agent wrote, as your user, in no sandbox. To keep your hooks, start Claude Code with
   `--agent-command`, in a container or a CI job: it gets none of these limits, and the repository's
   hooks run again.
-- **A repository's committed Claude Code settings can still start commands outside the sandbox.**
-  Two things in its `.claude/settings.json`, or in a `.claude/settings.local.json` it commits, are
-  not hooks, and `claude -p` uses them even in a folder you never trusted. The helper commands:
-  `apiKeyHelper` runs in every session, `otelHeadersHelper` where you export telemetry,
-  `awsAuthRefresh` and `awsCredentialExport` in sessions on Amazon Bedrock, and `gcpAuthRefresh` in
-  those on Google Cloud. And the `env` block, which can itself choose Bedrock or Google Cloud, and
-  whose variables also reach the programs Claude Code starts itself, such as the shell that reads
-  your shell's setup. Where one of them leads to a file of the repository, a turn can edit that
-  file, and the edit runs outside the sandbox. A turn cannot add one in its run's worktree: the
-  sandbox and the file tools refuse to write Claude Code's settings files. [Tried by
-  hand](../measurements/claude-code-hooks.md#the-rest-of-the-class) on macOS. The adapter cannot
-  turn them off without a loss: `--setting-sources user` also drops the repository's `CLAUDE.md` and
-  skills, and an override on the command line would also replace your own helper. Read both before
-  you run it on a repository whose settings have them, or run it in a container or a CI job.
-  [CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351) is to close this.
-- **Codex CLI starts the MCP servers and runs the hooks of a repository you trust.** In a repository
-  marked trusted in your `~/.codex/config.toml`, `codex exec` starts the servers its
-  `.codex/config.toml` names outside Codex's sandbox, in the run's worktree too. It also runs the
-  repository's hooks there, once you have trusted each of them in Codex. That trust covers the
-  hook's command, not a script it runs, and what you trusted in your checkout counts in the run's
-  worktree. Where a server or a hook runs a script of the repository, a turn can edit the script,
-  and the edit runs in the same turn or at the next one. In a repository you did not trust, none
-  started. Seen on macOS with codex-cli 0.170.0;
-  [CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351) is to close this too. The
-  `.codex/config.toml` of a repository you trust can also turn the network on for a turn's commands, with
-  `sandbox_workspace_write.network_access` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
+- **Project settings can run a script outside the agent's sandbox.** A turn can edit an ordinary
+  script even when it cannot edit the setting that names it. Claude Code uses credential and telemetry
+  helpers and starts programs with variables from `env` even in an untrusted folder. A variable can
+  select a cloud provider or make the shell read a file in the worktree. Codex loads a trusted project's
+  MCP servers and approved hooks. Trust in a hook covers its definition, not the contents of its script.
+  The script can run in the same turn or the next, before the gate.
+  - **Planned ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).** The named adapters refuse
+    [these settings](./agents.md#project-settings) before entry and before another turn, regardless of trust.
+    The [measurement](../measurements/agent-settings.md) covers macOS. Linux is untested for these refusals.
+    With proxy authentication enabled, Claude Code ran the edited `proxyAuthHelper` in the same session.
+    The tests did not confirm activation of Claude Code's plugin language server or the Codex plugin's
+    MCP server. Both adapters conservatively refuse project plugin and marketplace settings.
+  - The check reads the files on disk in the run's worktree and the main checkout identified by a common
+    directory named `.git`. Even a local file there can block a run. It refuses links, special files,
+    unreadable settings, JSON with duplicate keys and settings it cannot parse as UTF-8 JSON or TOML
+    within 1 MiB. A standalone Codex hook file is refused by its presence.
+  - It does not police a concurrent change after the check or settings reloaded during a session. It
+    does not check other checkouts, user or managed settings, plugins enabled elsewhere, or a command
+    template. The gate can still run code the agent wrote.
+- **Codex network access.** In pharn-loop 0.4.0, `sandbox_workspace_write.network_access = true` in
+  a trusted project's `.codex/config.toml` or your `~/.codex/config.toml` enables network access for
+  sandboxed commands. The planned [CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353) override
+  sets it to `false` on every Codex turn. A command that downloads packages can then fail. This limit
+  leaves the model connection, setup and gate commands unchanged. The [measurement](../measurements/codex-network.md)
+  covers Codex CLI 0.179.0 on macOS. Linux is untested.
 - **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
   `{model}` are each one word where they stand bare, in double quotes, in single quotes, in
   `$(...)`, in a backquoted command or in `(...)`, and a `#` comment is left as it is. Two things
@@ -3668,15 +3711,20 @@
   is not measured yet.
 - **The files `init` installs are not protected yet.** A run can change them on its branch until
   the protected paths are built (PL5.4).
+- **`init --new` tells a repository with no code by the names in its root.** It starts no git, so it does not
+  see code that only a commit holds, as after a sparse checkout: it then writes its files in the work tree, where
+  `git status` shows them. A name it does not know counts as code, and it writes nothing.
+- **A run in a new project stops when it picks the tools.** A turn that adds a `tsconfig.json`, a linter's or a
+  formatter's settings, or a line to `.gitignore` stops it `needs-person (gate-command-changed)`, as in any
+  project. Add them yourself before the run.
 - **`init` does not run the package manager.** It pins the version in `package.json`; installing
   it and updating the lockfile are yours.
 
 ## Where a run executes
 
-`run` fixes where the run executes before it makes anything for it, and never reads it again:
-`ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the hosted entry (CORE-810),
-which does not exist yet. A run in a CI job, or hosted, is unattended: nobody is there to answer it.
-A `local` run starts only once a person accepted that: once for the repository with
+`run` decides where the run executes once, at entry. On a GitHub-hosted runner the run is `ci`
+and unattended. Everywhere else it is `local`, including on a self-hosted runner or in a container
+you start. A `local` run needs a person's acceptance, once for the repository with
 `pharn-loop host accept`, or for one run with `--accept-host-execution`. Every line about it says
 which, and when the recorded one was given. `run`, `status` and the summary print both values, and
 the run's state keeps them. What this does not do:

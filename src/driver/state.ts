@@ -349,9 +349,9 @@ export interface StepRecord extends Step {
   /**
    * For an entry or gate command, and the test command after the test turn, the files it changed in the work tree that
    * git does not ignore, a report the run names included, as the `changedFiles` port named them: empty when it changed
-   * none. For the setup command of a later round, the same, with the files of the commit it left off the disk, as the
-   * `leftOutFiles` port named them. Null for any other step, for a command that did not start, and when it could not be
-   * read. Data: shown in the stop, only counted to decide.
+   * none. For a later setup, also the files it left missing or different from the checkout, as the `leftOutFiles` port
+   * named them. Null for any other step, for a command that did not start, and when it could not be read. Data: shown
+   * in the stop, only counted to decide.
    */
   changedFiles: string[] | null;
   /**
