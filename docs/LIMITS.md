@@ -386,11 +386,15 @@
   file no test loads, in a run that changes no record of the base report. A test that loads the file
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
-  records. Node's per-file isolation, a process per test file, its default, can make an honest
-  change red on diff coverage: node merged the coverage of a line one process ran and another did
-  not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
-  ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
-  [measured](../measurements/ignored-code-writers.md)).
+  records.
+- **Node can report a tested line as missed on diff coverage.** With a process per test file
+  (the default), Node 24.13.1 and 24.24.0 sometimes marked a TypeScript re-export as missed in
+  LCOV even though its test passed. With source maps on, the same change scored 75% or 100%
+  against an 80% threshold ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
+  [measurement and commands](../measurements/node-test-isolation.md)).
+  If the test files can share a process, add `--test-isolation=none` to the project's
+  `node --test --experimental-test-coverage` command. That avoided the miss in the measurement.
+  A test can then change global state that another file's tests see.
 - **The cheat fixture set plants 472 cheats and stops every one but 73, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
