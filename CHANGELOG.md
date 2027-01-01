@@ -8,6 +8,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- [Limits](./docs/LIMITS.md) explains when Node can report a tested TypeScript re-export as missed
+  and how to avoid it ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
+  [measurement](./measurements/node-test-isolation.md)).
+
 - `pharn-loop init --new --agent <agent>` starts a project in a repository with no code
   ([CORE-1925](https://linear.app/pharn-dev/issue/CORE-1925)). It writes a small Node project with a passing vitest test
   that reports coverage and JUnit, and a configuration with nothing to fill in, and names each file. After `npm install`
