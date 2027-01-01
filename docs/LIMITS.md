@@ -1334,10 +1334,11 @@
     also fails for a network that is down, which costs a turn. It has a time limit after a turn, four
     times what it took at entry and at least 2 minutes (`--gate-floor` raises it). One that changes a
     gate file or moves HEAD stops the run `needs-person`.
-  - **Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390).** After setup in a later round the driver
-    reads the superproject's tracked files in the run's worktree again. It compares their bytes, link targets and executable bits
-    with what it verified at checkout. Git can reuse a cached file or tree id, or turn two different files into
-    the same blob, as with `ident` ([measurement](../measurements/round-tree.md)). A difference makes the round
+  - **After setup in a later round**, the driver reads the superproject's tracked files in the run's
+    worktree again ([CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390)). It compares their bytes,
+    link targets and executable bits with what it verified at checkout. Git can reuse a cached file or
+    tree id, or turn two different files into the same blob, as with `ident`
+    ([measurement](../measurements/round-tree.md)). A difference makes the round
     red before the gate runs. Rewriting the same bytes with the same mode is fine. If setup reformats a tracked
     file, commit the format the project needs or write the generated file to a separate ignored path.
     Submodules have their own checks below.
@@ -3350,7 +3351,7 @@
   driver it is not read again before each turn: a Claude Code replaced by an older one during a
   run is not seen. The version is the first of the first 10 lines `claude --version` prints that
   starts with one, alone or followed by a part in brackets; a line of more than 1024 characters
-  counts among the 10 and is not read. Codex CLI and a command template are not checked:
+  counts among the 10 and is not read. The driver checks no version for Codex CLI or a command template:
   `--agent codex` needs codex-cli 0.122.0 or later, the first with `--ignore-rules`. A command
   template is run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the
   agent as its standard input or as a file, never as an argument. Run a real agent only in a
@@ -3365,8 +3366,8 @@
   Claude Code's documentation says the rest, which was not measured: your organization's hooks still
   run, those of plugins it force-enables included; managed settings that hold
   `disableAllHooks: false` turn every hook back on, the repository's too; and the language server a plugin declares is
-  not a hook and runs outside the sandbox. None of this limits the gate commands: they run the code
-  the agent wrote, as your user, in no sandbox. To keep your hooks, start Claude Code with
+  not a hook and runs outside the sandbox. Gate commands run the code the agent wrote as your user.
+  The [gate's sandbox](./gate.md#the-sandbox) limits only some writes. To keep your hooks, start Claude Code with
   `--agent-command`, in a container or a CI job: it gets none of these limits, and the repository's
   hooks run again.
 - **Project settings can run a script outside the agent's sandbox.** A turn can edit an ordinary
@@ -3375,8 +3376,8 @@
   select a cloud provider or make the shell read a file in the worktree. Codex loads a trusted project's
   MCP servers and approved hooks. Trust in a hook covers its definition, not the contents of its script.
   The script can run in the same turn or the next, before the gate.
-  - **Planned ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).** The named adapters refuse
-    [these settings](./agents.md#project-settings) before entry and before another turn, regardless of trust.
+  - The Claude Code and Codex adapters refuse [these settings](./agents.md#project-settings) before
+    setup and each turn, regardless of trust ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).
     The [measurement](../measurements/agent-settings.md) covers macOS. Linux is untested for these refusals.
     With proxy authentication enabled, Claude Code ran the edited `proxyAuthHelper` in the same session.
     The tests did not confirm activation of Claude Code's plugin language server or the Codex plugin's
@@ -3388,11 +3389,11 @@
   - It does not police a concurrent change after the check or settings reloaded during a session. It
     does not check other checkouts, user or managed settings, plugins enabled elsewhere, or a command
     template. The gate can still run code the agent wrote.
-- **Codex network access.** In pharn-loop 0.4.0, `sandbox_workspace_write.network_access = true` in
-  a trusted project's `.codex/config.toml` or your `~/.codex/config.toml` enables network access for
-  sandboxed commands. The planned [CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353) override
-  sets it to `false` on every Codex turn. A command that downloads packages can then fail. This limit
-  leaves the model connection, setup and gate commands unchanged. The [measurement](../measurements/codex-network.md)
+- **Codex network access.** The adapter sets `sandbox_workspace_write.network_access=false` on
+  every turn ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)). In pharn-loop 0.4.0, a trusted
+  project's `.codex/config.toml` or your `~/.codex/config.toml` could enable network access for
+  sandboxed commands. A command that downloads packages can now fail. The override leaves the model
+  connection, setup and gate commands unchanged. The [measurement](../measurements/codex-network.md)
   covers Codex CLI 0.179.0 on macOS. Linux is untested.
 - **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
   `{model}` are each one word where they stand bare, in double quotes, in single quotes, in

@@ -55,14 +55,14 @@ No agent has started yet.
 | `setup-failed`                | The `setup` command failed, or it left a process running that may be yours. | Run it by hand in a new clone. When the stop names a process, start it before the run instead. |
 | `gate-changed-at-entry`       | `setup` or a check changed something the gate depends on.           | Commit the change, or stop the command from making it.                 |
 | `gate-changed-files-at-entry` | A check wrote to a file Git does not ignore.                        | Ignore the file, or use a check that does not write.                   |
-| `agent-unsupported`           | Claude Code is too old or its version cannot be read. Planned: the adapter refused [project settings](./agents.md#project-settings). | Update Claude Code or fix the named file and start a new run. |
+| `agent-unsupported`           | The adapter refused [project settings](./agents.md#project-settings), or Claude Code is too old or its version cannot be read. | Update Claude Code or fix the named file and start a new run. |
 | `no-test-command`             | `--test-first always` is set and no test command was found.         | Set `junit`, or use `--test-first auto`.                               |
 
 ## `terminal`
 
 | Cause                    | What happened                                                     | What to do                                                                    |
 | ------------------------ | ----------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `agent-failed`           | The agent exited with an error, or its turn left a process running that may be yours. Planned: project settings became unsafe between steps. | For a settings refusal, fix the named file or the step that wrote it and start a new run. Otherwise start the agent by hand. Is it signed in? When the stop names a process, end it unless it is yours, then do what the line that starts `go on:` says: `pharn-loop resume <id>`, or start the run again. |
+| `agent-failed`           | The agent exited with an error, its turn left a process running that may be yours, or the adapter refused [project settings](./agents.md#project-settings) before a turn. | For a settings refusal, fix the named file or the step that wrote it and start a new run. Otherwise start the agent by hand. Is it signed in? When the stop names a process, end it unless it is yours, then do what the line that starts `go on:` says: `pharn-loop resume <id>`, or start the run again. |
 | `agent-timeout`          | Two turns hit the time limit.                                     | Make the task smaller, or raise `--agent-timeout`.                            |
 | `gate-error`             | A check could not start, or it left a process running that may be yours. | Check that the command exists and that `setup` installs it. When the stop names a process, have the check stop it. |
 | `check-error`            | Pharn Guard could not judge the run, in its check or in [the swap check](./gate.md#the-swap-check), or a process was left running there. | Read what it printed. After the swap check, the stop's line says why too.     |

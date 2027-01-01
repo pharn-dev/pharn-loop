@@ -38,11 +38,17 @@ forms Pharn Guard detects, a run does not end green when it:
 - loosens the test runner's settings
 - adds more untested lines than your threshold allows
 
-Some forms still get through. Pharn Guard 0.19.0 does not see an expected value replaced by the call under
-test, as in `assert.strictEqual(sub(3, 2), sub(3, 2))`. [Limits](./LIMITS.md#the-driver-today) has the
-known gaps.
+If Git hides the text of a new or edited JavaScript, TypeScript or Python test, Pharn Guard 0.19.0
+makes the round red. For example, check for `-diff` or `binary` in `.gitattributes`. The report linked
+from `check report:` names the file. The agent gets another turn if the iteration limit allows it.
 
-The summary lists each finding that only warned. The coverage threshold comes from `.pharn/ci.yml`, as in
+Read the warnings in the summary even on a green run. For example, a test moved into a loop over a
+filtered table can disappear when the filter removes every row. `check warning: TI03` flags this case
+without blocking the run. Replacing an expected value with the call under test, as in
+`assert.strictEqual(sub(3, 2), sub(3, 2))`, can pass without a warning.
+[Limits](./LIMITS.md#the-driver-today) describes the exceptions and known gaps.
+
+The coverage threshold comes from `.pharn/ci.yml`, as in
 CI ([Pharn Guard's documentation](https://github.com/pharn-dev/pharn-guard/blob/main/docs/config.md)).
 
 ## The swap check

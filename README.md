@@ -45,17 +45,18 @@ No project yet? [Start a new one](./docs/quick-start.md#start-a-new-project) fro
 
 - A passing run leaves one commit on a local branch. You review it, push it and open the pull request.
 - Exit codes and Git decide when the work is done. No model does.
-- The gate's settings come from the commit the run started from, so the agent cannot change them for
-  its own run.
+- [The gate](./docs/gate.md) takes its settings from the starting commit. The agent cannot change
+  them for its own run.
 - The agent writes a failing test first when your tests write a JUnit report and
   [`junit` names it](./docs/quick-start.md#1-set-it-up). Where [the swap check](./docs/gate.md#the-swap-check)
   can run, a run whose new tests all pass on the old code too stops for you.
 - On your own machine the agent can read your files.
   [Read what each agent can reach](./docs/agents.md#what-each-agent-can-reach) first.
-- Planned for Claude Code and Codex: refuse [project settings](./docs/agents.md#project-settings) that
-  can run edited scripts outside the sandbox, including Claude helpers, environment and plugin settings,
-  and Codex hooks, MCP servers, plugins and marketplaces.
-  [Measured on macOS](./measurements/agent-settings.md). Linux is untested.
+- Before setup and each turn, the Claude Code and Codex adapters refuse
+  [project settings](./docs/agents.md#project-settings) that can run scripts outside the agent's
+  sandbox. This includes Claude Code helpers, environment variables and plugins, and Codex hooks,
+  MCP servers, plugins and marketplaces. [Measured on macOS](./measurements/agent-settings.md).
+  Linux is untested.
 
 Needs macOS or Linux (with bubblewrap), Node 24 and Git 2.36.
 [All requirements](./docs/quick-start.md#what-you-need). This is an early version: expect changes.

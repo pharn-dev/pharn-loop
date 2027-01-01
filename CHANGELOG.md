@@ -20,9 +20,9 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
-- Planned for `--agent codex` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
-  Sandboxed commands lose network access even if you enabled it in `~/.codex/config.toml` or a trusted
-  project enabled it in `.codex/config.toml`. Codex can still contact the model.
+- With `--agent codex`, sandboxed commands lose network access even if you enabled it in
+  `~/.codex/config.toml` or a trusted project enabled it in `.codex/config.toml`. Codex can still
+  contact the model ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
 
 - `run` says what to do next, in one line, where there is nothing to start from
   ([CORE-1925](https://linear.app/pharn-dev/issue/CORE-1925)): in a repository with no commit, where it finds no gate
@@ -52,9 +52,9 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
-- Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390). A setup command after a turn that leaves a
-  tracked file with different bytes, link target or executable bit makes the round red even when git reports no change.
-  The gate would otherwise run code the commit does not hold ([measurement](./measurements/round-tree.md)).
+- After a turn, a setup command that changes a tracked file's contents, link target or executable bit
+  makes the round red even when git reports no change. The gate would otherwise run code the commit
+  does not hold ([CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390), [measurement](./measurements/round-tree.md)).
 
 ## [0.4.0] - 2026-12-31
 

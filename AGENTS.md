@@ -103,7 +103,8 @@ and reads `status`. `init --new` writes a fixed Node project too, where the repo
   `test/unit/init-boundary.test.ts` checks that.
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
   `template.ts` say how each agent is started and read its final message and usage, and
-  `claude-code.ts` holds the oldest Claude Code the adapter starts; `adapter.ts` says what an adapter is; `reply.ts` reads
+  `claude-code.ts` holds the oldest Claude Code the adapter starts; `adapter.ts` says what an adapter is;
+  `project-settings.ts` checks which project settings the named adapters refuse before setup and each turn; `reply.ts` reads
   a final message that is a reply with questions, against its schema; `index.ts` is the agent port.
   Each CLI flag is read from the agent's current documentation, never from memory.
 - `src/gate/`: the gate's parts outside the driver core. `pharn-guard.ts` starts pharn-guard, a dependency
@@ -161,7 +162,9 @@ and reads `status`. `init --new` writes a fixed Node project too, where the repo
   the threat model and the release process. The README stays short: detail goes to these pages.
 - `assets/demo/`: the page and the script that make `assets/demo.gif`, the recording in the README.
 - `.github/`: workflows, rulesets as code, issue and pull request templates. `release.yml` publishes
-  a release to npm; a maintainer runs it by hand ([`docs/RELEASING.md`](./docs/RELEASING.md)).
+  a release to npm. A maintainer runs it by hand. From the release PR's merge until `Release tag` is
+  green, merge nothing else into `main` unless the [recovery procedure](./docs/RELEASING.md#when-release-tag-fails-after-the-publish)
+  allows it.
 
 ## Rules
 
