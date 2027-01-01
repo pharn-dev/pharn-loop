@@ -132,6 +132,17 @@ test("leaves the commit and nothing else: ignored, untracked, nested repositorie
   expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
 });
 
+test("setup changes a file's length or replaces its bytes at the same length (CORE-1390)", () => {
+  const { root, common, git } = withWorktree(FILES);
+  const beforeSetup: SetupFiles = new Map();
+  git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false, beforeSetup });
+  expect(beforeSetup.get("src/a.txt")?.size).toBe(2);
+  for (const text of ["longer\n", "b\n", "a\n"]) {
+    write(root, "src/a.txt", text);
+    expect(git.leftOut(root, beforeSetup)).toEqual(text === "a\n" ? [] : ["src/a.txt"]);
+  }
+});
+
 test("the setup comparison sees executable bits and link targets, and does not follow a replaced directory (CORE-1390)", () => {
   const { repo, root, common, git } = withWorktree(FILES);
   symlinkSync("src/a.txt", join(root, "link"));
@@ -140,6 +151,10 @@ test("the setup comparison sees executable bits and link targets, and does not f
   const beforeSetup: SetupFiles = new Map();
   git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false, beforeSetup });
   expect(git.leftOut(root, beforeSetup)).toEqual([]);
+
+  rmSync(join(root, "link"));
+  symlinkSync("src/b.txt", join(root, "link"));
+  expect(git.leftOut(root, beforeSetup)).toEqual(["link"]);
 
   chmodSync(join(root, "tool.sh"), 0o755);
   rmSync(join(root, "link"));

@@ -76,7 +76,9 @@ change that setup restores before it exits. Submodule checks remain separate.
 ## Cost
 
 For 1,000 tracked files of 1 KiB each and one of 16 MiB on a warm filesystem, the existing
-skip-worktree query took 8, 8, 7, 8 and 8 ms. With the extra content comparison the same calls took
-51, 46, 47, 46 and 46 ms. The median difference was 38 ms. This times only the comparison after
+skip-worktree query took 8, 7, 8, 8 and 9 ms. With the extra content comparison the same calls took
+50, 51, 49, 48 and 49 ms. The difference between the medians was 41 ms. This times only the comparison after
 setup. The cost grows with file count and bytes, including hydrated Git LFS content. The driver
-keeps one digest and mode per path during setup and streams the files when it checks them.
+keeps a digest, mode and size per path during setup. It can report a different size immediately,
+without opening the file. At the same size it checks the content. The timing run used
+`node --max-old-space-size=64 measurements/round-tree.mjs`.

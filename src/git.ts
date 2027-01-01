@@ -1918,18 +1918,21 @@ function workTreeStats(cwd: string) {
 function changedSinceCheckout(cwd: string, files: SetupFiles): string[] {
   const onDiskAt = workTreeStats(cwd);
   const changed: string[] = [];
-  for (const [name, { mode, id, lfs }] of files) {
+  for (const [name, { mode, size, id, lfs }] of files) {
     const path = pathBytes(name);
     const stat = onDiskAt(path);
     const at = within(cwd, path);
-    if (stat === undefined || (mode !== "120000" && ((stat.mode & 0o100) !== 0) !== (mode === "100755"))) {
+    // A different length already proves the change, even for a sparse file too large to read in full.
+    if (
+      stat === undefined ||
+      stat.size !== size ||
+      (mode !== "120000" && ((stat.mode & 0o100) !== 0) !== (mode === "100755"))
+    ) {
       changed.push(name);
       continue;
     }
     const same =
-      lfs === undefined
-        ? blobIdAt(at, mode, id.length, stat) === id
-        : stat.isFile() && stat.size === lfs.size && holdsContent(at, lfs);
+      lfs === undefined ? blobIdAt(at, mode, id.length, stat) === id : stat.isFile() && holdsContent(at, lfs);
     if (!same) changed.push(name);
   }
   return changed;
@@ -3679,7 +3682,7 @@ export function createGit(
         }
         // Keep the id of the checkout bytes, including committed conversions. A later setup may change them without
         // changing what git stages. For hydrated content we already checked the pointer's digest above.
-        beforeSetup?.set(pathText(path), { mode, id: onDisk, ...(isContent && { lfs: lfs.pointer }) });
+        beforeSetup?.set(pathText(path), { mode, size: stat.size, id: onDisk, ...(isContent && { lfs: lfs.pointer }) });
         if (onDisk !== id && lfs !== undefined) onDisk = "";
         // The executable bit, which `git add` records only while `core.fileMode` is true: a turn can set it false.
         const executable = (stat.mode & 0o100) !== 0;

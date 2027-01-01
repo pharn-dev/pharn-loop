@@ -135,7 +135,7 @@ if (!other) {
         .split("\n")
         .map((line) => {
           const [mode, id, , name] = line.split(/[ \t]/);
-          return [name, { mode, id }];
+          return [name, { mode, id, size: statSync(join(dir, name)).size }];
         }),
     );
     assert.equal(files.size, 1001);

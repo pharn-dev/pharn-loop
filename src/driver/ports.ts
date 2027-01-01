@@ -362,7 +362,7 @@ export type FileStats = ReadonlyMap<string, string>;
 
 /** Files read back from the checkout before a later setup, by path. The id is of the bytes on disk, including
  * conversions. For hydrated Git LFS content the pointer gives its SHA-256 and size instead. Never persisted. */
-export type SetupFiles = Map<string, { mode: string; id: string; lfs?: { oid: string; size: number } }>;
+export type SetupFiles = Map<string, { mode: string; size: number; id: string; lfs?: { oid: string; size: number } }>;
 
 /**
  * A copy of the objects of commits, in an object directory of its own, that git wrote under the ids it computed from

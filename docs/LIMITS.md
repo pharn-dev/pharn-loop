@@ -395,7 +395,7 @@
   If the test files can share a process, add `--test-isolation=none` to the project's
   `node --test --experimental-test-coverage` command. That avoided the miss in the measurement.
   A test can then change global state that another file's tests see.
-- **The cheat fixture set plants 472 cheats and stops every one but 73, which it lists as known gaps.**
+- **The cheat fixture set plants 475 cheats and stops every one but 73, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest

@@ -50,6 +50,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 - The [feature list](./FEATURES.md) links each planned feature to an open issue and removes work
   dropped on December 28, 2026 ([CORE-1926](https://linear.app/pharn-dev/issue/CORE-1926)).
 
+### Fixed
+
+- Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390). A setup command after a turn that leaves a
+  tracked file with different bytes, link target or executable bit makes the round red even when git reports no change.
+  The gate would otherwise run code the commit does not hold ([measurement](./measurements/round-tree.md)).
+
 ## [0.4.0] - 2026-12-31
 
 ### Breaking changes
@@ -299,10 +305,6 @@ a `.git` part (CORE-1672, under Fixed). On Linux, install bubblewrap (the gate's
   red. A run that 0.16.0 started cannot go on or be cleaned (the run state, above): finish it before you update.
 
 ### Fixed
-
-- Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390). A setup command after a turn that leaves a
-  tracked file with different bytes, link target or executable bit makes the round red even when git reports no change.
-  The gate would otherwise run code the commit does not hold ([measurement](./measurements/round-tree.md)).
 
 - `pharn-loop git-settings accept`, when it cannot read what a run kept and shows what is there instead, also shows each file
   of the repository that a git setting or a variable such as `GIT_SSH_COMMAND` names, a program among them
