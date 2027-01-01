@@ -3358,32 +3358,27 @@
   the agent wrote, as your user, in no sandbox. To keep your hooks, start Claude Code with
   `--agent-command`, in a container or a CI job: it gets none of these limits, and the repository's
   hooks run again.
-- **A repository's committed Claude Code settings can still start commands outside the sandbox.**
-  Two things in its `.claude/settings.json`, or in a `.claude/settings.local.json` it commits, are
-  not hooks, and `claude -p` uses them even in a folder you never trusted. The helper commands:
-  `apiKeyHelper` runs in every session, `otelHeadersHelper` where you export telemetry,
-  `awsAuthRefresh` and `awsCredentialExport` in sessions on Amazon Bedrock, and `gcpAuthRefresh` in
-  those on Google Cloud. And the `env` block, which can itself choose Bedrock or Google Cloud, and
-  whose variables also reach the programs Claude Code starts itself, such as the shell that reads
-  your shell's setup. Where one of them leads to a file of the repository, a turn can edit that
-  file, and the edit runs outside the sandbox. A turn cannot add one in its run's worktree: the
-  sandbox and the file tools refuse to write Claude Code's settings files. [Tried by
-  hand](../measurements/claude-code-hooks.md#the-rest-of-the-class) on macOS. The adapter cannot
-  turn them off without a loss: `--setting-sources user` also drops the repository's `CLAUDE.md` and
-  skills, and an override on the command line would also replace your own helper. Read both before
-  you run it on a repository whose settings have them, or run it in a container or a CI job.
-  [CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351) is to close this.
-- **Codex CLI starts the MCP servers and runs the hooks of a repository you trust.** In a repository
-  marked trusted in your `~/.codex/config.toml`, `codex exec` starts the servers its
-  `.codex/config.toml` names outside Codex's sandbox, in the run's worktree too. It also runs the
-  repository's hooks there, once you have trusted each of them in Codex. That trust covers the
-  hook's command, not a script it runs, and what you trusted in your checkout counts in the run's
-  worktree. Where a server or a hook runs a script of the repository, a turn can edit the script,
-  and the edit runs in the same turn or at the next one. In a repository you did not trust, none
-  started. Seen on macOS with codex-cli 0.170.0;
-  [CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351) is to close this too. The
-  `.codex/config.toml` of a repository you trust can also turn the network on for a turn's commands, with
-  `sandbox_workspace_write.network_access` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
+- **Project settings can run a script outside the agent's sandbox.** A turn can edit an ordinary
+  script even when it cannot edit the setting that names it. Claude Code uses credential and telemetry
+  helpers and starts programs with variables from `env` even in an untrusted folder. A variable can
+  select a cloud provider or make the shell read a file in the worktree. Codex loads a trusted project's
+  MCP servers and approved hooks. Trust in a hook covers its definition, not the contents of its script.
+  The script can run in the same turn or the next, before the gate.
+  - **Planned ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).** The named adapters refuse
+    [these settings](./agents.md#project-settings) before entry and before another turn, regardless of trust.
+    The [measurement](../measurements/agent-settings.md) covers macOS. Linux is untested for these refusals.
+    With proxy authentication enabled, Claude Code ran the edited `proxyAuthHelper` in the same session.
+    The tests did not confirm activation of Claude Code's plugin language server or the Codex plugin's
+    MCP server. Both adapters conservatively refuse project plugin and marketplace settings.
+  - The check reads the files on disk in the run's worktree and the main checkout identified by a common
+    directory named `.git`. Even a local file there can block a run. It refuses links, special files,
+    unreadable settings, JSON with duplicate keys and settings it cannot parse as UTF-8 JSON or TOML
+    within 1 MiB. A standalone Codex hook file is refused by its presence.
+  - It does not police a concurrent change after the check or settings reloaded during a session. It
+    does not check other checkouts, user or managed settings, plugins enabled elsewhere, or a command
+    template. The gate can still run code the agent wrote. The
+    `.codex/config.toml` of a repository you trust can also turn the network on for a turn's commands, with
+    `sandbox_workspace_write.network_access` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
 - **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
   `{model}` are each one word where they stand bare, in double quotes, in single quotes, in
   `$(...)`, in a backquoted command or in `(...)`, and a `#` comment is left as it is. Two things

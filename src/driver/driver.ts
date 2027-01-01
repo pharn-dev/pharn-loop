@@ -159,7 +159,7 @@ import { tailText } from "./tail.js";
 // agent port says whether it starts the run's agent: when it does not, the run stops blocked-at-entry
 // (agent-unsupported) with no step run. `resumeRun` and `answerRun` ask again before they go on, since they may run with
 // another PATH, and so another agent: when it does not, they refuse and change nothing, so the run can go on once the
-// agent is updated. Within one driver the port is not asked again before each turn.
+// agent is updated. Before each turn the port checks the project's settings again, without starting a process.
 // Test-first (CORE-795): while the entry round has not found the test command, the tests port counts the JUnit files the
 // run names after each entry command; the machine takes the first command after which one is there. The test turn is
 // an agent turn like the others, before the build turn. One that replied that the task has no behaviour to test and
@@ -581,8 +581,13 @@ export async function settingsRefusal(
 }
 
 /** Why the agent port does not start the run's agent, as the run's stop or a refusal names it, or null when it does. */
-async function agentRefusal(state: RunState, ports: Ports): Promise<string | null> {
-  const why = await ports.agent.unsupported({ adapter: state.adapter, cwd: state.root, output: ports.output });
+async function agentRefusal(state: RunState, ports: Ports, beforeTurn = false): Promise<string | null> {
+  const why = await ports.agent.unsupported({
+    adapter: state.adapter,
+    cwd: state.root,
+    output: ports.output,
+    beforeTurn,
+  });
   return why === null ? null : `agent ${JSON.stringify(state.agent)}: ${why}`;
 }
 
@@ -751,6 +756,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       if (state.stop !== null) break;
       // Only now: until then nothing else says where those runs found the refs.
       others?.handedOn();
+    }
+    // Setup, a gate command or an earlier turn may have left new project settings. Refuse before
+    // recording a turn: even a turn whose process fails to start normally gets a commit.
+    if (isAgentTurn(step.kind)) {
+      const problem = await agentRefusal(state, ports, true);
+      if (problem !== null) {
+        state = stopRun(state, "agent-failed", stepName(step), problem);
+        ports.store.write(state);
+        break;
+      }
     }
     const seq = state.steps.length + 1;
     const startedAt = ports.now();
