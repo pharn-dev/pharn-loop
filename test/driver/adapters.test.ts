@@ -191,13 +191,18 @@ describe("how each agent is started", () => {
   });
 
   test("codex: exec with no question, the workspace-write sandbox on the worktree, JSONL events", async () => {
-    const repo = newRepo();
+    const repo = driverRepo({
+      "code.txt": "ok\n",
+      ".codex/config.toml": "sandbox_workspace_write.network_access = true\n",
+    });
+    onTestFinished(repo.cleanup);
     const fake = agents(repo, scenario(BUILD));
     const ran = await runCli(
       ["run", TASK, "--agent", "codex", "--gate", GATE, "--gate", WRITES_COVERAGE],
       repo,
       fake.env,
     );
+    expect(ran.code).toBe(EXIT_OK);
     const state = readRunState(repo, printedRunId(ran.stdout));
     const [call] = fake.calls();
     expect(call?.argv).toEqual([
@@ -209,6 +214,8 @@ describe("how each agent is started", () => {
       "workspace-write",
       "-c",
       "sandbox_workspace_write.writable_roots=[]",
+      "-c",
+      "sandbox_workspace_write.network_access=false",
       "--ignore-rules",
       "--cd",
       state.root,
@@ -295,6 +302,8 @@ describe("how each agent is started", () => {
       "workspace-write",
       "-c",
       "sandbox_workspace_write.writable_roots=[]",
+      "-c",
+      "sandbox_workspace_write.network_access=false",
       "--ignore-rules",
       "--model",
       "gpt-6.2",

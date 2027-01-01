@@ -20,6 +20,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
+- Planned for `--agent codex` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
+  Sandboxed commands lose network access even if you enabled it in `~/.codex/config.toml` or a trusted
+  project enabled it in `.codex/config.toml`. Codex can still contact the model.
+
 - `run` says what to do next, in one line, where there is nothing to start from
   ([CORE-1925](https://linear.app/pharn-dev/issue/CORE-1925)): in a repository with no commit, where it finds no gate
   command, which no longer prints the whole help, and after a stop `blocked-at-entry (base-red)`, in a line `next:` that
