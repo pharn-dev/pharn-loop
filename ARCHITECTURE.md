@@ -103,11 +103,13 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    (`run`'s own checkout downloaded the base's objects), and
    writes line ends as a clone does. A git there that does not end, or in another read of the work tree, is ended after
    30 minutes, which stops the run, or with the driver. A submodule the run
-   moved or added stays checked out, at its recorded commit. Then it reads every file of the commit back, and checks that git would record
-   the commit's tree there: a file git wrote otherwise than the commit holds it, through an
+   moved or added stays checked out, at its recorded commit. The driver reads the files back to check their
+   contents. It also compares the tree git would record with the commit for additions, removals and changes
+   git sees. Git can reuse ids in the copied index ([measurement](./measurements/round-tree.md)).
+   A file git wrote otherwise than the commit holds it, through an
    attribute, a setting or a filter no committed `.gitattributes` holds, one git-crypt
    encrypts that the run changed and does not hold encrypted with the key it started with, or one
-   something else changed, stops the run `terminal (git-error)` before the setup command. The files of a
+   git would record differently, stops the run `terminal (git-error)` before the setup command. The files of a
    submodule left checked out are read back the same way. Last, the driver makes each submodule's git
    directory in the worktree again as git clones it, with its commits, so that the setup command's
    `git submodule update` starts no hook, filter or setting an agent turn wrote there. So green
@@ -115,6 +117,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    skip-worktree, makes the round red: it passed on the base. So does one that leaves a checked-out submodule with a
    file otherwise than the commit recorded for it holds it, and than just before the first agent turn, and one after
    which a submodule it made sparse leaves out other files than it did then.
+   Planned for CORE-1390, the driver keeps the verified checkout's file digests and modes in memory for the
+   setup command of that round. After it exits the driver compares the superproject's tracked files against
+   that record, independently of git's index and clean filters. Differences join the files setup changed.
    The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree, or the tree the run held just before its first agent turn, changed nothing: it

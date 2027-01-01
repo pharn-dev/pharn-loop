@@ -55,7 +55,7 @@ import {
 } from "./conversions.js";
 import { type IndexEntry, type NamedOtherwise, renamesOnDisk } from "./disk-names.js";
 import { CHECK_TIMEOUT_MS } from "./driver/gate-timeout.js";
-import type { LeftRunning, SquashRequest } from "./driver/ports.js";
+import type { LeftRunning, SetupFiles, SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
@@ -768,9 +768,10 @@ export interface Git {
    * The files the index of the work tree at `cwd` marks skip-worktree that the work tree does not hold: what `commitAll`
    * keeps as indexed, and no gate command runs on. A test could write such a file, load it and remove it, and the tree
    * and the stats would be as before the command (CORE-1342). A submodule is not named: `notCheckedOut` reads those.
+   * With beforeSetup, include files no longer as the checkout wrote them, even if git reports a clean tree.
    * Each path as pathText gives it. Throws when git cannot read the index.
    */
-  leftOut: (cwd: string) => string[];
+  leftOut: (cwd: string, beforeSetup?: SetupFiles) => string[];
   /**
    * The paths, relative to the root of the work tree at `cwd`, of its files git does not ignore, tracked or not: what
    * `tree` reads. A checked-out submodule, or a repository nested in the work tree, is not itself listed: its own files
@@ -900,6 +901,7 @@ export interface Git {
       keep: readonly string[];
       before: string;
       setAside: boolean;
+      beforeSetup?: SetupFiles;
       objects?: string;
       conversions?: Conversions;
     },
@@ -1895,6 +1897,47 @@ export function lstatIfPresent(path: string | Buffer): Stats | undefined {
   }
 }
 
+/** Each path's stat, without following a symbolic link even in a parent directory. */
+function workTreeStats(cwd: string) {
+  // As git reads the work tree, nothing below a symbolic link is there, though lstat finds a file through it.
+  const links = new Map<string, boolean>();
+  const isBelowLink = (path: Buffer): boolean => {
+    const at = path.lastIndexOf(SLASH);
+    if (at === -1) return false;
+    const dir = path.subarray(0, at);
+    const key = dir.toString("latin1");
+    const found = links.get(key) ?? (isBelowLink(dir) || lstatIfPresent(within(cwd, dir))?.isSymbolicLink() === true);
+    links.set(key, found);
+    return found;
+  };
+  return (path: Buffer): Stats | undefined => (isBelowLink(path) ? undefined : lstatIfPresent(within(cwd, path)));
+}
+
+/** The files a setup command left different from the verified checkout (CORE-1390). Neither the command's
+ * index nor a second git add can tell us this: Git can reuse a cached id or clean a different file to the same blob. */
+function changedSinceCheckout(cwd: string, files: SetupFiles): string[] {
+  const onDiskAt = workTreeStats(cwd);
+  const changed: string[] = [];
+  for (const [name, { mode, size, id, lfs }] of files) {
+    const path = pathBytes(name);
+    const stat = onDiskAt(path);
+    const at = within(cwd, path);
+    // A different length already proves the change, even for a sparse file too large to read in full.
+    if (
+      stat === undefined ||
+      stat.size !== size ||
+      (mode !== "120000" && ((stat.mode & 0o100) !== 0) !== (mode === "100755"))
+    ) {
+      changed.push(name);
+      continue;
+    }
+    const same =
+      lfs === undefined ? blobIdAt(at, mode, id.length, stat) === id : stat.isFile() && holdsContent(at, lfs);
+    if (!same) changed.push(name);
+  }
+  return changed;
+}
+
 /** True when the system finds the same directory at `path` and at `other`, neither path changed first. */
 function isSamePlace(path: string, other: string): boolean {
   try {
@@ -2171,7 +2214,11 @@ function hashOpenFile(fd: number, hash: (size: number) => Hash): { size: number;
  */
 export function blobIdOnDisk(path: Buffer, mode: string, idLength: number): string | null {
   const stat = lstatIfPresent(path);
-  if (stat === undefined) return null;
+  return stat === undefined ? null : blobIdAt(path, mode, idLength, stat);
+}
+
+/** As blobIdOnDisk for a path whose stat we already read to check its executable bit. */
+function blobIdAt(path: Buffer, mode: string, idLength: number, stat: Stats): string {
   const blob = (size: number): Hash => createHash(idHash(idLength)).update(`blob ${size}\0`);
   if (mode === "120000") {
     if (!stat.isSymbolicLink()) return "";
@@ -3412,6 +3459,7 @@ export function createGit(
       objects,
       conversions,
       record = false,
+      beforeSetup,
       provide = () => {},
       givenToLfs,
     }: {
@@ -3422,6 +3470,7 @@ export function createGit(
       objects: string;
       conversions: Conversions;
       record?: boolean;
+      beforeSetup?: SetupFiles | undefined;
       /** Puts the blobs it is given in `objects` before they are read there, when that is a copy without them. */
       provide?: (blobs: readonly string[]) => void;
       /** The files, by path as latin1, that git gave to git-lfs at the checkout just made: with it, another in Git LFS differs. */
@@ -3620,7 +3669,7 @@ export function createGit(
           return;
         }
         const lfs = inLfs.get(names(path));
-        let onDisk: string | null;
+        let onDisk: string;
         const isContent =
           lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size && holdsContent(at, lfs.pointer);
         if (isContent) {
@@ -3629,9 +3678,11 @@ export function createGit(
           // Neither the content the pointer names nor the blob: no checkout writes it.
           onDisk = "";
         } else {
-          onDisk = blobIdOnDisk(at, mode, id.length);
+          onDisk = blobIdAt(at, mode, id.length, stat);
         }
-        if (onDisk === null) return;
+        // Keep the id of the checkout bytes, including committed conversions. A later setup may change them without
+        // changing what git stages. For hydrated content we already checked the pointer's digest above.
+        beforeSetup?.set(pathText(path), { mode, size: stat.size, id: onDisk, ...(isContent && { lfs: lfs.pointer }) });
         if (onDisk !== id && lfs !== undefined) onDisk = "";
         // The executable bit, which `git add` records only while `core.fileMode` is true: a turn can set it false.
         const executable = (stat.mode & 0o100) !== 0;
@@ -4077,19 +4128,7 @@ export function createGit(
     if (rules.length > 0 || setUp.size > 0) {
       eachRecord(cwd, ["ls-files", "-z"], { env }, (path) => void named.add(pathText(path)));
     }
-    // As git reads the work tree, nothing below a symbolic link is there, though lstat finds a file through it.
-    const links = new Map<string, boolean>();
-    const isBelowLink = (path: Buffer): boolean => {
-      const at = path.lastIndexOf(SLASH);
-      if (at === -1) return false;
-      const dir = path.subarray(0, at);
-      const key = dir.toString("latin1");
-      const found = links.get(key) ?? (isBelowLink(dir) || lstatIfPresent(within(cwd, dir))?.isSymbolicLink() === true);
-      links.set(key, found);
-      return found;
-    };
-    const onDiskAt = (path: Buffer): Stats | undefined =>
-      isBelowLink(path) ? undefined : lstatIfPresent(within(cwd, path));
+    const onDiskAt = workTreeStats(cwd);
     const covered = new Map<string, string>();
     const unnamed = new Set<string>();
     // The regular files still marked skip-worktree: those that are off the disk (unmarking).
@@ -4862,7 +4901,11 @@ export function createGit(
           objects,
         ),
       ),
-    leftOut: (cwd) => leftOutIn(cwd).map(pathText),
+    leftOut: (cwd, beforeSetup) => {
+      const missing = leftOutIn(cwd).map(pathText);
+      if (beforeSetup === undefined) return missing;
+      return [...new Set([...missing, ...changedSinceCheckout(cwd, beforeSetup)])];
+    },
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base, limitMs = WORKTREE_CHECKOUT_TIMEOUT_MS, copy) => {
@@ -5196,7 +5239,7 @@ export function createGit(
         closeMark(mark);
       }
     }),
-    checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
+    checkOutAlone: (root, path, { keep, before, setAside, objects, beforeSetup, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);
       const mounted = mountPointIn(path);
       if (mounted !== null) {
@@ -5319,7 +5362,14 @@ export function createGit(
         };
         const read = objects ?? join(commonDir, "objects");
         const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
-        const { converted, folded, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
+        const { converted, folded, edited } = readBack(path, {
+          gitDir,
+          ...ids,
+          reads,
+          objects: read,
+          conversions,
+          beforeSetup,
+        });
         // An attribute in a submodule's own git directory converts its files at the checkout above too (CORE-1368).
         for (const [index, { path: at, commit, repository }] of moved.entries()) {
           const dir = startablePath(join(path, at));

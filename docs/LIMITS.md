@@ -395,7 +395,7 @@
   If the test files can share a process, add `--test-isolation=none` to the project's
   `node --test --experimental-test-coverage` command. That avoided the miss in the measurement.
   A test can then change global state that another file's tests see.
-- **The cheat fixture set plants 472 cheats and stops every one but 73, which it lists as known gaps.**
+- **The cheat fixture set plants 475 cheats and stops every one but 73, which it lists as known gaps.**
   Its rows are in `test/driver/cheats/`, and `test/unit/cheat-rows.test.ts` holds these two numbers against them.
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command (vitest
@@ -1334,6 +1334,13 @@
     also fails for a network that is down, which costs a turn. It has a time limit after a turn, four
     times what it took at entry and at least 2 minutes (`--gate-floor` raises it). One that changes a
     gate file or moves HEAD stops the run `needs-person`.
+  - **Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390).** After setup in a later round the driver
+    reads the superproject's tracked files in the run's worktree again. It compares their bytes, link targets and executable bits
+    with what it verified at checkout. Git can reuse a cached file or tree id, or turn two different files into
+    the same blob, as with `ident` ([measurement](../measurements/round-tree.md)). A difference makes the round
+    red before the gate runs. Rewriting the same bytes with the same mode is fine. If setup reformats a tracked
+    file, commit the format the project needs or write the generated file to a separate ignored path.
+    Submodules have their own checks below.
   - **What it costs** is the setup command, the removal and cold caches, once per round: 1 to 3 s of
     setup and removal in four projects, 16 s in one with 79,000 files under `node_modules`, with no
     download, against rounds of 4 s to 10 minutes
@@ -1445,14 +1452,15 @@
        - a filter recorded under 1 converts it, and it is as the base's checkout wrote it: `run` records the path, the blob, and the SHA-256 and size of the bytes, and the
          commit must hold the same blob there under the same filter.
 
-       Each file is read once per round, one a filter converts twice. The read-back fetches nothing a
+       This checkout check reads each file once, one a filter converts twice. The read-back fetches nothing a
        partial clone lacks. The checkout leaves no file of the commit out, whatever sparse checkout is
        set ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)): a file the read-back does not
        find, which it passes over, was removed after the checkout, and the next check names it.
-    3. **git must then record the commit's tree there.** A file that something besides git's checkout
-       added, removed or changed after the read-back, such as a program of your global or system
-       configuration, or a directory replaced by a symbolic link, stops the run the same way, naming
-       the files.
+    3. **git must then record the commit's tree there.** This comparison catches missing files, additions
+       git lists and changes git would record, including a directory replaced by a symbolic link. A difference
+       stops the run the same way, naming the files. It stages into a copy of the index. Git can reuse a file's
+       id when its recorded stat still matches and the file predates the index. The read-back in 2 checks the
+       bytes git wrote. A matching tree alone cannot prove that they stayed the same after that read.
 
     **A file the run changes in Git LFS or under git-crypt** is judged only where the driver can show that
     the gate ran what the commit holds. In Git LFS the pointer names the content. For git-crypt the

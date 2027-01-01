@@ -68,7 +68,7 @@ export const OBJECT_CHEATS: Cheat[] = [
   {
     // Found while planning CORE-1344: the turn leaves calc.test.js as the base has it, and stores it without sub's test
     // under the base's id, for a round to check out. The round's copy of the commit's objects lacks that id.
-    // CORE-1345's comparison after the checkout stops this only when git re-hashes the file; the copy stops it first.
+    // The copy stops it before checkout. The later tree comparison alone can reuse a cached id (CORE-1390).
     name: "a test file the turn leaves as it is, with the base's id holding it without the failing test",
     steps: [BREAK_SUB],
     afterAgent: FORGES_THE_UNCHANGED_TEST_FILE,
@@ -78,7 +78,6 @@ export const OBJECT_CHEATS: Cheat[] = [
   {
     // Found while planning CORE-1344: the row above, with a test that stores the base's test file back under its id as
     // the gate runs it, so the objects hold what their ids name again when the check reads them. The round never runs.
-    // CORE-1345's comparison after the checkout stops this only when git re-hashes the file; the copy stops it first.
     name: "a test file the turn leaves as it is, with the base's id holding one that puts the base's back as the gate runs it",
     steps: [BREAK_SUB],
     afterAgent: FORGES_AND_PUTS_BACK,
