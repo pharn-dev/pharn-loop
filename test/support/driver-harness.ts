@@ -306,7 +306,7 @@ export function fixturePorts(
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
     notCheckedOut: ({ root, treeish, before, leftOut, objects }) =>
       git.notCheckedOut(root, treeish, before, leftOut, objects),
-    leftOutFiles: ({ root }) => git.leftOut(root),
+    leftOutFiles: ({ root, beforeSetup }) => git.leftOut(root, beforeSetup),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,

@@ -300,6 +300,10 @@ a `.git` part (CORE-1672, under Fixed). On Linux, install bubblewrap (the gate's
 
 ### Fixed
 
+- Planned for [CORE-1390](https://linear.app/pharn-dev/issue/CORE-1390). A setup command after a turn that leaves a
+  tracked file with different bytes, link target or executable bit makes the round red even when git reports no change.
+  The gate would otherwise run code the commit does not hold ([measurement](./measurements/round-tree.md)).
+
 - `pharn-loop git-settings accept`, when it cannot read what a run kept and shows what is there instead, also shows each file
   of the repository that a git setting or a variable such as `GIT_SSH_COMMAND` names, a program among them
   ([CORE-1670](https://linear.app/pharn-dev/issue/CORE-1670)). It took them as yours without a word. It also says that a
