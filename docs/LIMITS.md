@@ -3379,9 +3379,13 @@
     within 1 MiB. A standalone Codex hook file is refused by its presence.
   - It does not police a concurrent change after the check or settings reloaded during a session. It
     does not check other checkouts, user or managed settings, plugins enabled elsewhere, or a command
-    template. The gate can still run code the agent wrote. The
-    `.codex/config.toml` of a repository you trust can also turn the network on for a turn's commands, with
-    `sandbox_workspace_write.network_access` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
+    template. The gate can still run code the agent wrote.
+- **Codex network access.** In pharn-loop 0.4.0, `sandbox_workspace_write.network_access = true` in
+  a trusted project's `.codex/config.toml` or your `~/.codex/config.toml` enables network access for
+  sandboxed commands. The planned [CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353) override
+  sets it to `false` on every Codex turn. A command that downloads packages can then fail. This limit
+  leaves the model connection, setup and gate commands unchanged. The [measurement](../measurements/codex-network.md)
+  covers Codex CLI 0.179.0 on macOS. Linux is untested.
 - **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
   `{model}` are each one word where they stand bare, in double quotes, in single quotes, in
   `$(...)`, in a backquoted command or in `(...)`, and a `#` comment is left as it is. Two things

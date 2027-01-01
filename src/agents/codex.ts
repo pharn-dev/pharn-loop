@@ -7,9 +7,12 @@ import { type Adapter, type AgentOutput, asObject, type OutputReader, readAll, s
 //
 // - `exec` runs one session and exits. `-` reads the prompt from standard input, never from an argument.
 // - `-a never` asks no question: a command that fails is returned to the model. It is a flag of `codex`, before `exec`.
-// - `--sandbox workspace-write` lets the agent write in the workspace (and the temporary directories) and keeps the
-//   network off, unless the user's `config.toml` or that of a project they trust sets
-//   `sandbox_workspace_write.network_access` (CORE-1353); `--cd` makes the run's worktree that workspace.
+// - `--sandbox workspace-write` lets the agent write in the workspace and the temporary directories.
+//   `--cd` makes the run's worktree that workspace.
+// - `-c sandbox_workspace_write.network_access=false` keeps the network off for sandboxed commands even when a
+//   trusted project or the user enables it. See measurements/codex-network.md (CORE-1353). Read on 2027-01-01
+//   from the two config references below and https://learn.chatgpt.com/docs/developer-commands?surface=cli
+//   (repeatable `-c`). `codex exec --help` of 0.179.0 marks it deprecated but still accepts TOML overrides.
 // - `-c sandbox_workspace_write.writable_roots=[]` keeps every other directory read-only: the user's `config.toml` and
 //   that of a project they trust, so a file of the repository, could name more of them, the one that holds the person's
 //   acceptance of this host (src/host-acceptance.ts) included. Read on 2026-12-20 from
@@ -46,6 +49,8 @@ export const codex: Adapter = {
     "workspace-write",
     "-c",
     "sandbox_workspace_write.writable_roots=[]",
+    "-c",
+    "sandbox_workspace_write.network_access=false",
     "--ignore-rules",
     ...(model === null ? [] : ["--model", model]),
     "--cd",

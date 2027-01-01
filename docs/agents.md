@@ -98,8 +98,10 @@ It runs with its `workspace-write` sandbox and never asks.
 
 - **Writes.** Commands write in the worktree and in temporary directories, such as `/tmp`. The directories
   in your `sandbox_workspace_write.writable_roots` are not writable in a run. Codex cannot commit.
-- **Network.** Off, unless `sandbox_workspace_write.network_access` is set in your `~/.codex/config.toml`
-  or in that of a project you trust.
+- **Network.** In pharn-loop 0.4.0, you or a project you trust can enable the network for sandboxed
+  commands by setting `sandbox_workspace_write.network_access = true` in the corresponding `config.toml`.
+  The [planned override](../measurements/codex-network.md) keeps it off even if you enabled it in
+  `~/.codex/config.toml`. Codex can still contact the model.
 - **Rules.** None load, yours included: a rule that allows a command would run it outside the sandbox.
 
 On Linux it needs bubblewrap or unprivileged user namespaces.
@@ -143,9 +145,9 @@ The driver limits nothing. The command runs with your environment and reaches wh
 | `--agent`                 | Command                                                                             | Why it asks nothing                           |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
 | `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk … [--model <m>] --settings …` | `dontAsk` denies anything that would ask      |
-| `codex`                   | `codex -a never exec --json --sandbox workspace-write -c sandbox_workspace_write.writable_roots=[] --ignore-rules [--model <m>] --cd <worktree> -` | `-a never` returns a failed command to the model |
+| `codex` (second `-c` planned) | `codex -a never exec --json --sandbox workspace-write -c sandbox_workspace_write.writable_roots=[] -c sandbox_workspace_write.network_access=false --ignore-rules [--model <m>] --cd <worktree> -` | `-a never` returns a failed command to the model |
 | `--agent-command "<cmd>"` | `sh -c "<cmd>"`                                                                     | It is up to the command                       |
 
 The prompt reaches the agent on standard input or in a file. It is never on the command line. The flags
 were read from each agent's documentation and checked against Claude Code 2.1.341 and codex-cli 0.170.0 in
-December 2026.
+December 2026. The planned second `-c` was checked with codex-cli 0.179.0 on January 1, 2027.
