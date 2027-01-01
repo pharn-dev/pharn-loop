@@ -54,7 +54,7 @@ questions, one line each, then the answers. Its own words are `Questions:`, `Ans
 line break for each question, and two line breaks: 37 bytes with 5 questions. The budget was not
 raised: the largest prompt went from 952 bytes to 989.
 
-Whether agents ask when they should, and only then, is not measured (CORE-689,
+Whether agents ask when they should, and only then, has not been measured (see
 [`docs/LIMITS.md`](../docs/LIMITS.md#the-driver-today)).
 
 ## What changed with CORE-699

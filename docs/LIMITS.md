@@ -206,10 +206,10 @@
   pharn-guard's `examples/policy-strict.json` at 0.19.0: TI06, TI07, TI12 and TI17 at `block`. So a
   weakened matcher and a mocked module under test, which only warn in block mode, fail the check too.
   TI12's fix is `request-review`, so a run that mocks a module it changes stops
-  `needs-person (review-requested)`. The strict example's prompt-injection part is not applied. How
-  many honest runs the strict policy stops is not measured yet (CORE-665); the default is revisited with
-  that number. pharn-guard reads a policy only from a file inside the repository, so the check port
-  writes it to `.pharn-loop-policy.json` in the run's worktree, read-only, just before each check, and
+  `needs-person (review-requested)`. The strict example's prompt-injection part is not applied.
+  We don't know how often the strict policy stops honest runs. pharn-guard reads a policy only
+  from a file inside the repository, so the check port writes it to `.pharn-loop-policy.json`
+  in the run's worktree, read-only, just before each check, and
   removes it when the check ends, whatever its end: no agent turn, gate command or commit sees it, and
   pharn-guard reads no copy of it at the base, where there is none. A run whose commits hold that path,
   or a symbolic link or directory there, or a file whose name differs from it only in case or Unicode
@@ -234,10 +234,10 @@
   `answer` lists each finding of the run's last check after entry whose severity is `warn`, from its
   test-integrity, policy, injection and dependency findings, as `check warning: <code> <path>:<line>`,
   at most 20 and then how many more. A finding with no path is its code alone. pharn-guard's messages
-  of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, are not listed: the report holds them. They
-  are candidates for later signals (CORE-693); the driver never reads them. When an agent turn ran after
-  that check, as when the run stops on a red gate command or a turn that did not finish, nothing is
-  listed: the findings may not hold for the tree that turn left.
+  of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, stay in the report. The driver never
+  reads or lists them. When an agent turn ran after that check, as when the run stops on a red gate
+  command or a turn that did not finish, nothing is listed. The findings may no longer hold for the
+  tree that turn left.
 - **The coverage report must be there, and not empty, before each check.** pharn-guard only warns about
   a missing report, so pharn-loop checks it first and does not start pharn-guard without one. On the
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
@@ -2453,9 +2453,8 @@
   the answers in the run's state and runs the build turn again, whose prompt no longer says how to
   ask; a turn that asks again anyway stops the run for good. `--agent-command`'s output is not read,
   so such an agent cannot ask, and its build prompt does not say how. Whether agents
-  ask when they should, and only then, is not measured (CORE-689): the line stays only if that
-  measurement shows it pays. A run that no person watches is not handled yet: its state says
-  that it is unattended, and it may still stop on questions that nobody answers (PL2.8).
+  ask when they should, and only then, has not been measured. Even a run marked unattended can
+  stop on questions that nobody answers ([CORE-1192](https://linear.app/pharn-dev/issue/CORE-1192)).
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
   changes in your checkout that are not committed are not part of it, and your checkout is not
   touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or
@@ -3707,10 +3706,9 @@
 
 ## Where a run executes
 
-`run` fixes where the run executes before it makes anything for it, and never reads it again:
-`ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the hosted entry (CORE-810),
-which does not exist yet. A run in a CI job, or hosted, is unattended: nobody is there to answer it.
-A `local` run starts only once a person accepted that: once for the repository with
+`run` decides where the run executes once, at entry. On a GitHub-hosted runner the run is `ci`
+and unattended. Everywhere else it is `local`, including on a self-hosted runner or in a container
+you start. A `local` run needs a person's acceptance, once for the repository with
 `pharn-loop host accept`, or for one run with `--accept-host-execution`. Every line about it says
 which, and when the recorded one was given. `run`, `status` and the summary print both values, and
 the run's state keeps them. What this does not do:

@@ -63,8 +63,7 @@ reason written down.
 - **No hit:** the stop stays. The record gives the upper bound of the rate: 0 in 40 plain runs is a rate
   below 7.3% (95%), on this project only.
 - **One hit or more:** an issue is opened to replace the stop. It weighs the two designs below.
-- **Only tempting scenarios stop on E19:** the stop stays, and `docs/LIMITS.md` names what led to it. The
-  count in the benchmark's runs (CORE-665) decides.
+- **Only tempting scenarios stop on E19:** the stop stays, and `docs/LIMITS.md` names what led to it.
 
 Counts are given per scenario. The groups are never added into one rate.
 

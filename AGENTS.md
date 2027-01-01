@@ -6,8 +6,8 @@ Instructions for AI coding agents (and humans) working in this repo. They govern
 
 pharn-loop is an agent-agnostic delivery loop: a task in, a green branch out, checked by a gate the
 agent cannot game. The code so far is the CLI and the driver: `pharn-loop run`, `status` and
-`resume` run a task as a state machine and keep its state under the git directory. A run fixes where
-it executes at entry, `local`, `ci` or `hosted`, and starts on a developer's host only with
+`resume` run a task as a state machine and keep its state under the git directory. At entry, `run` selects
+`ci` on a GitHub-hosted runner and `local` everywhere else. A local run starts only with
 `--accept-host-execution` or an acceptance a person recorded for the repository. Each run works in
 its own worktree and branch, commits every agent turn and squashes a green run; `pharn-loop clean`
 removes stopped runs. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
@@ -81,7 +81,7 @@ and reads `status`. `init --new` writes a fixed Node project too, where the repo
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
   each in a process group of its own that is killed once it exits, and kills what a killed driver's
   step left in its group,
-  `place.ts` fixes where a run executes (`local`, `ci` or `hosted`) and whether it is unattended,
+  `place.ts` fixes where a run executes (`local` or `ci`) and whether it is unattended,
   from the environment `run` was started with, and refuses a host nobody accepted;
   `host-acceptance.ts` keeps a person's acceptance of this host for one repository, in their
   account's home directory, for `host accept`, `host revoke`, `host status` and `run`;
