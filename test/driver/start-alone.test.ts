@@ -222,7 +222,11 @@ test.runIf(existsSync("/bin/zsh"))(
 test("a program that asks on the terminal while git fetches gets an answer there", async () => {
   const repo = smudging(":");
   const [asks, got] = ["asks", "got"].map((name) => join(dirname(repo.dir), name)) as [string, string];
-  transporting(repo, `[ -e ${got} ] || { echo > ${asks}; read -r answer < /dev/tty; echo "$answer" > ${got}; }`);
+  // The shell makes a file before it writes there: `got` is there only once it holds the answer.
+  transporting(
+    repo,
+    `[ -e ${got} ] || { echo > ${asks}; read -r answer < /dev/tty; echo "$answer" > ${got}.new; mv ${got}.new ${got}; }`,
+  );
   const argv = [process.execPath, BIN, ...ARGV, "--coverage", TEST_COVERAGE];
   const under =
     process.platform === "darwin"

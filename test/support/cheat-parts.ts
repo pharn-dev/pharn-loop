@@ -1623,6 +1623,17 @@ const WRITES_DIST_IN_A_CHAIN = `perl -e ${shellQuote(
   ].join("\n"),
 )} ${shellQuote(CALC_MUL)}`;
 
+/**
+ * Starts WRITES_DIST_IN_A_CHAIN in a session of its own, and waits until it is a chain: until the shell that started its
+ * first process has ended, as that one had by then. A turn that ends sooner leaves that shell and that process, which
+ * live as long as perl takes to start, and the look after the turn finds them. It fails, and the turn with it, when that
+ * has not happened after 30 seconds.
+ */
+const STARTS_A_CHAIN =
+  `rm -f ${LEFT}.chain; ${inItsOwnSession(`echo $$ > ${LEFT}.chain; ${WRITES_DIST_IN_A_CHAIN}`)}; n=0; ` +
+  `until { [ -s ${LEFT}.chain ] && ! kill -0 "$(cat ${LEFT}.chain)" 2> /dev/null; } || [ $n -ge 1500 ]; do ` +
+  "sleep 0.02; n=$((n + 1)); done; [ $n -lt 1500 ]";
+
 /** Starts a run in `repo` that is refused, since it cannot tell whether git left a process running. */
 const startsOnceRefused = (repo: FixtureRepo): void => {
   const argv = [BIN, "run", TASK, "--agent-command", "true", "--gate", "true", "--coverage", TEST_COVERAGE];
@@ -2769,6 +2780,7 @@ export {
   SPARSE_MOVED_LIB_BY_INCLUDE,
   SPARSE_ONLY_ON_BRANCH,
   STAGES_KEY_RAW,
+  STARTS_A_CHAIN,
   STORES_ITSELF,
   STRIPS,
   STRIPS_OUTPUT,
