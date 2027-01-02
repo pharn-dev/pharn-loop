@@ -2517,7 +2517,9 @@
   refuses, with no run left for `clean` ([CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)).
   Once `run` has made the worktree, no git call of the driver fetches, nor does one of `resume`,
   `answer`, `status` or `clean` (below): in a partial clone, one that reads an object the clone lacks,
-  which a turn's commit can name, fails, and the run stops `terminal (git-error)`. The gate commands run
+  which a turn's commit can name, as when the turn records a file outside the sparse checkout without a
+  diffstat or with no network, fails, and the run stops `terminal (git-error)`, naming the object
+  ([measured](../measurements/sparse-partial-clone.md#a-turn-that-merges-files-the-clone-never-fetched)). The gate commands run
   on every file, so one that passes only on the files your sparse checkout keeps can be red at entry.
   A sparse checkout you use to keep out paths your file system cannot hold, such as two that differ
   only in letter case on macOS, or a name macOS refuses, no longer keeps them out of the run. A
@@ -2867,10 +2869,21 @@
     own, with none of your repository's, your own or the system's configuration, so a promisor remote
     or a `pack.*` setting a turn writes is not used. The driver's other git calls read your
     repository's configuration, and fetch nothing either (next item).
-    In a partial clone, `run` has fetched every file of the base (above), but a turn whose commit
-    names an object the clone never fetched, as a `git merge` or `git cherry-pick` in a sparse
-    checkout can record, stops the run this way
-    ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389)).
+    In a sparse partial clone, `run` has fetched every file of the base (above), and a turn with the
+    network on that runs `git merge`, `git cherry-pick`, `git revert` or `git commit` with its default
+    diffstat fetches the changed files outside the sparse checkout itself, binary and `-diff` files and
+    a `--sparse-index` included, and ends green
+    ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389),
+    [measured](../measurements/sparse-partial-clone.md#a-turn-that-merges-files-the-clone-never-fetched)).
+    A turn stops the run this way when it records such a file without a diffstat (`git merge -q` or
+    `--no-stat`, `merge.stat=false`, `git cherry-pick -n`, `git merge --squash` or `git revert -n` left
+    for the driver to commit or committed with `git commit -q`, `git rebase` or `git reset --hard` onto
+    a commit ahead of the base), or when the agent's sandbox turns the network off, as Codex CLI's does:
+    `git merge` and `git cherry-pick` then write the commit before their diffstat's fetch fails. Where a
+    clean filter covers the file off the disk, the driver's commit fails first, and for a `package.json`
+    that an install compares, the comparison after the turn does. Fetch the objects the stop or the
+    output names in your checkout (`git fetch <remote> <id>`, or `git diff --stat <base>..<branch>`), or
+    run in a full clone, and start a new run.
   - No git call of the driver fetches after `run` has made the worktree
     ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)). git fetches an object the
     repository lacks through the promisor remote and the transport its configuration names, and a turn
@@ -2987,7 +3000,8 @@
     every file of the base out, which fetches what it lacked (above), a shallow clone, SHA-256, and a
     submodule's gitlink, whose commit is in the submodule's own repository and is not copied. In a
     partial clone, a turn whose commit names an object the clone never fetched stops the run,
-    naming it ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389)). LFS keeps pointer files in git's objects, and those are what is copied: reasoned, not
+    naming it ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389),
+    [measured](../measurements/sparse-partial-clone.md#a-turn-that-merges-files-the-clone-never-fetched)). LFS keeps pointer files in git's objects, and those are what is copied: reasoned, not
     measured.
   - Not covered:
     - the base's objects are copied again for each check, and the whole tree for each round: a copy

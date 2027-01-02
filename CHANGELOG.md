@@ -8,6 +8,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- [Limits](./docs/LIMITS.md) explains which git commands in a turn of a sparse partial clone fetch
+  files outside the sparse checkout and which leave an unfetched object that stops the run
+  `terminal (git-error)`, naming it, and how to fetch it
+  ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389),
+  [measurement](./measurements/sparse-partial-clone.md#a-turn-that-merges-files-the-clone-never-fetched)).
+
 - [Limits](./docs/LIMITS.md) explains when Node can report a tested TypeScript re-export as missed
   and how to avoid it ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measurement](./measurements/node-test-isolation.md)).
