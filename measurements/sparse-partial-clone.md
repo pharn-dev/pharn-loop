@@ -10,6 +10,7 @@ connection to GitHub, one run at a time. To repeat a row, after `pnpm build`:
 
 ```bash
 node measurements/sparse-partial-clone.mjs <repository> <work> [--scalar] [--times 2] [--sandbox-off] [--setup <command>]
+node measurements/sparse-partial-clone.mjs --merges [<work>]
 ```
 
 Each measure is a whole run of two agent turns, the first red and the second green, with a command as the
@@ -92,10 +93,97 @@ per clone and base, and end after 30 minutes. One at a time, vscode's 42 minutes
 It would be decided again for a repository, within the directory limit, whose checkout's fetch takes many minutes:
 `run` prints nothing until its worktree is made, and does not say that it is fetching.
 
+## A turn that merges files the clone never fetched
+
+`run` checks out every file of the base, so the clone holds their contents, while `core.sparseCheckout` stays on in the
+repository so that the developer's own checkout stays sparse. Another ref the clone already holds (`origin/other`,
+`origin/ahead`, or `HEAD~1` in the base's own history) can name files outside that cone whose contents the clone never
+fetched. Once `run` has made the worktree, no git call of the driver fetches
+([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344), [CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)).
+This measures which commands in an agent turn fetch those files themselves and end green, and which record their ids
+unfetched and stop the run ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389)). Measured on 2027-01-01 on a
+laptop with 8 GB, macOS 26.5.2, Node 24.24.0 and git 2.50.1, one whole run at a time. To repeat it, after `pnpm build`:
+
+```bash
+node measurements/sparse-partial-clone.mjs --merges
+```
+
+Each row is a fresh sparse partial clone (`--filter=blob:none --sparse`, cone `cone/`) of a repository whose
+`origin/other` and `origin/ahead` (fetched before `run`, so the clone holds their commits and trees and none of their
+blobs outside `cone/`) each change one file and add another outside `cone/`, and whose `HEAD~1` holds a file outside
+`cone/` that the base removed. `GIT_TRACE2_EVENT` is split at the start and end of the agent turn, and the script exits
+1 when any row fetches after the turn or ends otherwise than shown:
+
+| What the turn runs | Fetches in turn | Fetches after turn | Objects still missing | How the run ends |
+| --- | ---: | ---: | ---: | --- |
+| `git merge --no-edit origin/other` | 1 | 0 | 0 | `green (gate-passed)` |
+| `git merge --no-edit origin/other` (`binary` and `-diff` files outside cone) | 1 | 0 | 0 | `green (gate-passed)` |
+| `git merge --no-edit origin/other` (`--sparse-index`, as `scalar clone` sets) | 1 | 0 | 0 | `green (gate-passed)` |
+| `git merge --ff-only origin/ahead` | 1 | 0 | 0 | `green (gate-passed)` |
+| `git cherry-pick origin/other` | 1 | 0 | 0 | `green (gate-passed)` |
+| `git revert --no-edit HEAD` (restores file deleted at base, from `HEAD~1`) | 2 | 0 | 0 | `green (gate-passed)` |
+| `git merge --squash origin/other && git commit -m squash` | 1 | 0 | 0 | `green (gate-passed)` |
+| `git cherry-pick -n origin/other && git commit -m pick` | 1 | 0 | 0 | `green (gate-passed)` |
+| `git checkout origin/other -- othercone` | 1 | 0 | 0 | `green (gate-passed)` |
+| `git restore --source=origin/other --staged othercone` (absent on disk, not `skip-worktree`) | 0 | 0 | 0 | commit holds the base's tree; stops `cap (iteration-cap)` |
+| `git merge --no-stat --no-edit origin/other` | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git merge -q --no-edit origin/other` | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git -c merge.stat=false merge --no-edit origin/other` | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git merge -q --ff-only origin/ahead` | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git merge --squash origin/other` (left staged for the driver to commit) | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git cherry-pick -n origin/other` (left staged for the driver to commit) | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git cherry-pick -n origin/other && git commit -q -m pick` | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git revert -n HEAD` (left staged for the driver to commit) | 1 | 0 | 1 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git cherry-pick -n origin/other` (clean filter covers file outside cone) | 0 | 0 | 0 | `terminal (git-error)` at `build (iteration 1): not committed` |
+| `git merge -q --no-edit origin/other` (adds `package.json` outside cone, install `--setup`) | 0 | 0 | 3 | `terminal (git-error)` after `build (iteration 1)`, reading `package.json` |
+| `git add -A && git commit -qm turn && git rebase origin/ahead` | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git reset --hard origin/ahead` | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git reset --soft origin/ahead` (work tree still holds the base) | 0 | 0 | 0 | commit holds the base's tree; stops `cap (iteration-cap)` |
+| `git merge --no-edit origin/other` (no network in turn, agent exits with git's status) | 1 | 0 | 2 | `terminal (agent-failed)` at `build (iteration 1)` after git's diffstat fetch fails |
+| `git merge --no-edit origin/other || true` (no network in turn, agent turn exits 0) | 1 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git cherry-pick origin/other || true` (no network in turn, agent turn exits 0) | 1 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git merge -q --no-edit origin/other` (no network in turn) | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+| `git cherry-pick -n origin/other` (no network in turn, driver commits) | 0 | 0 | 2 | `terminal (git-error)` before round 1, naming the missing objects |
+
+- **With the network on, an ordinary `git merge`, `git cherry-pick`, `git revert` or `git commit` fetches the files
+  outside the cone during the turn.** Each prints a diffstat by default (`merge.stat = true`), which reads every changed
+  blob, files marked `binary` or `-diff` and a `--sparse-index` included. Although git marks the files outside the cone
+  `skip-worktree` and leaves them off the disk at the end of the turn, the round's copy holds them and checks every file
+  out for the gate.
+- **Without a diffstat, git records the ids of the files outside the cone without fetching them.** `merge-ort`, a
+  fast-forward, `git rebase` onto a commit ahead of the base and `git reset --hard` resolve unchanged trees and files
+  outside the cone by their object ids, mark them `skip-worktree` and leave them off the disk. `commitAll` keeps
+  `skip-worktree` entries that are off the disk and writes its commit with no fetch, unless a clean filter covers one of
+  them ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)), which fails `checkout-index` first, or an install
+  `--setup` makes `gateChanges` read an unfetched `package.json` right after the turn
+  ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384)). Otherwise the round's object copy names the missing ids
+  and stops `terminal (git-error)`.
+- **When the agent's sandbox turns the network off, as Codex CLI's `workspace-write` does, `git merge` and
+  `git cherry-pick` write the commit before their diffstat fails.** `HEAD` already holds the new commit with the missing
+  blob ids when git tries to fetch for the diffstat and exits 128. Whether the agent finishes its turn exiting 0 or switches
+  to `-q`, `--no-stat` or `-n`, the round stops `terminal (git-error)`, naming the missing objects.
+- **Staging without `skip-worktree` leaves the base's tree.** `git restore --staged` stages the path without marking it
+  `skip-worktree` and writes no file, and `git reset --soft` leaves the work tree at the base: `commitAll`'s
+  `git add --all` records what is on disk.
+
+### Decision: keep the stop
+
+- With the network on, ordinary `git merge`, `git cherry-pick`, `git revert` and `git commit` commands already fetch
+  what they merge and end green.
+- A fetch after a turn cannot read `.git/config`, which a turn can write, and cannot do without it everywhere: CI
+  checkouts (`actions/checkout`) and private remotes keep `http.<url>.extraHeader`, `credential.helper`, `http.sslCAInfo`,
+  `core.sshCommand` and `url.<base>.insteadOf` there, while recording those values into `state.json` under
+  `.git/pharn-loop/runs/<id>/` would store credentials where a turn can read them.
+- Fetching between turns would start transport and credential programs after agent turns have run (CORE-1381,
+  [CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)), and would let a turn running with no network ask the
+  driver to fetch arbitrary object ids from the promisor remote into `.git/objects`.
+- Keeping the stop needs no change to `RunState`, and the stop (or, for `package.json`, the run's output) already names
+  the missing object ids: fetching them in the developer's checkout (`git fetch <remote> <id>`, or
+  `git diff --stat <base>..<branch>`) puts them in the clone's packs before a new run.
+
 ## Not measured
 
 - Linux, and a clone with more directories than the sandbox pins and the sandbox off.
 - A server that speaks the GVFS protocol, such as Azure Repos with Microsoft's own build of git: it serves
   missing objects another way.
-- A remote that is slow to answer or stalls ([CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)), and a
-  turn that merges files the clone never fetched ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389)).
+- A remote that is slow to answer or stalls ([CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)).
