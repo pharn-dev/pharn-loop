@@ -35,6 +35,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   what to remove
   ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351), [details](./docs/agents.md#project-settings)).
 
+- The README and feature list name the project settings those adapters refuse, and that Claude Code
+  project hooks stay in the settings while `disableAllHooks` stops them unless managed settings set
+  `disableAllHooks` to false
+  ([CORE-1940](https://linear.app/pharn-dev/issue/CORE-1940)).
+
 - The gate is `pharn-guard` 0.19.0, pinned to that exact version, in place of 0.17.0
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)). `run` and `status` print `gate: pharn-guard 0.19.0`. A run
   that has not stopped and was started with 0.17.0 cannot be resumed. pharn-guard 0.18.0 and 0.19.0 see more ways to

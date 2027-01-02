@@ -66,11 +66,12 @@ No project yet? [Start a new one](./docs/quick-start.md#start-a-new-project) fro
   can run, a run whose new tests all pass on the old code too stops for you.
 - On your own machine the agent can read your files.
   [Read what each agent can reach](./docs/agents.md#what-each-agent-can-reach) first.
-- Before initial setup and each turn, the Claude Code and Codex adapters refuse
-  [project settings](./docs/agents.md#project-settings) that can run scripts outside the agent's
-  sandbox. This includes Claude Code helpers, environment variables and plugins, and Codex hooks,
-  MCP servers, plugins and marketplaces. [Measured on macOS](./measurements/agent-settings.md).
-  Linux is untested.
+- Before initial setup and each turn, the adapters refuse the
+  [project settings](./docs/agents.md#project-settings) they list: Claude Code helpers,
+  environment variables and plugins, and Codex hooks, MCP servers, plugins and marketplaces.
+  Claude Code project hooks stay in the settings; the adapter passes `disableAllHooks`, and
+  managed settings with `disableAllHooks: false` turn hooks back on.
+  [Measured on macOS](./measurements/agent-settings.md). Linux is untested.
 
 Needs macOS or Linux (with bubblewrap), Node 24 and Git 2.36.
 [All requirements](./docs/quick-start.md#what-you-need). This is an early version: expect changes.
