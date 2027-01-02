@@ -31,11 +31,25 @@ failed goes back to the agent until everything passes or it reaches your limit.
 
 ## Start
 
+These docs describe `main`. Check [Unreleased](./CHANGELOG.md#unreleased) for changes since the npm
+release. Version 0.4.0 lacks the project settings checks below and lets user or trusted project
+settings enable network access for sandboxed Codex commands.
+
+For an existing npm project with a test command that writes coverage, follow the
+[setup guide](./docs/quick-start.md#1-set-it-up). Before you run `host accept`, read
+[what you accept](./docs/quick-start.md#2-accept-that-it-runs-on-your-machine). It lets this
+repository run code as your user on this machine, including in future runs.
+
 ```bash
 npx pharn-loop init --agent claude-code
-# in .pharn/loop.json, set "coverage" to your coverage report and "setup" to your
-# install command, such as "npm ci", then commit the files
-npx pharn-loop host accept   # the agent will run on this machine, as your user
+npm install  # update the lockfile after init pins pharn-loop
+```
+
+In `.pharn/loop.json`, set `coverage` to your report path and `setup` to `"npm ci"`.
+Review and commit the generated files, `package.json` and `package-lock.json`. Then run
+
+```bash
+npx pharn-loop host accept
 npx pharn-loop run "Add a rate limit to the login route"
 ```
 
@@ -45,22 +59,22 @@ No project yet? [Start a new one](./docs/quick-start.md#start-a-new-project) fro
 
 - A passing run leaves one commit on a local branch. You review it, push it and open the pull request.
 - Exit codes and Git decide when the work is done. No model does.
-- The gate's settings come from the commit the run started from, so the agent cannot change them for
-  its own run.
+- [The gate](./docs/gate.md) takes its settings from the starting commit. The agent cannot change
+  them for its own run.
 - The agent writes a failing test first when your tests write a JUnit report and
   [`junit` names it](./docs/quick-start.md#1-set-it-up). Where [the swap check](./docs/gate.md#the-swap-check)
   can run, a run whose new tests all pass on the old code too stops for you.
 - On your own machine the agent can read your files.
   [Read what each agent can reach](./docs/agents.md#what-each-agent-can-reach) first.
-- Planned for Claude Code and Codex: refuse [project settings](./docs/agents.md#project-settings) that
-  can run edited scripts outside the sandbox, including Claude helpers, environment and plugin settings,
-  and Codex hooks, MCP servers, plugins and marketplaces.
+- Before initial setup and each turn, the adapters refuse the
+  [project settings](./docs/agents.md#project-settings) they list: Claude Code helpers,
+  environment variables and plugins, and Codex hooks, MCP servers, plugins and marketplaces.
+  Claude Code project hooks stay in the settings; the adapter passes `disableAllHooks`, and
+  managed settings with `disableAllHooks: false` turn hooks back on.
   [Measured on macOS](./measurements/agent-settings.md). Linux is untested.
 
 Needs macOS or Linux (with bubblewrap), Node 24 and Git 2.36.
 [All requirements](./docs/quick-start.md#what-you-need). This is an early version: expect changes.
-The documentation describes `main`. [Unreleased](./CHANGELOG.md#unreleased) lists what the version on npm
-does not have yet.
 
 [Documentation](./docs/README.md) · [What a green run does not guarantee](./docs/LIMITS.md) ·
 [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)

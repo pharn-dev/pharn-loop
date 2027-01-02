@@ -71,16 +71,18 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    when the configuration it read is not what that copy holds, when what the setup command reaches there is not what it
    read, when HEAD of the new worktree is not the run's branch at the base or when another ref leads to that branch too,
    and checks the base out from it as a round does; what the worktree held beside it is moved beside the
-   worktree. It then
-   asks the agent port whether it starts the run's agent: one it does not, such as a Claude
-   Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
-   ask again before they go on, and refuse, changing nothing. The driver then
-   runs the setup command in the worktree when there is one (to install what the gate needs; what it
+   worktree. Before initial setup or an agent version check, the Claude Code and Codex adapters check
+   [project settings](./docs/agents.md#project-settings) in the run's worktree and the main checkout
+   when Git identifies one. A refused setting or an unsupported agent version blocks entry.
+   `resume` and `answer` repeat these checks and refuse without changing the run if either check fails.
+   The driver then runs the setup command in the worktree when there is one (to install what the gate needs; what it
    leaves running is ended once it exits, as every step's is, below), adds to what the run compares what that command
    reaches in the submodules it checked out, which the checkout `run` was started in may not hold, and runs
    the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
-2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
+2. **Build.** Before each turn, the adapter checks project settings again. If setup or an earlier
+   turn left a setting the adapter refuses, the run stops before the agent starts. Otherwise the
+   driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed, on the
    run's branch whatever branch HEAD names by then (a turn that goes back to a branch on which an earlier one committed
    everything goes on: the driver first joins the two histories, with a merge that changes no file, unless that branch holds
@@ -117,9 +119,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    skip-worktree, makes the round red: it passed on the base. So does one that leaves a checked-out submodule with a
    file otherwise than the commit recorded for it holds it, and than just before the first agent turn, and one after
    which a submodule it made sparse leaves out other files than it did then.
-   Planned for CORE-1390, the driver keeps the verified checkout's file digests and modes in memory for the
-   setup command of that round. After it exits the driver compares the superproject's tracked files against
-   that record, independently of git's index and clean filters. Differences join the files setup changed.
+   For each round after a turn, the driver keeps the verified checkout's file digests and modes in memory.
+   After setup it compares the superproject's tracked files against that record, independently of git's
+   index and clean filters. A change to a file's contents, link target or executable bit makes the round
+   red even when git reports no change.
    The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree, or the tree the run held just before its first agent turn, changed nothing: it
@@ -231,7 +234,7 @@ tests. The gate's [swap check](./docs/gate.md#the-swap-check) starts no agent.
 | Part          | What it does                                                                        |
 | ------------- | ----------------------------------------------------------------------------------- |
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
-| Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port refuses an agent older than the version its limits need, or whose version it cannot read. |
+| Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port checks project settings and any minimum version the adapter requires. |
 | Gate          | Runs the project's commands, then pharn-guard, and after the last green check its swap check, which needs a test command that is one simple command. Returns green, red or error. |
 | Run state     | One directory per run under the git directory. Never in the work tree. Sealed by its digest in the account's home. |
 | Publisher (planned) | Pushes a green branch and opens a draft pull request. Runs no model. |
