@@ -37,7 +37,7 @@
 | ------------------------------------------------------------ | ------- |
 | Claude Code adapter                                          | built ([test](./test/driver/adapters.test.ts)) |
 | Codex CLI adapter                                            | built ([test](./test/driver/adapters.test.ts)) |
-| Claude Code and Codex refuse [project settings](./docs/agents.md#project-settings) that can run scripts outside the sandbox, before setup and before each turn | built ([settings](./test/unit/project-settings.test.ts), [runs](./test/driver/adapters.test.ts), [measurement](./measurements/agent-settings.md)) |
+| Claude Code and Codex refuse [project settings](./docs/agents.md#project-settings) that can run scripts outside the sandbox, before initial setup and before each turn | built ([settings](./test/unit/project-settings.test.ts), [runs](./test/driver/adapters.test.ts), [measurement](./measurements/agent-settings.md)) |
 | The Codex adapter disables network access for sandboxed commands even when user or project settings enable it | built ([test](./test/driver/adapters.test.ts), [measurement](./measurements/codex-network.md)) |
 | A command template for any other headless agent              | built ([test](./test/driver/adapters.test.ts)) |
 | The model the run asks for, passed to every agent            | built ([test](./test/driver/adapters.test.ts)) |

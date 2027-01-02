@@ -104,7 +104,7 @@ and reads `status`. `init --new` writes a fixed Node project too, where the repo
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
   `template.ts` say how each agent is started and read its final message and usage, and
   `claude-code.ts` holds the oldest Claude Code the adapter starts; `adapter.ts` says what an adapter is;
-  `project-settings.ts` checks which project settings the named adapters refuse before setup and each turn; `reply.ts` reads
+  `project-settings.ts` checks which project settings the named adapters refuse before initial setup and each turn; `reply.ts` reads
   a final message that is a reply with questions, against its schema; `index.ts` is the agent port.
   Each CLI flag is read from the agent's current documentation, never from memory.
 - `src/gate/`: the gate's parts outside the driver core. `pharn-guard.ts` starts pharn-guard, a dependency

@@ -3377,7 +3377,7 @@
   MCP servers and approved hooks. Trust in a hook covers its definition, not the contents of its script.
   The script can run in the same turn or the next, before the gate.
   - The Claude Code and Codex adapters refuse [these settings](./agents.md#project-settings) before
-    setup and each turn, regardless of trust ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).
+    initial setup and each turn, regardless of trust ([CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351)).
     The [measurement](../measurements/agent-settings.md) covers macOS. Linux is untested for these refusals.
     With proxy authentication enabled, Claude Code ran the edited `proxyAuthHelper` in the same session.
     The tests did not confirm activation of Claude Code's plugin language server or the Codex plugin's

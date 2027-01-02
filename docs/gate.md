@@ -26,6 +26,11 @@ npx pharn-loop run "Fix the date parser" --gate "pytest --cov --cov-report=xml:c
   Use the form that only checks.
 - Build outputs, caches and reports must be ignored by Git.
 
+After a turn, `setup` runs again on a fresh checkout. If it leaves a tracked file in the main project
+with different contents, link target or executable bit, the round goes red before your checks run,
+even when Git reports no change. Generate files in an ignored directory instead. Changes to
+[the gate itself](#the-agent-cannot-change-its-own-gate) stop the run for review.
+
 ## Pharn Guard
 
 It runs at the version pharn-loop pins, with test integrity set to `block` and a strict policy. In the
@@ -39,7 +44,8 @@ forms Pharn Guard detects, a run does not end green when it:
 - adds more untested lines than your threshold allows
 
 If Git hides the text of a new or edited JavaScript, TypeScript or Python test, Pharn Guard 0.19.0
-makes the round red. For example, check for `-diff` or `binary` in `.gitattributes`. The report linked
+makes the round red unless the base commit marks the file `linguist-vendored` in the root
+`.gitattributes`. Check for `-diff` or `binary` in `.gitattributes`. The report linked
 from `check report:` names the file. The agent gets another turn if the iteration limit allows it.
 
 Read the warnings in the summary even on a green run. For example, a test moved into a loop over a

@@ -115,9 +115,12 @@ On Linux it needs bubblewrap or unprivileged user namespaces.
 
 ### Project settings
 
-A turn can edit a script that a helper, hook or server runs with your permissions. Before setup or a
+Version 0.4.0 lacks these checks and the Codex network override above.
+
+A turn can edit a script that a helper, hook or server runs with your permissions. Before initial setup or a
 version check, the Claude Code and Codex adapters check the run's worktree and the main checkout
-when Git identifies one. They check again on `resume`, on `answer` and before each turn. The same
+when Git identifies one. They check again on `resume`, on `answer` and before each turn.
+Later rounds can run setup and gate commands before the next settings check. The same
 [checks](./LIMITS.md#the-driver-today) apply even if you trust the project or accepted host execution.
 
 - **Claude Code** refuses `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`,

@@ -71,7 +71,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> [swap 
    when the configuration it read is not what that copy holds, when what the setup command reaches there is not what it
    read, when HEAD of the new worktree is not the run's branch at the base or when another ref leads to that branch too,
    and checks the base out from it as a round does; what the worktree held beside it is moved beside the
-   worktree. Before setup or an agent version check, the Claude Code and Codex adapters check
+   worktree. Before initial setup or an agent version check, the Claude Code and Codex adapters check
    [project settings](./docs/agents.md#project-settings) in the run's worktree and the main checkout
    when Git identifies one. A refused setting or an unsupported agent version blocks entry.
    `resume` and `answer` repeat these checks and refuse without changing the run if either check fails.
